@@ -8061,6 +8061,7 @@
     root.querySelector("#maru-global-jailbreak-stage3")?.addEventListener("change", () => { saveGlobalPackaging(); });
     root.querySelector("#maru-global-jailbreak-toolcall")?.addEventListener("change", () => { saveGlobalPackaging(); });
     root.querySelector("#maru-global-jailbreak-history-summarize")?.addEventListener("change", () => { saveGlobalPackaging(); });
+    root.querySelector("#maru-global-jailbreak-minority-scrub")?.addEventListener("change", () => { saveGlobalPackaging(); });
     root.querySelector("#maru-global-jailbreak-semantic-veil")?.addEventListener("change", () => { saveGlobalPackaging(); });
     root.querySelector("#maru-global-jailbreak-semantic-veil-mode")?.addEventListener("change", () => { saveGlobalPackaging(); });
     root.querySelector("#maru-global-jailbreak-comfort-delegate")?.addEventListener("change", () => { saveGlobalPackaging(); });
