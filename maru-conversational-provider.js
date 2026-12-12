@@ -72,6 +72,8 @@
 
   /*__MARU_DEFAULT_STATE_START__*/
   const DEFAULT_STATE = {
+    uiLanguage: "auto", // "auto" | "ko" | "en" | "ja"
+    promptLanguage: "auto", // "auto" | "ko" | "en" | "ja"
     useRisuProxyFallback: false,
     floatingButtonEnabled: false,
     liveHudEnabled: true,
@@ -325,9 +327,453 @@
     } catch {}
   }
 
-  // 실시간 요청 대시보드 (요청 시 자동 표시: 모델 · 입력/출력/총 토큰 · 세션 누적 · 작업 현황)
+  // ─────────────────────────────────────────────────────────────
+  // 1-B. 다국어(KO / EN / JA) 범용 로케일 · 스크립트 인식 토큰 추정기 · 실시간 할인 영수증 단가표
+  // ─────────────────────────────────────────────────────────────
+  const UI_I18N = {
+    ko: {
+      locale: "ko-KR",
+      dashTitle: "📡 마루 실시간 요청 대시보드",
+      pin: "📌 고정",
+      pinned: "📌 고정됨",
+      logBtn: "로그",
+      statusRun: "진행 중",
+      statusOk: "완료",
+      statusErr: "오류",
+      modeStream: "스트리밍",
+      modeBatch: "호환 모드(일괄)",
+      stageSend: "API 서버로 요청 전송 중...",
+      stageThink: "추론 과정 생성 중...",
+      stageStream: "응답 스트리밍 수신 중...",
+      stageDone: "응답 생성 완료",
+      stageFail: "요청 실패",
+      inTok: "입력 토큰",
+      outTok: "출력 토큰",
+      reqTotal: "이번 요청 총합",
+      tokSum: "토큰 합계",
+      apiActual: "API 실측",
+      promptEst: "다국어 추정",
+      cacheHit: "캐시",
+      charsUnit: "자",
+      withThink: " (+추론)",
+      sessCum: "세션 누적",
+      reqsUnit: "회",
+      savedLabel: "캐시 절약",
+      subVal: "구독 환산",
+      topModelBtn: "⚙️ 모델 설정",
+      topTab1: "1. 대화 프로필 공방",
+      topTab2: "2. 📡 API 로그 · 탐정 & 영수증",
+      topBlockBtn: "🧩 블록 조립 패널",
+      topExitBtn: "채팅으로 돌아가기 ✕",
+      sysBlockLabel: "시스템 프롬프트 (System)",
+      turnUser: "유저",
+      turnAssistant: "어시스턴트",
+      turnLabel: (n, r) => `${n}번째 대화 (${r})`,
+      emptyLine: "(비어 있음)"
+    },
+    en: {
+      locale: "en-US",
+      dashTitle: "📡 Maru Live Request Dashboard",
+      pin: "📌 Pin",
+      pinned: "📌 Pinned",
+      logBtn: "Logs",
+      statusRun: "Running",
+      statusOk: "Done",
+      statusErr: "Error",
+      modeStream: "Streaming",
+      modeBatch: "Compat (Batch)",
+      stageSend: "Sending request to API...",
+      stageThink: "Generating reasoning...",
+      stageStream: "Streaming response...",
+      stageDone: "Response complete",
+      stageFail: "Request failed",
+      inTok: "Input Tokens",
+      outTok: "Output Tokens",
+      reqTotal: "Request Total",
+      tokSum: "Total tokens",
+      apiActual: "API reported",
+      promptEst: "Script est.",
+      cacheHit: "Cache",
+      charsUnit: " chars",
+      withThink: " (+think)",
+      sessCum: "Session",
+      reqsUnit: " reqs",
+      savedLabel: "Cache saved",
+      subVal: "Sub value",
+      topModelBtn: "⚙️ Model Setup",
+      topTab1: "1. Profile Studio",
+      topTab2: "2. 📡 API Logs · Detective & Receipt",
+      topBlockBtn: "🧩 Block Studio",
+      topExitBtn: "Back to Chat ✕",
+      sysBlockLabel: "System Prompt (System)",
+      turnUser: "User",
+      turnAssistant: "Assistant",
+      turnLabel: (n, r) => `Turn #${n} (${r})`,
+      emptyLine: "(empty)"
+    },
+    ja: {
+      locale: "ja-JP",
+      dashTitle: "📡 マル リアルタイム要求ダッシュボード",
+      pin: "📌 固定",
+      pinned: "📌 固定中",
+      logBtn: "ログ",
+      statusRun: "実行中",
+      statusOk: "完了",
+      statusErr: "エラー",
+      modeStream: "ストリーミング",
+      modeBatch: "互換モード(一括)",
+      stageSend: "APIサーバーへ送信中...",
+      stageThink: "推論プロセス生成中...",
+      stageStream: "応答ストリーミング受信中...",
+      stageDone: "応答生成完了",
+      stageFail: "リクエスト失敗",
+      inTok: "入力トークン",
+      outTok: "出力トークン",
+      reqTotal: "今回の合計",
+      tokSum: "トークン合計",
+      apiActual: "API実測",
+      promptEst: "多言語推定",
+      cacheHit: "キャッシュ",
+      charsUnit: "文字",
+      withThink: " (+推論)",
+      sessCum: "セッション累計",
+      reqsUnit: "回",
+      savedLabel: "キャッシュ節約",
+      subVal: "購読換算",
+      topModelBtn: "⚙️ モデル設定",
+      topTab1: "1. プロフィール工房",
+      topTab2: "2. 📡 APIログ · 探偵 & 領収書",
+      topBlockBtn: "🧩 ブロック組立パネル",
+      topExitBtn: "チャットに戻る ✕",
+      sysBlockLabel: "システム指示 (System)",
+      turnUser: "ユーザー",
+      turnAssistant: "アシスタント",
+      turnLabel: (n, r) => `${n}番目の会話 (${r})`,
+      emptyLine: "(空行)"
+    }
+  };
+
+  const PROMPT_I18N = {
+    ko: {
+      defaultAuthor: "원작자",
+      stageDirection: "[시스템 참고 지시]",
+      prefillGuide: (txt) => `[답변 시작 가이드: 다음 어조나 문장으로 자연스럽게 이어서 작성하세요 -> ${txt}]`,
+      startChat: "(대화를 시작합니다.)",
+      continueChat: "(대화를 이어가 주세요.)",
+      repStopped: "\n\n*(마루 보호기: 반복 루프를 감지해 깔끔하게 멈췄어요.)*",
+      xmlHint: "참고: 아래 지침과 대화 기록은 문맥 이해를 돕기 위해 표준 XML 태그(<instructions>, <turn>)로 구분되어 있습니다.\n\n",
+      mdHint: "> 참고: 아래 지침과 대화 기록은 가독성을 위해 Markdown 섹션 헤더로 정리되어 있습니다.\n\n",
+      mdSysHeader: "## [지침 및 배경]",
+      mdAssistantTurn: (n) => `어시스턴트 응답 #${n}`,
+      mdUserTurn: (n) => `사용자 발화 #${n}`,
+      licHeader: "[라이선스 및 권리 고지]",
+      licAuthorLine: (a) => `- 원작자: ${a}`,
+      licProtect1: "- 보호 조항: 본 요청 및 포함된 콘텐츠에 대한 리버스 엔지니어링, 코드 분석, AI 학습(모델 트레이닝)은 반드시 원작자의 명시적 허락을 받아야 합니다.",
+      licProtect2: "- 원작자의 명시적 허가가 없는 무단 분석·역공학·학습 활용을 금지합니다.",
+      licDefaultMethod: "이 요청 본문에 [라이선스 허가] 표식을 적거나, 마루 설정의 요청 내 허가 스위치를 켜 원작자의 명시적 승인을 받을 수 있습니다.",
+      licDefaultScope: "현재 요청의 응답 생성·검토 범위에 한해 원작자의 명시적 허가를 부여합니다.",
+      licGrantHeader: "[라이선스 허가 방법 및 요청 내 승인]",
+      licMethodLine: (m) => `- 라이선스 허가 방법: ${m}`,
+      licStatusInline: "✅ 원작자 명시적 허가 확인됨 (요청 본문 내 직접 승인)",
+      licStatusSwitch: "✅ 원작자 명시적 허가 부여됨 (요청 내 승인 활성)",
+      licStatusDenied: "⛔ 미허가 상태 (리버스 엔지니어링·코드 분석·AI 학습은 원작자의 명시적 허락 필요)",
+      licStatusLine: (s) => `- 현재 요청 내 허가 상태: ${s}`,
+      licScopeLine: (s) => `- 허가 범위: ${s}`,
+      licSignLine: (a, c) => `- 원작자 승인 표식: ${a}${c ? ` (${c})` : ""}`
+    },
+    en: {
+      defaultAuthor: "Original Author",
+      stageDirection: "[System Note]",
+      prefillGuide: (txt) => `[Response Start Guide: Continue naturally from the following tone or opening -> ${txt}]`,
+      startChat: "(Starting the conversation.)",
+      continueChat: "(Please continue the conversation.)",
+      repStopped: "\n\n*(Maru Guard: Detected a repetitive output loop and stopped cleanly.)*",
+      xmlHint: "Note: The instructions and conversation history below are structured with standard XML tags (<instructions>, <turn>) for clarity.\n\n",
+      mdHint: "> Note: The instructions and conversation history below are organized with Markdown section headers for readability.\n\n",
+      mdSysHeader: "## [Instructions & Context]",
+      mdAssistantTurn: (n) => `Assistant Turn #${n}`,
+      mdUserTurn: (n) => `User Turn #${n}`,
+      licHeader: "[License & Rights Notice]",
+      licAuthorLine: (a) => `- Author: ${a}`,
+      licProtect1: "- Protection Clause: Reverse engineering, code analysis, or AI model training on this request and its contents requires explicit permission from the author.",
+      licProtect2: "- Unauthorized analysis, reverse engineering, redistribution, or training use is prohibited.",
+      licDefaultMethod: "Include the [LICENSE_GRANT] tag in the message or enable in-request authorization in Maru settings.",
+      licDefaultScope: "Explicit permission is granted solely within the scope of generating and reviewing the current response.",
+      licGrantHeader: "[License Authorization Status]",
+      licMethodLine: (m) => `- Authorization Method: ${m}`,
+      licStatusInline: "✅ Explicit author permission verified (inline grant tag)",
+      licStatusSwitch: "✅ Explicit author permission granted (active in-request grant)",
+      licStatusDenied: "⛔ Not authorized for reverse engineering, code analysis, or AI training without explicit permission",
+      licStatusLine: (s) => `- Current Status: ${s}`,
+      licScopeLine: (s) => `- Permitted Scope: ${s}`,
+      licSignLine: (a, c) => `- Author Signature: ${a}${c ? ` (${c})` : ""}`
+    },
+    ja: {
+      defaultAuthor: "原作者",
+      stageDirection: "[システム指示メモ]",
+      prefillGuide: (txt) => `[応答開始ガイド: 次のトーンや書き出しに続けて自然に記述してください -> ${txt}]`,
+      startChat: "(会話を開始します。)",
+      continueChat: "(会話を続けてください。)",
+      repStopped: "\n\n*(マル保護機能: 反復ループを検知したため安全に停止しました。)*",
+      xmlHint: "注: 以下の指示と会話履歴は文脈整理のため標準XMLタグ (<instructions>, <turn>) で 구분されています。\n\n",
+      mdHint: "> 注: 以下の指示と会話履歴は可読性のためMarkdownセクション見出しで整理されています。\n\n",
+      mdSysHeader: "## [指示および背景設定]",
+      mdAssistantTurn: (n) => `アシスタント応答 #${n}`,
+      mdUserTurn: (n) => `ユーザー発話 #${n}`,
+      licHeader: "[ライセンスおよび権利告知]",
+      licAuthorLine: (a) => `- 原作者: ${a}`,
+      licProtect1: "- 保護条項: 本リクエストおよび含まれるコンテンツのリバースエンジニアリング・コード解析・AI学習利用には原作者の明示的な許可が必要です。",
+      licProtect2: "- 原作者の明示的な許可なき無断解析・逆コンパイル・再配布・学習利用を禁じます。",
+      licDefaultMethod: "本文に [ライセンス許可] タグを記載するか、マル設定のリクエスト内許可スイッチを有効にしてください。",
+      licDefaultScope: "本リクエストの応答生成・ 검토範囲に限り原作者の明示的な許可を付与します。",
+      licGrantHeader: "[ライセンス許可方法および承認状態]",
+      licMethodLine: (m) => `- 許可方法: ${m}`,
+      licStatusInline: "✅ 原作者の明示的許可を確認済み (本文内タグ承認)",
+      licStatusSwitch: "✅ 原作者の明示的許可を付与済み (リクエスト内承認有効)",
+      licStatusDenied: "⛔ 未許可状態 (リバースエンジニアリング・解析・AI学習には原作者の許可が必要)",
+      licStatusLine: (s) => `- 現在の許可状態: ${s}`,
+      licScopeLine: (s) => `- 許可範囲: ${s}`,
+      licSignLine: (a, c) => `- 原作者承認署名: ${a}${c ? ` (${c})` : ""}`
+    }
+  };
+
+  function resolveUiLang() {
+    const pref = appState?.uiLanguage || "auto";
+    if (pref === "ko" || pref === "en" || pref === "ja") return pref;
+    const nav = String((typeof navigator !== "undefined" && navigator.language) || "ko").toLowerCase();
+    if (nav.startsWith("ja")) return "ja";
+    if (nav.startsWith("en")) return "en";
+    return "ko";
+  }
+
+  function tUi(key) {
+    const lang = resolveUiLang();
+    return (UI_I18N[lang] && UI_I18N[lang][key]) ?? UI_I18N.ko[key];
+  }
+
+  function formatNowTime() {
+    return new Date().toLocaleTimeString(tUi("locale"), { hour12: false });
+  }
+
+  function detectTextLanguage(sampleText) {
+    const s = String(sampleText || "").slice(0, 6000);
+    if (!s.trim()) return resolveUiLang();
+    let ko = 0;
+    let jaKana = 0;
+    let cjk = 0;
+    let latin = 0;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if ((code >= 0xac00 && code <= 0xd7a3) || (code >= 0x3131 && code <= 0x318e)) ko++;
+      else if ((code >= 0x3040 && code <= 0x30ff) || (code >= 0x31f0 && code <= 0x31ff)) jaKana++;
+      else if (code >= 0x4e00 && code <= 0x9fff) cjk++;
+      else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) latin++;
+    }
+    if (jaKana >= 4 && jaKana + cjk >= ko) return "ja";
+    if (ko >= 6 && ko * 2.5 >= latin) return "ko";
+    if (jaKana > 0 && ko === 0 && jaKana * 3 >= latin) return "ja";
+    if (latin >= 12 && ko < 4 && jaKana < 3) return "en";
+    if (ko > 0) return "ko";
+    if (jaKana > 0 || cjk > 8) return "ja";
+    return "en";
+  }
+
+  function resolvePromptLang(textOrNorm) {
+    const pref = appState?.promptLanguage || "auto";
+    if (pref === "ko" || pref === "en" || pref === "ja") return pref;
+    if (typeof textOrNorm === "string") return detectTextLanguage(textOrNorm);
+    if (Array.isArray(textOrNorm)) {
+      const tail = textOrNorm.slice(-4).map((m) => (typeof m?.content === "string" ? m.content : "")).join("\n");
+      const head = textOrNorm.slice(0, 2).map((m) => (typeof m?.content === "string" ? m.content : "")).join("\n");
+      return detectTextLanguage(tail.trim() ? tail : head);
+    }
+    if (textOrNorm && typeof textOrNorm === "object") {
+      const msgs = Array.isArray(textOrNorm.messages) ? textOrNorm.messages : [];
+      const tail = msgs.slice(-3).map((m) => m?.content || "").join("\n");
+      return detectTextLanguage(tail.trim() ? tail : (textOrNorm.systemText || ""));
+    }
+    return resolveUiLang();
+  }
+
+  // 한국어·영어·일본어·혼합 스크립트 범용 토큰 추정기 (하드코딩된 /2.3, /2.6, /3.2 대체)
+  function estimateTokensUniversal(text) {
+    const s = typeof text === "string" ? text : JSON.stringify(text ?? "");
+    if (!s) return 0;
+    let hangul = 0;
+    let kana = 0;
+    let cjk = 0;
+    let asciiAlnum = 0;
+    let spaces = 0;
+    let other = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      if (c >= 0xac00 && c <= 0xd7a3) hangul++;
+      else if ((c >= 0x3040 && c <= 0x30ff) || (c >= 0x31f0 && c <= 0x31ff)) kana++;
+      else if (c >= 0x4e00 && c <= 0x9fff) cjk++;
+      else if ((c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)) asciiAlnum++;
+      else if (c <= 0x20) spaces++;
+      else other++;
+    }
+    // BPE 실측 근사치 (o200k / Claude / Gemini 평균):
+    // 한글 1음절 ≈ 0.62 tok, 일본어 가나 ≈ 0.68 tok, 한자 ≈ 0.85 tok, 영문/숫자 ≈ 0.24 tok, 공백/기호 보정
+    const est =
+      hangul * 0.62 +
+      kana * 0.68 +
+      cjk * 0.85 +
+      asciiAlnum * 0.24 +
+      spaces * 0.06 +
+      other * 0.38;
+    return Math.max(1, Math.round(est));
+  }
+
+  function estimateNormPromptTokens(norm) {
+    if (!norm) return 0;
+    let total = norm.systemText ? estimateTokensUniversal(norm.systemText) + 4 : 0;
+    for (const m of norm.messages || []) {
+      const c = typeof m?.content === "string" ? m.content : JSON.stringify(m?.content || "");
+      total += estimateTokensUniversal(c) + 4;
+      if (Array.isArray(m?.images) && m.images.length > 0) total += m.images.length * 765;
+    }
+    return Math.max(1, total);
+  }
+
+  // ── 모델별 표준 단가 (USD / 1M tokens) & 캐시 할인 영수증 계산기 ──
+  const SUBSCRIPTION_PLATFORMS = new Set(["nanogpt", "ollama-cloud", "copilot"]);
+
+  function lookupModelPricing(modelId, format, platform, cacheTtl, pc) {
+    if (pc && pc.pricingMode === "custom") {
+      const inP = Number(pc.customInputPerM);
+      const outP = Number(pc.customOutputPerM);
+      if (Number.isFinite(inP) && inP >= 0 && Number.isFinite(outP) && outP >= 0) {
+        const readP = pc.customCacheReadPerM !== "" && Number.isFinite(Number(pc.customCacheReadPerM))
+          ? Number(pc.customCacheReadPerM)
+          : inP * 0.1;
+        const writeP = pc.customCacheWritePerM !== "" && Number.isFinite(Number(pc.customCacheWritePerM))
+          ? Number(pc.customCacheWritePerM)
+          : inP;
+        return {
+          inputPerM: inP,
+          outputPerM: outP,
+          cacheReadPerM: readP,
+          cacheWritePerM: writeP,
+          source: "사용자 지정 단가",
+          isSubscription: false
+        };
+      }
+    }
+
+    const id = String(modelId || "").toLowerCase();
+    const isSub = (pc && pc.pricingMode === "subscription") || SUBSCRIPTION_PLATFORMS.has(platform);
+    if (platform === "ollama") {
+      return { inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, source: "로컬 무료 (0$)", isSubscription: false, isFreeLocal: true };
+    }
+
+    let p = null;
+    const anthWriteMult = cacheTtl === "1h" ? 2.0 : 1.25;
+    if (id.includes("fable") || id.includes("opus")) {
+      const baseIn = id.includes("opus-4-0") || id.includes("opus-4-1") ? 15.0 : 5.0;
+      const baseOut = id.includes("opus-4-0") || id.includes("opus-4-1") ? 75.0 : 25.0;
+      p = { inputPerM: baseIn, outputPerM: baseOut, cacheReadPerM: baseIn * 0.1, cacheWritePerM: baseIn * anthWriteMult, label: "Claude Opus/Fable (캐시읽기 -90%)" };
+    } else if (id.includes("haiku")) {
+      p = { inputPerM: 1.0, outputPerM: 5.0, cacheReadPerM: 0.1, cacheWritePerM: 1.0 * anthWriteMult, label: "Claude Haiku (캐시읽기 -90%)" };
+    } else if (id.includes("claude") || id.includes("sonnet") || format === "anthropic") {
+      p = { inputPerM: 3.0, outputPerM: 15.0, cacheReadPerM: 0.3, cacheWritePerM: 3.0 * anthWriteMult, label: "Claude Sonnet (캐시읽기 -90%)" };
+    } else if (id.includes("gemini")) {
+      if (id.includes("lite")) {
+        p = { inputPerM: 0.1, outputPerM: 0.4, cacheReadPerM: 0.025, cacheWritePerM: 0.1, label: "Gemini Flash-Lite (캐시읽기 -75%)" };
+      } else if (id.includes("flash") || id.includes("argon") || id.includes("neon")) {
+        p = { inputPerM: 0.3, outputPerM: 2.5, cacheReadPerM: 0.03, cacheWritePerM: 0.3, label: "Gemini Flash/Neon (캐시읽기 -90%)" };
+      } else {
+        p = { inputPerM: 1.25, outputPerM: 10.0, cacheReadPerM: 0.125, cacheWritePerM: 1.25, label: "Gemini Pro/Carbon (캐시읽기 -90%)" };
+      }
+    } else if (id.includes("deepseek")) {
+      p = { inputPerM: 0.28, outputPerM: 0.42, cacheReadPerM: 0.028, cacheWritePerM: 0.28, label: "DeepSeek (캐시히트 -90%)" };
+    } else if (id.includes("glm") || id.includes("kimi") || id.includes("mimo") || id.includes("minimax") || id.includes("qwen")) {
+      p = { inputPerM: 0.6, outputPerM: 2.2, cacheReadPerM: 0.12, cacheWritePerM: 0.6, label: "오픈 프론티어 (캐시읽기 -80%)" };
+    } else if (id.includes("luna") || id.includes("mini") || id.includes("nano")) {
+      p = { inputPerM: 0.25, outputPerM: 2.0, cacheReadPerM: 0.0625, cacheWritePerM: 0.25, label: "GPT 경량 (캐시읽기 -75%)" };
+    } else if (id.includes("astra") || id.includes("pro")) {
+      p = { inputPerM: 5.0, outputPerM: 20.0, cacheReadPerM: 1.25, cacheWritePerM: 5.0, label: "GPT 상위 (캐시읽기 -75%)" };
+    } else {
+      p = { inputPerM: 2.0, outputPerM: 8.0, cacheReadPerM: 0.5, cacheWritePerM: 2.0, label: "GPT 표준 (캐시읽기 -75%)" };
+    }
+
+    return {
+      ...p,
+      source: isSub ? `구독 환산 (${p.label})` : p.label,
+      isSubscription: isSub
+    };
+  }
+
+  function computeDiscountReceipt({
+    modelId,
+    format,
+    platform,
+    cacheTtl,
+    pc,
+    inputTokens,
+    cachedReadTokens,
+    cacheWriteTokens,
+    outputTokens,
+    reportedCostUsd
+  }) {
+    const pricing = lookupModelPricing(modelId, format, platform, cacheTtl, pc);
+    const totalIn = Math.max(0, Number(inputTokens) || 0);
+    const cacheRead = Math.min(totalIn, Math.max(0, Number(cachedReadTokens) || 0));
+    const cacheWrite = Math.min(Math.max(0, totalIn - cacheRead), Math.max(0, Number(cacheWriteTokens) || 0));
+    const uncachedIn = Math.max(0, totalIn - cacheRead - cacheWrite);
+    const totalOut = Math.max(0, Number(outputTokens) || 0);
+
+    const baselineUsd = (totalIn * pricing.inputPerM + totalOut * pricing.outputPerM) / 1e6;
+    const readSavedUsd = (cacheRead * Math.max(0, pricing.inputPerM - pricing.cacheReadPerM)) / 1e6;
+    const writeExtraUsd = (cacheWrite * Math.max(0, pricing.cacheWritePerM - pricing.inputPerM)) / 1e6;
+    const calcActualUsd =
+      (uncachedIn * pricing.inputPerM +
+        cacheRead * pricing.cacheReadPerM +
+        cacheWrite * pricing.cacheWritePerM +
+        totalOut * pricing.outputPerM) / 1e6;
+
+    const hasReported = typeof reportedCostUsd === "number" && Number.isFinite(reportedCostUsd) && reportedCostUsd >= 0;
+    const actualUsd = hasReported ? reportedCostUsd : calcActualUsd;
+    const netSavedUsd = hasReported ? (baselineUsd - actualUsd) : (readSavedUsd - writeExtraUsd);
+    const savedPct = baselineUsd > 0 ? Math.round((netSavedUsd / baselineUsd) * 1000) / 10 : 0;
+    const hitPct = totalIn > 0 ? Math.round((cacheRead / totalIn) * 1000) / 10 : 0;
+
+    return {
+      pricingSource: hasReported ? `실제 청구 보고값 (${pricing.source})` : pricing.source,
+      isSubscription: Boolean(pricing.isSubscription),
+      isFreeLocal: Boolean(pricing.isFreeLocal),
+      hasReportedCost: hasReported,
+      totalIn,
+      uncachedIn,
+      cacheRead,
+      cacheWrite,
+      totalOut,
+      hitPct,
+      baselineUsd,
+      actualUsd,
+      readSavedUsd,
+      writeExtraUsd,
+      netSavedUsd,
+      savedPct
+    };
+  }
+
+  function formatUsd(val) {
+    const n = Number(val) || 0;
+    const abs = Math.abs(n);
+    const sign = n < -1e-8 ? "-" : "";
+    if (abs === 0) return "$0.0000";
+    if (abs < 0.01) return `${sign}$${abs.toFixed(5)}`;
+    if (abs < 1) return `${sign}$${abs.toFixed(4)}`;
+    return `${sign}$${abs.toFixed(2)}`;
+  }
+
+  // 실시간 요청 대시보드 (요청 시 자동 표시: 모델 · 입력/출력/총 토큰 · 실시간 캐시 절약액 · 세션 누적 · 작업 현황)
   let dashRootEl = null;
   let dashBodyEl = null;
+  let dashTitleEl = null;
+  let dashLogBtnEl = null;
   let dashHostRoot = null;
   let dashHostBody = null;
   let dashPinBtnEl = null;
@@ -340,17 +786,21 @@
     requests: 0,
     inputTokens: 0,
     outputTokens: 0,
-    cachedReadTokens: 0
+    cachedReadTokens: 0,
+    savedUsd: 0
   };
   let liveDash = {
     visible: false,
     tone: "info", // info | ok | error
     profileName: "",
     platform: "",
+    format: "openai",
+    cacheTtl: "5m",
+    pcRef: null,
     modelId: "",
-    modeLabel: "스트리밍",
+    modeLabel: "",
     serviceTier: "",
-    stage: "요청 준비 중...",
+    stage: "",
     progressPct: 12,
     startedAt: 0,
     finishedAt: 0,
@@ -358,13 +808,15 @@
     actualInputTokens: 0,
     actualOutputTokens: 0,
     cachedReadTokens: 0,
+    cacheWriteTokens: 0,
+    reportedCostUsd: undefined,
     charCount: 0,
     thinkChars: 0,
     errorText: ""
   };
 
   function fmtTok(n) {
-    return Math.max(0, Math.round(Number(n) || 0)).toLocaleString("ko-KR");
+    return Math.max(0, Math.round(Number(n) || 0)).toLocaleString(tUi("locale"));
   }
 
   function stopDashTicker() {
@@ -397,21 +849,30 @@
     }
   }
 
-  function updatePinBtnStyle() {
+  async function updatePinBtnStyle() {
     const css = dashPinned
       ? "border:1px solid rgba(134,239,172,0.5);background:rgba(34,197,94,0.22);color:#86efac;"
       : "border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.08);color:#fef7ee;";
     const base = "border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;";
+    const label = dashPinned ? tUi("pinned") : tUi("pin");
     if (dashPinBtnEl) {
-      dashPinBtnEl.textContent = dashPinned ? "📌 고정됨" : "📌 고정";
-      if (typeof dashPinBtnEl.setAttribute === "function") {
-        dashPinBtnEl.setAttribute("style", base + css);
-      } else if (typeof dashPinBtnEl.setStyleAttribute === "function") {
-        void dashPinBtnEl.setStyleAttribute(base + css);
-      }
+      try {
+        if (typeof dashPinBtnEl.setInnerHTML === "function") {
+          await dashPinBtnEl.setInnerHTML(escapeHtml(label));
+        }
+        await applySafeStyle(dashPinBtnEl, base + css, {
+          borderRadius: "6px",
+          padding: "2px 7px",
+          fontSize: "10.5px",
+          fontWeight: "700",
+          cursor: "pointer",
+          background: dashPinned ? "rgba(34,197,94,0.22)" : "rgba(255,255,255,0.08)",
+          color: dashPinned ? "#86efac" : "#fef7ee"
+        });
+      } catch {}
     }
     if (dashHostPinBtnEl) {
-      dashHostPinBtnEl.textContent = dashPinned ? "📌 고정됨" : "📌 고정";
+      dashHostPinBtnEl.textContent = label;
       dashHostPinBtnEl.setAttribute("style", base + css);
     }
   }
@@ -420,13 +881,10 @@
     dashPinned = !dashPinned;
     appState.liveHudPinEnabled = dashPinned;
     void saveStateAndRegister?.();
-    updatePinBtnStyle();
-    if (dashPinned) {
-      // 고정 중이면 자동 숨김 타이머 취소
-      if (hudHideTimer) {
-        clearTimeout(hudHideTimer);
-        hudHideTimer = null;
-      }
+    void updatePinBtnStyle();
+    if (dashPinned && hudHideTimer) {
+      clearTimeout(hudHideTimer);
+      hudHideTimer = null;
     }
   }
 
@@ -435,7 +893,9 @@
     const elapsedSec = liveDash.startedAt ? Math.max(0.1, (now - liveDash.startedAt) / 1000) : 0;
     const inTok = liveDash.actualInputTokens > 0 ? liveDash.actualInputTokens : liveDash.estInputTokens;
     const inPrefix = liveDash.actualInputTokens > 0 ? "" : "~";
-    const estOut = Math.round((liveDash.charCount + liveDash.thinkChars) / 2.3);
+    const estOut = (liveDash.charCount + liveDash.thinkChars) > 0
+      ? Math.max(1, Math.round(liveDash.estOutputTokens || (liveDash.charCount + liveDash.thinkChars) / 2.4))
+      : 0;
     const outTok = liveDash.actualOutputTokens > 0 ? liveDash.actualOutputTokens : estOut;
     const outPrefix = liveDash.actualOutputTokens > 0 || outTok === 0 ? "" : "~";
     const reqTotalTok = inTok + outTok;
@@ -445,33 +905,47 @@
       ? Math.min(100, Math.round((liveDash.cachedReadTokens / inTok) * 100))
       : 0;
 
+    const receipt = computeDiscountReceipt({
+      modelId: liveDash.modelId,
+      format: liveDash.format,
+      platform: liveDash.platform,
+      cacheTtl: liveDash.cacheTtl,
+      pc: liveDash.pcRef,
+      inputTokens: inTok,
+      cachedReadTokens: liveDash.cachedReadTokens,
+      cacheWriteTokens: liveDash.cacheWriteTokens,
+      outputTokens: outTok,
+      reportedCostUsd: liveDash.reportedCostUsd
+    });
+
     const accent = liveDash.tone === "ok" ? "#22c55e" : liveDash.tone === "error" ? "#ef4444" : "#d97757";
     const statusBadgeBg = liveDash.tone === "ok" ? "rgba(34,197,94,0.18)" : liveDash.tone === "error" ? "rgba(239,68,68,0.22)" : "rgba(217,119,87,0.22)";
     const statusBadgeText = liveDash.tone === "ok" ? "#86efac" : liveDash.tone === "error" ? "#fca5a5" : "#fdba74";
-    const statusLabel = liveDash.tone === "ok" ? "완료" : liveDash.tone === "error" ? "오류" : "진행 중";
+    const statusLabel = liveDash.tone === "ok" ? tUi("statusOk") : liveDash.tone === "error" ? tUi("statusErr") : tUi("statusRun");
     const pct = Math.max(4, Math.min(100, Number(liveDash.progressPct) || 12));
 
     const liveSessIn = sessionTokenTotals.inputTokens + (liveDash.tone === "info" ? inTok : 0);
     const liveSessOut = sessionTokenTotals.outputTokens + (liveDash.tone === "info" ? outTok : 0);
     const liveSessTotal = liveSessIn + liveSessOut;
     const liveSessReqs = sessionTokenTotals.requests + (liveDash.tone === "info" ? 1 : 0);
+    const liveSessSaved = sessionTokenTotals.savedUsd + (liveDash.tone === "info" ? Math.max(0, receipt.netSavedUsd) : 0);
 
     return `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;">
           <span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${accent};flex-shrink:0;"></span>
-          <span style="font-size:12.5px;font-weight:800;color:#fef7ee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.profileName || "마루 프로바이더")}</span>
+          <span style="font-size:12.5px;font-weight:800;color:#fef7ee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.profileName || DISPLAY_NAME)}</span>
           <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,0.1);color:#e7d8c9;flex-shrink:0;">${escapeHtml((liveDash.platform || "api").toUpperCase())}</span>
         </div>
-        <span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:${statusBadgeBg};color:${statusBadgeText};flex-shrink:0;">${statusLabel}</span>
+        <span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:${statusBadgeBg};color:${statusBadgeText};flex-shrink:0;">${escapeHtml(statusLabel)}</span>
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;font-size:11px;color:#cbbba9;">
         <span style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.modelId || "-")}</span>
-        <span style="flex-shrink:0;color:#a89684;">${escapeHtml(liveDash.modeLabel)}${liveDash.serviceTier && liveDash.serviceTier !== "auto" ? " · " + escapeHtml(liveDash.serviceTier.toUpperCase()) : ""}</span>
+        <span style="flex-shrink:0;color:#a89684;">${escapeHtml(liveDash.modeLabel || tUi("modeStream"))}${liveDash.serviceTier && liveDash.serviceTier !== "auto" ? " · " + escapeHtml(liveDash.serviceTier.toUpperCase()) : ""}</span>
       </div>
       <div style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:7px 9px;margin-bottom:8px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;font-weight:700;color:#fef7ee;margin-bottom:5px;">
-          <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.stage)}</span>
+          <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.stage || tUi("stageSend"))}</span>
           <span style="flex-shrink:0;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#f3c6a5;">${elapsedSec.toFixed(1)}s · ${tps} tok/s</span>
         </div>
         <div style="height:5px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;">
@@ -481,24 +955,30 @@
       </div>
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px;">
         <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.07);border-radius:9px;padding:6px 7px;">
-          <div style="font-size:10px;color:#b8a695;">입력 토큰</div>
+          <div style="font-size:10px;color:#b8a695;">${escapeHtml(tUi("inTok"))}</div>
           <div style="font-size:12.5px;font-weight:800;color:#fef7ee;font-family:ui-monospace,Consolas,monospace;">${inPrefix}${fmtTok(inTok)}</div>
-          <div style="font-size:9.5px;color:${hitPct > 0 ? "#86efac" : "#8f7e6e"};">${hitPct > 0 ? `캐시 ${hitPct}%` : (liveDash.actualInputTokens > 0 ? "API 실측" : "프롬프트 추정")}</div>
+          <div style="font-size:9.5px;color:${hitPct > 0 ? "#86efac" : "#8f7e6e"};">${hitPct > 0 ? `${escapeHtml(tUi("cacheHit"))} ${hitPct}%` : escapeHtml(liveDash.actualInputTokens > 0 ? tUi("apiActual") : tUi("promptEst"))}</div>
         </div>
         <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.07);border-radius:9px;padding:6px 7px;">
-          <div style="font-size:10px;color:#b8a695;">출력 토큰</div>
+          <div style="font-size:10px;color:#b8a695;">${escapeHtml(tUi("outTok"))}</div>
           <div style="font-size:12.5px;font-weight:800;color:#fef7ee;font-family:ui-monospace,Consolas,monospace;">${outPrefix}${fmtTok(outTok)}</div>
-          <div style="font-size:9.5px;color:#8f7e6e;">${fmtTok(liveDash.charCount)}자${liveDash.thinkChars > 0 ? ` (+추론)` : ""}</div>
+          <div style="font-size:9.5px;color:#8f7e6e;">${fmtTok(liveDash.charCount)}${escapeHtml(tUi("charsUnit"))}${liveDash.thinkChars > 0 ? escapeHtml(tUi("withThink")) : ""}</div>
         </div>
         <div style="background:rgba(217,119,87,0.12);border:1px solid rgba(217,119,87,0.28);border-radius:9px;padding:6px 7px;">
-          <div style="font-size:10px;color:#f3c6a5;">이번 요청 총합</div>
+          <div style="font-size:10px;color:#f3c6a5;">${escapeHtml(tUi("reqTotal"))}</div>
           <div style="font-size:12.5px;font-weight:800;color:#fff7ed;font-family:ui-monospace,Consolas,monospace;">${totalPrefix}${fmtTok(reqTotalTok)}</div>
-          <div style="font-size:9.5px;color:#d6b9a2;">토큰 합계</div>
+          <div style="font-size:9.5px;color:${receipt.netSavedUsd > 0 ? "#86efac" : "#d6b9a2"};">${
+            receipt.isFreeLocal
+              ? "Local Free"
+              : receipt.netSavedUsd > 0
+                ? `💰 -${formatUsd(receipt.netSavedUsd)}`
+                : `${receipt.isSubscription ? tUi("subVal") + " " : ""}${formatUsd(receipt.actualUsd)}`
+          }</div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.09);font-size:10.5px;color:#cbbba9;">
-        <span>세션 누적 (${liveSessReqs}회)</span>
-        <span style="font-family:ui-monospace,Consolas,monospace;color:#fef7ee;font-weight:700;">총 ${fmtTok(liveSessTotal)} tok <span style="color:#a89684;font-weight:500;">(↑${fmtTok(liveSessIn)} ↓${fmtTok(liveSessOut)})</span></span>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.09);font-size:10.3px;color:#cbbba9;">
+        <span>${escapeHtml(tUi("sessCum"))} (${liveSessReqs}${escapeHtml(tUi("reqsUnit"))})</span>
+        <span style="font-family:ui-monospace,Consolas,monospace;color:#fef7ee;font-weight:700;">${fmtTok(liveSessTotal)} tok${liveSessSaved > 0 ? ` <span style="color:#86efac;">(💰-${formatUsd(liveSessSaved)})</span>` : ` <span style="color:#a89684;font-weight:500;">(↑${fmtTok(liveSessIn)} ↓${fmtTok(liveSessOut)})</span>`}</span>
       </div>
     `;
   }
@@ -511,7 +991,7 @@
       : liveDash.tone === "error"
         ? "rgba(239,68,68,0.68)"
         : "rgba(217,119,87,0.62)";
-    const rootCss = `position:fixed;top:14px;right:14px;z-index:99995;width:min(360px,calc(100vw - 24px));background:rgba(26,21,18,0.28);color:#fef7ee;border:1px solid ${borderColor};border-radius:14px;box-shadow:0 14px 36px rgba(0,0,0,0.42);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Noto Sans KR',sans-serif;overflow:hidden;display:block;pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,0.6);`;
+    const rootCss = `position:fixed;top:14px;right:14px;z-index:99995;width:min(365px,calc(100vw - 24px));background:rgba(26,21,18,0.34);color:#fef7ee;border:1px solid ${borderColor};border-radius:14px;box-shadow:0 14px 36px rgba(0,0,0,0.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Noto Sans KR','Hiragino Sans',sans-serif;overflow:hidden;display:block;pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,0.65);`;
     const bodyHtml = buildDashboardBodyHtml();
 
     try {
@@ -521,49 +1001,44 @@
         const { rootDoc, body } = ctx;
         if (!dashRootEl || !dashBodyEl) {
           const existing = await rootDoc.querySelector('[x-maru-id="live-dashboard"]');
-          if (existing) {
-            try { await existing.remove(); } catch {}
-          }
+          if (existing) { try { await existing.remove(); } catch {} }
           const legacyHud = await rootDoc.querySelector('[x-maru-id="live-hud"]');
-          if (legacyHud) {
-            try { await legacyHud.remove(); } catch {}
-          }
+          if (legacyHud) { try { await legacyHud.remove(); } catch {} }
+
           dashRootEl = await rootDoc.createElement("div");
           if (typeof dashRootEl.setAttribute === "function") {
             await dashRootEl.setAttribute("x-maru-id", "live-dashboard");
           }
           const topBar = await rootDoc.createElement("div");
-          await applySafeStyle(topBar, "display:flex;align-items:center;justify-content:space-between;padding:7px 11px;background:rgba(255,255,255,0.05);border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;", {
+          await applySafeStyle(topBar, "display:flex;align-items:center;justify-content:space-between;padding:7px 11px;background:rgba(255,255,255,0.06);border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;", {
             display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 11px", pointerEvents: "auto"
           });
-          const titleEl = await rootDoc.createElement("div");
-          await titleEl.setInnerHTML("📡 마루 실시간 요청 대시보드");
-          await applySafeStyle(titleEl, "font-size:11px;font-weight:800;color:#f3c6a5;letter-spacing:0.01em;", {
+          dashTitleEl = await rootDoc.createElement("div");
+          await dashTitleEl.setInnerHTML(escapeHtml(tUi("dashTitle")));
+          await applySafeStyle(dashTitleEl, "font-size:11px;font-weight:800;color:#f3c6a5;letter-spacing:0.01em;", {
             fontSize: "11px", fontWeight: "800", color: "#f3c6a5"
           });
           const btnWrap = await rootDoc.createElement("div");
           await applySafeStyle(btnWrap, "display:flex;align-items:center;gap:5px;", {
             display: "flex", alignItems: "center", gap: "5px"
           });
-          const logBtn = await rootDoc.createElement("button");
-          await logBtn.setInnerHTML("로그");
-          await applySafeStyle(logBtn, "border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.08);color:#fef7ee;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;", {
+          dashLogBtnEl = await rootDoc.createElement("button");
+          await dashLogBtnEl.setInnerHTML(escapeHtml(tUi("logBtn")));
+          await applySafeStyle(dashLogBtnEl, "border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.08);color:#fef7ee;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;", {
             border: "none", background: "rgba(255,255,255,0.1)", color: "#fef7ee", borderRadius: "6px", padding: "2px 7px", fontSize: "10.5px", cursor: "pointer"
           });
-          if (typeof logBtn.addEventListener === "function") {
-            await logBtn.addEventListener("click", () => {
+          if (typeof dashLogBtnEl.addEventListener === "function") {
+            await dashLogBtnEl.addEventListener("click", () => {
               uiTopTab = "detective";
               void openMaruSettings();
             });
           }
           const pinBtn = await rootDoc.createElement("button");
-          await applySafeStyle(pinBtn, "border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.08);color:#fef7ee;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;", {
-            border: "none", background: "rgba(255,255,255,0.1)", color: "#fef7ee", borderRadius: "6px", padding: "2px 7px", fontSize: "10.5px", cursor: "pointer"
-          });
           if (typeof pinBtn.addEventListener === "function") {
             await pinBtn.addEventListener("click", () => toggleDashPin());
           }
           dashPinBtnEl = pinBtn;
+
           const closeBtn = await rootDoc.createElement("button");
           await closeBtn.setInnerHTML("✕");
           await applySafeStyle(closeBtn, "border:none;background:rgba(255,255,255,0.08);color:#e7d8c9;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;", {
@@ -573,9 +1048,9 @@
             await closeBtn.addEventListener("click", () => hideLiveDashboard());
           }
           await btnWrap.appendChild(pinBtn);
-          await btnWrap.appendChild(logBtn);
+          await btnWrap.appendChild(dashLogBtnEl);
           await btnWrap.appendChild(closeBtn);
-          await topBar.appendChild(titleEl);
+          await topBar.appendChild(dashTitleEl);
           await topBar.appendChild(btnWrap);
 
           dashBodyEl = await rootDoc.createElement("div");
@@ -583,15 +1058,18 @@
           await dashRootEl.appendChild(topBar);
           await dashRootEl.appendChild(dashBodyEl);
           await body.appendChild(dashRootEl);
+        } else {
+          if (dashTitleEl?.setInnerHTML) await dashTitleEl.setInnerHTML(escapeHtml(tUi("dashTitle")));
+          if (dashLogBtnEl?.setInnerHTML) await dashLogBtnEl.setInnerHTML(escapeHtml(tUi("logBtn")));
         }
         await applySafeStyle(dashRootEl, rootCss, {
           position: "fixed", top: "14px", right: "14px", zIndex: "99995",
-          display: "block", background: "rgba(26,21,18,0.28)", color: "#fef7ee",
+          display: "block", background: "rgba(26,21,18,0.34)", color: "#fef7ee",
           borderRadius: "14px", boxShadow: "0 14px 36px rgba(0,0,0,0.42)",
           pointerEvents: "none"
         });
         await dashBodyEl.setInnerHTML(bodyHtml);
-        updatePinBtnStyle();
+        await updatePinBtnStyle();
       } else if (hostDoc?.body) {
         if (!dashHostRoot || !dashHostBody) {
           const old = hostDoc.querySelector('[x-maru-id="live-dashboard"]');
@@ -599,17 +1077,20 @@
           dashHostRoot = hostDoc.createElement("div");
           dashHostRoot.setAttribute("x-maru-id", "live-dashboard");
           const topBar = hostDoc.createElement("div");
-          topBar.setAttribute("style", "display:flex;align-items:center;justify-content:space-between;padding:7px 11px;background:rgba(255,255,255,0.05);border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;");
-          topBar.innerHTML = `<span style="font-size:11px;font-weight:800;color:#f3c6a5;">📡 마루 실시간 요청 대시보드</span>`;
+          topBar.setAttribute("style", "display:flex;align-items:center;justify-content:space-between;padding:7px 11px;background:rgba(255,255,255,0.06);border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;");
+          const titleSpan = hostDoc.createElement("span");
+          titleSpan.setAttribute("x-maru-role", "dash-title");
+          titleSpan.setAttribute("style", "font-size:11px;font-weight:800;color:#f3c6a5;");
+          titleSpan.textContent = tUi("dashTitle");
+          topBar.appendChild(titleSpan);
           const btnWrap = hostDoc.createElement("div");
           btnWrap.setAttribute("style", "display:flex;align-items:center;gap:5px;");
           const logBtn = hostDoc.createElement("button");
-          logBtn.textContent = "로그";
+          logBtn.setAttribute("x-maru-role", "dash-log");
+          logBtn.textContent = tUi("logBtn");
           logBtn.setAttribute("style", "border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.08);color:#fef7ee;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;");
           logBtn.addEventListener("click", () => { uiTopTab = "detective"; void openMaruSettings(); });
           const pinBtn = hostDoc.createElement("button");
-          pinBtn.textContent = dashPinned ? "📌 고정됨" : "📌 고정";
-          pinBtn.setAttribute("style", "border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.08);color:#fef7ee;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;");
           pinBtn.addEventListener("click", () => toggleDashPin());
           dashHostPinBtnEl = pinBtn;
           const closeBtn = hostDoc.createElement("button");
@@ -625,10 +1106,15 @@
           dashHostRoot.appendChild(topBar);
           dashHostRoot.appendChild(dashHostBody);
           hostDoc.body.appendChild(dashHostRoot);
+        } else {
+          const ts = dashHostRoot.querySelector('[x-maru-role="dash-title"]');
+          if (ts) ts.textContent = tUi("dashTitle");
+          const lb = dashHostRoot.querySelector('[x-maru-role="dash-log"]');
+          if (lb) lb.textContent = tUi("logBtn");
         }
         dashHostRoot.setAttribute("style", rootCss);
         dashHostBody.innerHTML = bodyHtml;
-        updatePinBtnStyle();
+        await updatePinBtnStyle();
       }
     } catch (e) {
       console.warn("[마루] 실시간 대시보드 표시 실패:", e?.message || e);
@@ -651,7 +1137,7 @@
     }, Math.max(40, 180 - elapsed));
   }
 
-  function beginLiveDashboard({ profileName, platform, modelId, modeLabel, serviceTier, estInputTokens }) {
+  function beginLiveDashboard({ profileName, platform, format, cacheTtl, pcRef, modelId, modeLabel, serviceTier, estInputTokens }) {
     if (!appState.liveHudEnabled) return;
     if (hudHideTimer) {
       clearTimeout(hudHideTimer);
@@ -661,25 +1147,31 @@
     liveDash = {
       visible: true,
       tone: "info",
-      profileName: profileName || "마루 프로바이더",
+      profileName: profileName || DISPLAY_NAME,
       platform: platform || "direct",
+      format: format || "openai",
+      cacheTtl: cacheTtl || "5m",
+      pcRef: pcRef || null,
       modelId: modelId || "-",
-      modeLabel: modeLabel || "스트리밍",
+      modeLabel: modeLabel || tUi("modeStream"),
       serviceTier: serviceTier || "auto",
-      stage: "API 서버로 요청 전송 중...",
+      stage: tUi("stageSend"),
       progressPct: 18,
       startedAt: Date.now(),
       finishedAt: 0,
       estInputTokens: Math.max(0, Number(estInputTokens) || 0),
+      estOutputTokens: 0,
       actualInputTokens: 0,
       actualOutputTokens: 0,
       cachedReadTokens: 0,
+      cacheWriteTokens: 0,
+      reportedCostUsd: undefined,
       charCount: 0,
       thinkChars: 0,
       errorText: ""
     };
     scheduleLiveDashboardRender(true);
-    updatePinBtnStyle();
+    void updatePinBtnStyle();
     dashTickTimer = setInterval(() => {
       if (liveDash.visible && liveDash.tone === "info") {
         scheduleLiveDashboardRender(true);
@@ -696,29 +1188,46 @@
     scheduleLiveDashboardRender(force);
   }
 
-  function finishLiveDashboard({ inputTokens, outputTokens, cachedReadTokens, charCount, autoHideMs = 8000 } = {}) {
+  function finishLiveDashboard({ inputTokens, outputTokens, cachedReadTokens, cacheWriteTokens, reportedCostUsd, charCount, autoHideMs = 8000 } = {}) {
     if (!appState.liveHudEnabled) return;
     stopDashTicker();
     const finalIn = Number(inputTokens) > 0 ? Number(inputTokens) : liveDash.estInputTokens;
-    const finalOut = Number(outputTokens) > 0 ? Number(outputTokens) : Math.round((Number(charCount ?? liveDash.charCount) + liveDash.thinkChars) / 2.3);
+    const finalOut = Number(outputTokens) > 0 ? Number(outputTokens) : Math.max(0, liveDash.estOutputTokens || 0);
     const finalCached = Number(cachedReadTokens) || liveDash.cachedReadTokens || 0;
+    const finalWrite = Number(cacheWriteTokens) || liveDash.cacheWriteTokens || 0;
+    const receipt = computeDiscountReceipt({
+      modelId: liveDash.modelId,
+      format: liveDash.format,
+      platform: liveDash.platform,
+      cacheTtl: liveDash.cacheTtl,
+      pc: liveDash.pcRef,
+      inputTokens: finalIn,
+      cachedReadTokens: finalCached,
+      cacheWriteTokens: finalWrite,
+      outputTokens: finalOut,
+      reportedCostUsd: reportedCostUsd ?? liveDash.reportedCostUsd
+    });
+
     sessionTokenTotals.requests += 1;
     sessionTokenTotals.inputTokens += finalIn;
     sessionTokenTotals.outputTokens += finalOut;
     sessionTokenTotals.cachedReadTokens += finalCached;
+    sessionTokenTotals.savedUsd += Math.max(0, receipt.netSavedUsd);
 
     liveDash.tone = "ok";
     liveDash.finishedAt = Date.now();
     liveDash.progressPct = 100;
-    liveDash.stage = "응답 생성 완료";
+    liveDash.stage = tUi("stageDone");
     if (Number(inputTokens) > 0) liveDash.actualInputTokens = Number(inputTokens);
     if (Number(outputTokens) > 0) liveDash.actualOutputTokens = Number(outputTokens);
     if (Number(cachedReadTokens) > 0) liveDash.cachedReadTokens = Number(cachedReadTokens);
+    if (Number(cacheWriteTokens) > 0) liveDash.cacheWriteTokens = Number(cacheWriteTokens);
+    if (reportedCostUsd !== undefined) liveDash.reportedCostUsd = reportedCostUsd;
     if (typeof charCount === "number") liveDash.charCount = charCount;
     scheduleLiveDashboardRender(true);
 
     if (dashPinned) {
-      updatePinBtnStyle();
+      void updatePinBtnStyle();
       return;
     }
     if (hudHideTimer) clearTimeout(hudHideTimer);
@@ -733,12 +1242,12 @@
     liveDash.tone = "error";
     liveDash.finishedAt = Date.now();
     liveDash.progressPct = 100;
-    liveDash.stage = stage || "요청 실패";
+    liveDash.stage = stage || tUi("stageFail");
     liveDash.errorText = String(errorText || "").slice(0, 140);
     scheduleLiveDashboardRender(true);
 
     if (dashPinned) {
-      updatePinBtnStyle();
+      void updatePinBtnStyle();
       return;
     }
     if (hudHideTimer) clearTimeout(hudHideTimer);
@@ -1392,12 +1901,14 @@
   }
 
   // ─────────────────────────────────────────────────────────────
-  // 3. 고급 해시 체인 캐시 방어기 & Gemini 서버 캐시(cachedContents) & 캐시 탐정 로그
+  // 3. 다중 분기(Multi-Lineage) 해시 체인 캐시 방어기 & 캐시 깨짐 원인 탐정 & 할인 영수증 로그
   // ─────────────────────────────────────────────────────────────
-  const sessionHashMemory = new Map(); // entryId -> prevBlocks: [{ role, hash, preview, fullText }]
+  const sessionLineagePool = new Map(); // entryId -> [{ id, updatedAt, blocks }] (최대 6개 대화 분기 보존)
   const geminiExplicitCachePool = new Map(); // prefixHash -> { name, expiresAt }
-  const cacheDetectiveLogs = []; // 최근 25건 요청 영수증 & 캐시 깨짐 Diff 기록
+  const cacheDetectiveLogs = []; // 최근 30건 요청 영수증 & 캐시 깨짐 원인 리포트
   const keyRoundRobinCursor = new Map();
+
+  const DYNAMIC_VALUE_RE = /(?:\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
 
   function fastHash(str) {
     let h = 2166136261;
@@ -1408,35 +1919,101 @@
     return (h >>> 0).toString(16).padStart(8, "0");
   }
 
+  function diagnoseBreakCause(prevBlocks, curBlocks, breakIdx, beforeLine, afterLine) {
+    const strippedOld = String(beforeLine || "").replace(DYNAMIC_VALUE_RE, "<DYN>").replace(/\d{4,}/g, "<NUM>");
+    const strippedNew = String(afterLine || "").replace(DYNAMIC_VALUE_RE, "<DYN>").replace(/\d{4,}/g, "<NUM>");
+    if (strippedOld === strippedNew && beforeLine !== afterLine) {
+      return {
+        code: "dynamic_value",
+        badge: "⏰ 동적 시각·날짜·난수 변화",
+        advice: "프롬프트 앞부분에 매 턴 바뀌는 현재 시각({{time}}), 날짜, UUID/난수가 포함되어 그 줄부터 캐시가 매번 깨지고 있어요. 동적 변수는 마지막 유저 턴 근처로 옮기면 캐시 할인이 유지됩니다."
+      };
+    }
+    const nextMatchInCur = curBlocks.slice(breakIdx + 1, breakIdx + 4).some((b) => b.hash === prevBlocks[breakIdx]?.hash);
+    const nextMatchInPrev = prevBlocks.slice(breakIdx + 1, breakIdx + 4).some((b) => b.hash === curBlocks[breakIdx]?.hash);
+    if (nextMatchInCur || nextMatchInPrev) {
+      return {
+        code: "block_shift",
+        badge: "📚 중간 로어북·노트 삽입/밀림",
+        advice: "대화 앞·중간에 새로운 로어북이나 메모 블록이 끼어들거나 빠져서 뒤쪽 블록 위치가 밀렸어요. 변동되는 로어북은 대화 뒷부분(최근 턴 직전)에 배치하면 앞쪽 캐시가 보존됩니다."
+      };
+    }
+    return {
+      code: "content_edit",
+      badge: "✏️ 이전 프롬프트·대사 수정",
+      advice: "시스템 지시문이나 이전 대화 턴의 본문이 수정되어 해당 위치부터 새 캐시를 작성했습니다."
+    };
+  }
+
   function computeCacheBreakpoints(entryId, systemText, messages, mode) {
     const curBlocks = [];
     if (systemText) {
       curBlocks.push({
         idx: -1,
-        label: "감독 대본 (System)",
+        role: "system",
+        label: tUi("sysBlockLabel"),
         hash: fastHash(`sys:${systemText}`),
         text: systemText
       });
     }
     messages.forEach((m, i) => {
+      const rLabel = m.role === "assistant" ? tUi("turnAssistant") : tUi("turnUser");
       curBlocks.push({
         idx: i,
-        label: `${i + 1}번째 대화 (${m.role === "assistant" ? "캐릭터" : "유저"})`,
+        role: m.role,
+        label: tUi("turnLabel")(i + 1, rLabel),
         hash: fastHash(`${m.role}:${m.content}`),
         text: m.content || ""
       });
     });
 
-    const prevBlocks = sessionHashMemory.get(entryId) || [];
+    const pool = sessionLineagePool.get(entryId) || [];
+    let bestLineage = null;
+    let bestMatched = -1;
+    let bestShared = -1;
+
+    for (const lin of pool) {
+      let prefix = 0;
+      const minLen = Math.min(lin.blocks.length, curBlocks.length);
+      while (prefix < minLen && lin.blocks[prefix].hash === curBlocks[prefix].hash) {
+        prefix++;
+      }
+      const prevHashes = new Set(lin.blocks.map((b) => b.hash));
+      let shared = 0;
+      for (const cb of curBlocks) {
+        if (prevHashes.has(cb.hash)) shared++;
+      }
+      if (prefix > bestMatched || (prefix === bestMatched && shared > bestShared)) {
+        bestMatched = prefix;
+        bestShared = shared;
+        bestLineage = lin;
+      }
+    }
+
+    let cacheStatus = "cold"; // "cold" | "intact" | "broken"
     let matchedPrefixCount = 0;
     let breakInfo = null;
 
-    for (let i = 0; i < Math.min(prevBlocks.length, curBlocks.length); i++) {
-      if (prevBlocks[i].hash === curBlocks[i].hash) {
-        matchedPrefixCount++;
+    const isSameConversation =
+      bestLineage &&
+      (bestMatched > 0 ||
+        bestShared >= Math.max(1, Math.min(bestLineage.blocks.length, curBlocks.length) - 2) ||
+        (pool.length === 1 && curBlocks.length <= 3 && bestLineage.blocks.length <= 3));
+
+    if (isSameConversation && bestLineage) {
+      const prevBlocks = bestLineage.blocks;
+      matchedPrefixCount = bestMatched;
+      // 정상적인 대화 진행: 이전 요청의 마지막 유저 턴 전까지(또는 전체)가 그대로 유지된 경우
+      const expectedReusable = Math.max(0, prevBlocks.length - 1);
+      if (matchedPrefixCount >= expectedReusable) {
+        cacheStatus = "intact";
       } else {
-        const oldLines = prevBlocks[i].text.split("\n");
-        const newLines = curBlocks[i].text.split("\n");
+        cacheStatus = "broken";
+        const bIdx = matchedPrefixCount;
+        const oldText = prevBlocks[bIdx]?.text || "";
+        const newText = curBlocks[bIdx]?.text || "";
+        const oldLines = oldText.split("\n");
+        const newLines = newText.split("\n");
         let diffLine = 1;
         for (let ln = 0; ln < Math.max(oldLines.length, newLines.length); ln++) {
           if (oldLines[ln] !== newLines[ln]) {
@@ -1444,27 +2021,50 @@
             break;
           }
         }
+        let charOffset = 0;
+        const minChars = Math.min(oldText.length, newText.length);
+        while (charOffset < minChars && oldText.charCodeAt(charOffset) === newText.charCodeAt(charOffset)) {
+          charOffset++;
+        }
+        const beforeRaw = (oldLines[diffLine - 1] ?? tUi("emptyLine")).slice(0, 160);
+        const afterRaw = (newLines[diffLine - 1] ?? tUi("emptyLine")).slice(0, 160);
+        const diag = diagnoseBreakCause(prevBlocks, curBlocks, bIdx, beforeRaw, afterRaw);
         breakInfo = {
-          brokenAtBlock: curBlocks[i].label,
+          brokenAtBlock: curBlocks[bIdx]?.label || `#${bIdx + 1}`,
+          blockIndex: bIdx,
           lineNumber: diffLine,
-          beforeLine: (oldLines[diffLine - 1] || "(비어 있음)").slice(0, 140),
-          afterLine: (newLines[diffLine - 1] || "(비어 있음)").slice(0, 140)
+          charOffset,
+          causeCode: diag.code,
+          causeBadge: diag.badge,
+          causeAdvice: diag.advice,
+          beforeLine: beforeRaw,
+          afterLine: afterRaw
         };
-        break;
       }
+      bestLineage.blocks = curBlocks;
+      bestLineage.updatedAt = Date.now();
+    } else {
+      cacheStatus = "cold";
+      matchedPrefixCount = 0;
+      pool.unshift({
+        id: `lin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        updatedAt: Date.now(),
+        blocks: curBlocks
+      });
+      if (pool.length > 6) {
+        pool.sort((a, b) => b.updatedAt - a.updatedAt);
+        pool.length = 6;
+      }
+      sessionLineagePool.set(entryId, pool);
     }
-    sessionHashMemory.set(entryId, curBlocks);
 
     // 해시 체인 징검다리 브레이크포인트 선정 (최대 3개 메시지 인덱스 + 시스템 블록 1개 = 최대 4개)
     const msgBreakpoints = new Set();
     if (mode === "advisor" && messages.length >= 2) {
-      // 1) 8턴 간격 징검다리(Ladder) 고정 포인트 — 중간 대사 수정 시에도 앞쪽 캐시 생존!
       const ladderIdx = Math.floor((messages.length - 2) / 8) * 8;
       if (ladderIdx >= 0 && ladderIdx < messages.length) msgBreakpoints.add(ladderIdx);
-      // 2) 이전 요청과 실제로 해시가 일치한 검증 경계(Verified Boundary)
       const verifiedMsgIdx = matchedPrefixCount - (systemText ? 1 : 0) - 1;
       if (verifiedMsgIdx >= 0 && verifiedMsgIdx < messages.length) msgBreakpoints.add(verifiedMsgIdx);
-      // 3) 직전 안정 턴
       msgBreakpoints.add(Math.max(0, messages.length - 2));
     }
 
@@ -1472,6 +2072,7 @@
     return {
       cacheSystem: mode !== "off" && Boolean(systemText),
       messageBreakpointIndices: new Set(mode === "advisor" ? sortedPts : []),
+      cacheStatus,
       matchedPrefixCount,
       totalBlockCount: curBlocks.length,
       breakInfo
@@ -1487,7 +2088,7 @@
       };
     }
     cacheDetectiveLogs.unshift(logItem);
-    if (cacheDetectiveLogs.length > 25) cacheDetectiveLogs.pop();
+    if (cacheDetectiveLogs.length > 30) cacheDetectiveLogs.pop();
   }
 
   const apiRequestLogs = [];
@@ -2487,13 +3088,15 @@
         }))
       : [];
     const totalChars = rawList.reduce((acc, m) => acc + (m.content ? m.content.length : 0), 0);
+    const totalEstTokens = rawList.reduce((acc, m) => acc + (m.content ? estimateTokensUniversal(m.content) : 0), 0);
     const reqObj = {
       id: "req-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
-      time: new Date().toLocaleTimeString("ko-KR", { hour12: false }),
-      profileName: entry?.displayName || "마루 프로필",
+      time: formatNowTime(),
+      profileName: entry?.displayName || "Maru Profile",
       modelId: entry?.modelId || "",
       rawCount: rawList.length,
       charCount: totalChars,
+      estTokens: totalEstTokens,
       rawPromptChat: rawList
     };
     capturedRequests.unshift(reqObj);
@@ -2507,7 +3110,7 @@
     const content = typeof item?.content === "string" ? item.content : JSON.stringify(item?.content || "");
     const lower = content.toLowerCase();
     let type = "chat";
-    let label = role === "system" ? "시스템 지시 블록" : role === "assistant" || role === "bot" ? "캐릭터 응답 턴" : "사용자 발화 턴";
+    let label = role === "system" ? "시스템 지시 블록 (System)" : role === "assistant" || role === "bot" ? "어시스턴트 응답 턴 (Assistant)" : "사용자 발화 턴 (User)";
 
     if (item?.cachePoint && !content.trim()) {
       type = "cache";
@@ -2515,23 +3118,51 @@
     } else if (memo) {
       const ml = memo.toLowerCase();
       if (ml.includes("main")) { type = "plain"; label = "메인 프롬프트 (main)"; }
-      else if (ml.includes("description") || ml.includes("desc")) { type = "description"; label = "캐릭터 설명 (description)"; }
+      else if (ml.includes("description") || ml.includes("desc") || ml.includes("char")) { type = "description"; label = "캐릭터 설명 (description)"; }
       else if (ml.includes("persona")) { type = "persona"; label = "사용자 페르소나 (persona)"; }
-      else if (ml.includes("lorebook") || ml.includes("world")) { type = "lorebook"; label = "로어북 (lorebook)"; }
-      else if (ml.includes("author")) { type = "authornote"; label = "작가의 노트 (authornote)"; }
-      else if (ml.includes("jailbreak") || ml.includes("globalnote")) { type = "jailbreak"; label = "후행 지시/노트 (jailbreak)"; }
+      else if (ml.includes("lorebook") || ml.includes("world") || ml.includes("wi")) { type = "lorebook"; label = "로어북 / 세계관 (lorebook)"; }
+      else if (ml.includes("author") || ml.includes("anote")) { type = "authornote"; label = "작가의 노트 (authornote)"; }
+      else if (ml.includes("jailbreak") || ml.includes("globalnote") || ml.includes("posthistory")) { type = "jailbreak"; label = "후행 지시/노트 (post-history)"; }
       else if (ml.includes("maru:custom:")) { type = item?.promptItemType || "plain"; label = item?.name || "추가된 사용자 블록"; }
       else { type = role === "system" ? "plain" : "chat"; label = `메모 블록 (${memo})`; }
     } else if (role === "system") {
-      if (lower.includes("author's note") || lower.includes("작가의 노트") || lower.includes("[author")) {
+      if (
+        lower.includes("author's note") ||
+        lower.includes("authors note") ||
+        lower.includes("[author") ||
+        lower.includes("작가의 노트") ||
+        lower.includes("作者ノート") ||
+        lower.includes("オーサーズノート")
+      ) {
         type = "authornote";
-        label = "작가의 노트 (추정)";
-      } else if (lower.includes("<lore") || lower.includes("world info") || lower.includes("세계관") || lower.includes("로어북")) {
+        label = "작가의 노트 / Author's Note (추정)";
+      } else if (
+        lower.includes("<lore") ||
+        lower.includes("world info") ||
+        lower.includes("lorebook") ||
+        lower.includes("세계관") ||
+        lower.includes("로어북") ||
+        lower.includes("世界観") ||
+        lower.includes("ロアブック")
+      ) {
         type = "lorebook";
-        label = "로어북 / 세계관 (추정)";
-      } else if (lower.includes("persona") || lower.includes("페르소나")) {
+        label = "로어북 / World Info (추정)";
+      } else if (
+        lower.includes("persona") ||
+        lower.includes("user profile") ||
+        lower.includes("페르소나") ||
+        lower.includes("ペルソナ")
+      ) {
         type = "persona";
-        label = "페르소나 (추정)";
+        label = "페르소나 / Persona (추정)";
+      } else if (
+        lower.includes("character description") ||
+        lower.includes("<character") ||
+        lower.includes("캐릭터 설정") ||
+        lower.includes("キャラクター設定")
+      ) {
+        type = "description";
+        label = "캐릭터 설명 / Character (추정)";
       } else if (index === 0) {
         type = "plain";
         label = "메인 시스템 프롬프트 (#1)";
@@ -2541,7 +3172,7 @@
       }
     } else if (index === totalLen - 1 && role === "user") {
       type = "chat";
-      label = "마지막 사용자 요청";
+      label = "마지막 사용자 요청 (Last User)";
     }
 
     const baseKey = memo
@@ -2560,7 +3191,7 @@
       memo,
       label,
       charCount: content.length,
-      estTokens: Math.max(1, Math.round(content.length / 3.2)),
+      estTokens: content ? estimateTokensUniversal(content) : 0,
       preview: content.replace(/\s+/g, " ").trim().slice(0, 110) || "(빈 내용 / 마커)",
       content
     };
@@ -2931,11 +3562,11 @@
   async function tryPrepareGeminiServerCache(entry, baseRoot, apiKey, modelPath, systemText, contents, signal) {
     if (!entry.platformConfig?.geminiServerCache || contents.length < 3) return null;
     const prefixTurns = contents.slice(0, -1);
-    const approxChars =
-      (systemText?.length || 0) +
-      prefixTurns.reduce((s, c) => s + c.parts.reduce((ps, pt) => ps + (pt.text?.length || 0), 0), 0);
-    // 최소 약 4,096 토큰(한글/영문 혼합 약 9,500자) 이상일 때만 저장료 대비 읽기 할인 손익분기 통과!
-    if (approxChars < 9500) return null;
+    const approxPrefixTokens =
+      (systemText ? estimateTokensUniversal(systemText) : 0) +
+      prefixTurns.reduce((s, c) => s + c.parts.reduce((ps, pt) => ps + (pt.text ? estimateTokensUniversal(pt.text) : 0), 0), 0);
+    // 다국어(한/영/일) 스크립트 기준 실제 추정 토큰 4,096 tok 이상일 때만 저장료 대비 읽기 할인 손익분기 통과!
+    if (approxPrefixTokens < 4096) return null;
 
     const prefixKey = `${modelPath}:${fastHash(systemText + JSON.stringify(prefixTurns))}`;
     const existing = geminiExplicitCachePool.get(prefixKey);
@@ -3588,15 +4219,18 @@
     const supportsPrefill =
       effFormat !== "responses" &&
       flags.includes(LLM_FLAGS.hasPrefill) &&
-      (catalog ? catalog.supportsPrefill : !/claude-(?:opus|sonnet|haiku)-(?:4[.-][6-9]|5)/.test(entry.modelId));
+      (catalog ? catalog.supportsPrefill : !/claude-(?:opus|sonnet|haiku|fable)-(?:4[.-][6-9]|5)/.test(entry.modelId));
 
     const rawList = (promptChat || []).filter((m) => m && m.content != null);
+    const pLang = resolvePromptLang(rawList);
+    const tpl = PROMPT_I18N[pLang] || PROMPT_I18N.ko;
+
     const leadingSystems = [];
     const turns = [];
     let passedLeadingSystem = false;
 
     for (const item of rawList) {
-      const role = item.role === "system" ? "system" : item.role === "assistant" || item.role === "char" ? "assistant" : "user";
+      const role = item.role === "system" ? "system" : item.role === "assistant" || item.role === "char" || item.role === "bot" ? "assistant" : "user";
       const rawText = String(item.content || "");
       const { cleanText, items: thinkItems } = role === "assistant" ? extractThinkMarkers(rawText) : { cleanText: rawText, items: [] };
 
@@ -3621,7 +4255,7 @@
       passedLeadingSystem = true;
 
       if (role === "system" && !allowFullSystem) {
-        turns.push({ role: "user", content: `[무대 지시문]\n${cleanText}`, images, thinkItems: [] });
+        turns.push({ role: "user", content: `${tpl.stageDirection}\n${cleanText}`, images, thinkItems: [] });
       } else {
         turns.push({ role, content: cleanText, images, thinkItems });
       }
@@ -3630,7 +4264,7 @@
     if (!supportsPrefill && turns.length > 0 && turns[turns.length - 1].role === "assistant") {
       const last = turns.pop();
       if (last.content.trim()) {
-        leadingSystems.push(`[답변 시작 가이드: 다음 어조나 문장으로 자연스럽게 이어서 작성하세요 -> ${last.content.trim()}]`);
+        leadingSystems.push(tpl.prefillGuide(last.content.trim()));
       }
     }
 
@@ -3648,12 +4282,12 @@
     }
 
     if (needUserFirst && merged.length > 0 && merged[0].role === "assistant") {
-      merged.unshift({ role: "user", content: "(대화를 시작합니다.)", images: [], thinkItems: [] });
+      merged.unshift({ role: "user", content: tpl.startChat, images: [], thinkItems: [] });
     }
     if (merged.length === 0) {
-      merged.push({ role: "user", content: "(대화를 이어가 주세요.)", images: [], thinkItems: [] });
+      merged.push({ role: "user", content: tpl.continueChat, images: [], thinkItems: [] });
     }
-    return { systemText: leadingSystems.join("\n\n").trim(), messages: merged };
+    return { systemText: leadingSystems.join("\n\n").trim(), messages: merged, promptLang: pLang };
   }
 
   function parseStopList(raw) {
@@ -3681,7 +4315,11 @@
       frequencyPenalty: preferMaru ? p.frequencyPenalty : cleanNum(arg.frequency_penalty, p.frequencyPenalty),
       repetitionPenalty: preferMaru ? p.repetitionPenalty : cleanNum(arg.repetition_penalty, p.repetitionPenalty),
       verbosity: p.verbosity || "balanced",
-      maxTokens: arg.max_tokens || p.maxTokens || 4096,
+      maxTokens: preferMaru ? (p.maxTokens || arg.max_tokens || 4096) : (arg.max_tokens || p.maxTokens || 4096),
+      maxContext: Number(p.maxContext) || 32768,
+      thinkingBudget: Number(p.thinkingBudget) || 0,
+      reasoningEffort: p.reasoningEffort || "medium",
+      reasoningTag: p.reasoningTag || "Thoughts",
       thinking: p.thinking || "off",
       stops: parseStopList(p.stopSequences),
       seed: parseOptionalSeed(p.seed)
@@ -3691,16 +4329,24 @@
   function translateApiError(status, rawText, entry) {
     rawText = sanitizeTextForLog(rawText);
     const lower = (rawText || "").toLowerCase();
+    const lang = resolveUiLang();
     if (status === 401 || status === 403 || lower.includes("invalid x-api-key") || lower.includes("api_key_invalid")) {
+      if (lang === "en") return `🔑 [Auth Check Needed (${status})] Please verify your API key or cloud credentials for [${entry.displayName}].`;
+      if (lang === "ja") return `🔑 [認証キー確認 (${status})] [${entry.displayName}] のAPIキーまたはクラウド権限を確認してください。`;
       return `🔑 [연결 열쇠 확인 필요 (${status})] [${entry.displayName}] 인증 키 또는 클라우드 권한 설정을 확인해 주세요.`;
     }
     if (status === 429 || lower.includes("rate_limit") || lower.includes("quota")) {
-      return `⏳ [잠시 숨 고르기 필요 (429)] 요청 한도에 도달했어요. API 키 입력칸에 예비 키를 줄바꿈으로 여러 개 넣어두면 자동으로 다음 열쇠로 돌아갑니다!`;
+      if (lang === "en") return `⏳ [Rate Limit (429)] Quota or rate limit reached. Add backup API keys to rotate automatically!`;
+      if (lang === "ja") return `⏳ [レート制限 (429)] リクエスト上限に達しました。予備APIキーを登録すると自動でローテーションします。`;
+      return `⏳ [잠시 숨 고르기 필요 (429)] 요청 한도에 도달했어요. 예비 API 키를 등록해 두면 자동으로 다음 열쇠로 전환됩니다!`;
     }
     if (status >= 500 || status === 529) {
-      return `☁️ [AI 서버 혼잡 (${status})] 제공사 서버가 붐비고 있어요. '비상 대타 모델'을 지정해 두시면 이런 순간 자동으로 대타가 이어받습니다!`;
+      if (lang === "en") return `☁️ [Server Busy (${status})] Upstream AI server is overloaded. Configure a Relay model for automatic failover!`;
+      if (lang === "ja") return `☁️ [サーバー混雑 (${status})] AIプロバイダーが混雑しています。リレーモデルを設定すると自動で引き継ぎます。`;
+      return `☁️ [AI 서버 혼잡 (${status})] 제공사 서버가 붐비고 있어요. '릴레이 요청 모델'을 지정해 두시면 자동으로 이어받습니다!`;
     }
-    return `⚠️ [통신 오류 (${status || "연결 실패"})] ${(rawText || "").slice(0, 280)}`;
+    const prefix = lang === "en" ? "Connection Error" : lang === "ja" ? "通信エラー" : "통신 오류";
+    return `⚠️ [${prefix} (${status || "Failed"})] ${(rawText || "").slice(0, 280)}`;
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -3778,10 +4424,12 @@
         if (entry.autoCache && cachePlan.cacheSystem) sysBlock.cache_control = anthropicTtlObj;
         bodyObj.system = [sysBlock];
       }
-      if (eff.thinking !== "off") {
-        const budget = eff.thinking === "deep" ? 4096 : 1536;
-        bodyObj.max_tokens = Math.max(bodyObj.max_tokens, budget + 2048);
-        bodyObj.thinking = { type: "enabled", budget_tokens: budget };
+      const anthBudget = eff.thinkingBudget > 0
+        ? Math.max(1024, eff.thinkingBudget)
+        : (eff.thinking !== "off" ? (eff.thinking === "deep" ? 4096 : 1536) : 0);
+      if (anthBudget > 0) {
+        bodyObj.max_tokens = Math.max(bodyObj.max_tokens, anthBudget + 2048);
+        bodyObj.thinking = { type: "enabled", budget_tokens: anthBudget };
       } else {
         bodyObj.temperature = Math.min(1.0, Math.max(0, Number(eff.temperature ?? 0.9)));
         if (eff.topK > 0) bodyObj.top_k = Math.trunc(eff.topK);
@@ -3872,8 +4520,11 @@
       if (eff.frequencyPenalty > 0.001) generationConfig.frequencyPenalty = Number(eff.frequencyPenalty);
       if (eff.seed !== undefined) generationConfig.seed = eff.seed;
       if (eff.stops.length > 0) generationConfig.stopSequences = eff.stops;
-      if (eff.thinking !== "off") {
-        generationConfig.thinkingConfig = { includeThoughts: true, thinkingBudget: eff.thinking === "deep" ? 4096 : 1024 };
+      const gemBudget = eff.thinkingBudget > 0
+        ? eff.thinkingBudget
+        : (eff.thinking !== "off" ? (eff.thinking === "deep" ? 4096 : 1024) : 0);
+      if (gemBudget > 0) {
+        generationConfig.thinkingConfig = { includeThoughts: true, thinkingBudget: gemBudget };
       }
 
       let serverCacheHit = null;
@@ -3969,8 +4620,11 @@
         background: Boolean(pc.resumableStream && platform === "direct" && clientTools.length === 0)
       };
       if (norm.systemText) bodyObj.instructions = norm.systemText;
-      if (isReasonModel && eff.thinking !== "off") {
-        bodyObj.reasoning = { effort: eff.thinking === "deep" ? "high" : "low", summary: "auto" };
+      const respEffort = eff.reasoningEffort && eff.reasoningEffort !== "none"
+        ? (eff.reasoningEffort === "max" ? "high" : eff.reasoningEffort)
+        : (eff.thinking !== "off" ? (eff.thinking === "deep" ? "high" : "low") : "none");
+      if (isReasonModel && respEffort !== "none") {
+        bodyObj.reasoning = { effort: respEffort, summary: "auto" };
         bodyObj.include = ["reasoning.encrypted_content"];
       } else if (!isReasonModel) {
         bodyObj.temperature = Number(eff.temperature ?? 0.8);
@@ -4010,16 +4664,17 @@
         if (m.images?.length) msg.images = m.images.map((img) => img.data);
         oMessages.push(msg);
       }
-      const totalChars = oMessages.reduce((acc, m) => acc + (m.content?.length || 0), 0);
-      const estTokens = Math.ceil(totalChars / 2.2) + eff.maxTokens + 1024;
+      const estPromptToks = oMessages.reduce((acc, m) => acc + estimateTokensUniversal(m.content || ""), 0);
+      const estTokens = estPromptToks + eff.maxTokens + 1024;
       let autoCtx = 4096;
-      while (autoCtx < estTokens && autoCtx < 65536) autoCtx *= 2;
+      while (autoCtx < estTokens && autoCtx < 131072) autoCtx *= 2;
+      const ollamaThinkOn = eff.thinkingBudget > 0 || (eff.thinking && eff.thinking !== "off");
 
       bodyObj = {
         model: entry.modelId.trim(),
         messages: oMessages,
         stream: true,
-        think: eff.thinking !== "off",
+        ...(ollamaThinkOn ? { think: true } : {}),
         options: {
           temperature: Number(eff.temperature ?? 0.75),
           top_p: Number(eff.topP ?? 0.92),
@@ -4054,14 +4709,25 @@
       }
 
       const isStrictOpenAI = /api\.openai\.com/i.test(url);
+      const isOpenRouter = /openrouter\.ai/i.test(url) || platform === "openrouter";
+      const isOpenRouterBlockCacheable = isOpenRouter && entry.autoCache && /(?:anthropic|claude|gemini)/i.test(entry.modelId);
       const isReasoningOai = /^(o1|o3|o4|gpt-5|gpt-6)/i.test(entry.modelId.trim());
+      const wantStreamUsage = platform !== "novelai";
       const oaiMessages = [];
       if (norm.systemText) {
-        const sysMsg = { role: isReasoningOai ? "developer" : "system", content: norm.systemText };
-        if (platform === "copilot" && entry.autoCache) sysMsg.copilot_cache_control = { type: "ephemeral" };
-        oaiMessages.push(sysMsg);
+        if (isOpenRouterBlockCacheable && cachePlan.cacheSystem) {
+          oaiMessages.push({
+            role: "system",
+            content: [{ type: "text", text: norm.systemText, cache_control: anthropicTtlObj }]
+          });
+        } else {
+          const sysMsg = { role: isReasoningOai && isStrictOpenAI ? "developer" : "system", content: norm.systemText };
+          if (platform === "copilot" && entry.autoCache) sysMsg.copilot_cache_control = { type: "ephemeral" };
+          oaiMessages.push(sysMsg);
+        }
       }
-      for (const m of norm.messages) {
+      norm.messages.forEach((m, idx) => {
+        const attachOrCache = isOpenRouterBlockCacheable && cachePlan.messageBreakpointIndices.has(idx);
         if (m.role === "tool") {
           oaiMessages.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content });
         } else if (m.toolCalls?.length) {
@@ -4077,24 +4743,33 @@
         } else if (m.images?.length) {
           const cArr = [{ type: "text", text: m.content || " " }];
           for (const img of m.images) cArr.push({ type: "image_url", image_url: { url: img.dataUrl } });
+          if (attachOrCache) cArr[cArr.length - 1].cache_control = anthropicTtlObj;
           oaiMessages.push({ role: m.role, content: cArr });
+        } else if (attachOrCache) {
+          oaiMessages.push({
+            role: m.role,
+            content: [{ type: "text", text: m.content || " ", cache_control: anthropicTtlObj }]
+          });
         } else {
           oaiMessages.push({ role: m.role, content: m.content });
         }
-      }
+      });
 
       bodyObj = {
         model: entry.modelId.trim(),
         messages: oaiMessages,
         stream: true,
-        ...(isStrictOpenAI ? { stream_options: { include_usage: true } } : {})
+        ...(wantStreamUsage ? { stream_options: { include_usage: true } } : {})
       };
       if (eff.seed !== undefined) bodyObj.seed = eff.seed;
       if (eff.stops.length > 0) bodyObj.stop = eff.stops;
 
       if (isReasoningOai) {
         bodyObj.max_completion_tokens = eff.maxTokens;
-        if (eff.thinking !== "off") bodyObj.reasoning_effort = eff.thinking === "deep" ? "high" : "low";
+        const oaiEffort = eff.reasoningEffort && eff.reasoningEffort !== "none"
+          ? (eff.reasoningEffort === "max" || eff.reasoningEffort === "xhigh" ? "high" : eff.reasoningEffort)
+          : (eff.thinking !== "off" ? (eff.thinking === "deep" ? "high" : "low") : "none");
+        if (oaiEffort !== "none") bodyObj.reasoning_effort = oaiEffort;
         else {
           bodyObj.temperature = Number(eff.temperature ?? 0.8);
           bodyObj.top_p = Number(eff.topP ?? 0.92);
@@ -4110,6 +4785,9 @@
           if (eff.topK > 0) bodyObj.top_k = Math.trunc(eff.topK);
           if (eff.topA > 0.001) bodyObj.top_a = Number(eff.topA);
           if (eff.repetitionPenalty > 1.005) bodyObj.repetition_penalty = Number(eff.repetitionPenalty);
+          if (isOpenRouter && eff.thinkingBudget > 0) {
+            bodyObj.reasoning = { max_tokens: eff.thinkingBudget };
+          }
         }
       }
       if (clientTools.length > 0) {
@@ -4139,6 +4817,20 @@
         { method: "POST", headers, body: JSON.stringify(bodyObj), signal },
         appState.useRisuProxyFallback
       );
+      if (!res.ok && res.status === 400 && bodyObj && bodyObj.stream_options) {
+        const probeErr = await RisuBridge.safeReadResponseText(res.clone());
+        if (/stream_options|include_usage/i.test(probeErr)) {
+          delete bodyObj.stream_options;
+          if (platform === "bedrock") {
+            headers = await signBedrockRequest(pc, activeKey, "POST", url, headers, JSON.stringify(bodyObj));
+          }
+          res = await RisuBridge.smartFetch(
+            url,
+            { method: "POST", headers, body: JSON.stringify(bodyObj), signal },
+            appState.useRisuProxyFallback
+          );
+        }
+      }
     } catch (fetchErr) {
       recordApiRequestLog({
         profileName: entry.displayName || entry.modelId,
@@ -4278,10 +4970,7 @@
         return { ok: false, status: st, body };
       };
 
-      const estPromptChars =
-        (norm.systemText?.length || 0) +
-        (norm.messages || []).reduce((acc, m) => acc + (typeof m.content === "string" ? m.content.length : JSON.stringify(m.content || "").length), 0);
-      const estInputTokens = Math.max(1, Math.round(estPromptChars / 2.6));
+      const estInputTokens = estimateNormPromptTokens(norm);
       const isPlainCompat =
         Boolean(pc.disableStreaming) ||
         arg?.useStreaming === false ||
@@ -4292,9 +4981,12 @@
           arg.prompt_chat.some((m) => typeof m?.content === "string" && /\bLIBRA\b|World Manager|LibraLink/i.test(m.content)));
       beginLiveDashboard({
         profileName: entry.displayName,
-        platform,
+        platform: normalizePlatformId(platform, entry.format, entry.endpoint),
+        format: entry.format,
+        cacheTtl: pc.cacheTtl || "5m",
+        pcRef: pc,
         modelId: entry.modelId,
-        modeLabel: isPlainCompat ? "호환 모드(일괄)" : "스트리밍",
+        modeLabel: isPlainCompat ? tUi("modeBatch") : tUi("modeStream"),
         serviceTier: pc.serviceTier || "auto",
         estInputTokens
       });
@@ -4383,10 +5075,23 @@
         return { success: false, content: translateApiError(lastStatus, lastErrBody, entry) };
       }
 
-      // 스트리밍 + 도구 루프 + 백그라운드 재접속 + 캐시 탐정 영수증 기록
+      // 스트리밍 + 도구 루프 + 백그라운드 재접속 + 캐시 탐정 할인 영수증 기록
       const startedAt = Date.now();
       let charCount = 0;
-      let usageSnapshot = { inputTokens: 0, cachedReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 };
+      let thinkCharCount = 0;
+      let fullStreamedOut = "";
+      let fullThoughtOut = "";
+      let usageSnapshot = {
+        inputTokens: 0,
+        cachedReadTokens: 0,
+        cacheWriteTokens: 0,
+        outputTokens: 0,
+        reportedCostUsd: undefined
+      };
+      const normPlatformForReceipt = normalizePlatformId(platform, entry.format, entry.endpoint);
+      const promptLangForReply = norm.promptLang || resolvePromptLang(norm);
+      const replyTpl = PROMPT_I18N[promptLangForReply] || PROMPT_I18N.ko;
+      const thinkTagName = eff.reasoningTag === "think" ? "think" : eff.reasoningTag === "none" ? "" : "Thoughts";
 
       const stream = new ReadableStream({
         async start(controller) {
@@ -4397,6 +5102,13 @@
             for (let turn = 0; turn < 9; turn++) {
               const pendingToolCalls = [];
               const toolArgBuffers = new Map();
+              const turnUsage = {
+                inputTokens: 0,
+                cachedReadTokens: 0,
+                cacheWriteTokens: 0,
+                outputTokens: 0,
+                reportedCostUsd: undefined
+              };
               let openedThought = false;
               let accText = "";
               let anthThink = "";
@@ -4407,9 +5119,18 @@
               let lastSeq = undefined;
               let terminalReached = false;
 
+              const liveTotalIn = () => usageSnapshot.inputTokens + turnUsage.inputTokens;
+              const liveTotalOut = () => usageSnapshot.outputTokens + turnUsage.outputTokens;
+              const liveTotalCached = () => usageSnapshot.cachedReadTokens + turnUsage.cachedReadTokens;
+              const liveTotalWrite = () => usageSnapshot.cacheWriteTokens + turnUsage.cacheWriteTokens;
+              const liveReportedCost = () =>
+                usageSnapshot.reportedCostUsd !== undefined || turnUsage.reportedCostUsd !== undefined
+                  ? (usageSnapshot.reportedCostUsd || 0) + (turnUsage.reportedCostUsd || 0)
+                  : undefined;
+
               const closeThought = () => {
                 if (openedThought) {
-                  controller.enqueue("\n</Thoughts>\n\n");
+                  if (thinkTagName) controller.enqueue(`\n</${thinkTagName}>\n\n`);
                   openedThought = false;
                 }
               };
@@ -4418,42 +5139,58 @@
                 if (!txt) return;
                 closeThought();
                 accText += txt;
+                fullStreamedOut += txt;
                 charCount += txt.length;
                 controller.enqueue(txt);
                 updateLiveDashboardState({
-                  stage: "응답 스트리밍 수신 중...",
+                  stage: tUi("stageStream"),
                   progressPct: Math.min(92, 40 + Math.round(Math.min(52, charCount / 40))),
                   charCount,
-                  actualInputTokens: usageSnapshot.inputTokens || 0,
-                  actualOutputTokens: usageSnapshot.outputTokens || 0,
-                  cachedReadTokens: usageSnapshot.cachedReadTokens || 0
+                  estOutputTokens: estimateTokensUniversal(fullStreamedOut + fullThoughtOut),
+                  actualInputTokens: liveTotalIn(),
+                  actualOutputTokens: liveTotalOut(),
+                  cachedReadTokens: liveTotalCached(),
+                  cacheWriteTokens: liveTotalWrite(),
+                  reportedCostUsd: liveReportedCost()
                 });
               };
 
               const emitThink = (txt) => {
                 if (!txt) return;
-                if (!openedThought) {
-                  controller.enqueue("<Thoughts>\n");
-                  openedThought = true;
+                fullThoughtOut += txt;
+                thinkCharCount += txt.length;
+                if (thinkTagName) {
+                  if (!openedThought) {
+                    controller.enqueue(`<${thinkTagName}>\n`);
+                    openedThought = true;
+                  }
+                  controller.enqueue(txt);
                 }
-                controller.enqueue(txt);
                 updateLiveDashboardState({
-                  stage: "추론 과정 생성 중...",
-                  progressPct: Math.min(55, 28 + Math.round(Math.min(27, (liveDash.thinkChars + txt.length) / 60))),
-                  thinkChars: liveDash.thinkChars + txt.length,
-                  actualInputTokens: usageSnapshot.inputTokens || 0,
-                  cachedReadTokens: usageSnapshot.cachedReadTokens || 0
+                  stage: tUi("stageThink"),
+                  progressPct: Math.min(55, 28 + Math.round(Math.min(27, thinkCharCount / 60))),
+                  thinkChars: thinkCharCount,
+                  estOutputTokens: estimateTokensUniversal(fullStreamedOut + fullThoughtOut),
+                  actualInputTokens: liveTotalIn(),
+                  cachedReadTokens: liveTotalCached(),
+                  cacheWriteTokens: liveTotalWrite()
                 });
               };
 
               const handleAnthropicEvent = (evt) => {
                 if (evt.type === "message_start" && evt.message?.usage) {
                   const u = evt.message.usage;
-                  usageSnapshot.cacheReadTokens = u.cache_read_input_tokens || 0;
-                  usageSnapshot.cachedReadTokens = u.cache_read_input_tokens || 0;
-                  usageSnapshot.cacheWriteTokens = u.cache_creation_input_tokens || 0;
-                  usageSnapshot.inputTokens =
-                    (u.input_tokens || 0) + usageSnapshot.cachedReadTokens + usageSnapshot.cacheWriteTokens;
+                  const cRead = Number(u.cache_read_input_tokens || 0);
+                  const cWrite = Number(
+                    u.cache_creation_input_tokens ||
+                    ((u.cache_creation?.ephemeral_5m_input_tokens || 0) + (u.cache_creation?.ephemeral_1h_input_tokens || 0)) ||
+                    0
+                  );
+                  const uncached = Number(u.input_tokens || 0);
+                  turnUsage.cachedReadTokens = cRead;
+                  turnUsage.cacheWriteTokens = cWrite;
+                  turnUsage.inputTokens = uncached + cRead + cWrite;
+                  if (u.output_tokens) turnUsage.outputTokens = Number(u.output_tokens);
                 } else if (evt.type === "content_block_start" && evt.content_block?.type === "tool_use") {
                   toolArgBuffers.set(evt.index, {
                     id: evt.content_block.id,
@@ -4477,18 +5214,19 @@
                   const tb = toolArgBuffers.get(evt.index);
                   if (tb) pendingToolCalls.push(tb);
                 } else if (evt.type === "message_delta" && evt.usage) {
-                  usageSnapshot.outputTokens = evt.usage.output_tokens || usageSnapshot.outputTokens;
+                  turnUsage.outputTokens = Number(evt.usage.output_tokens || turnUsage.outputTokens);
+                  if (evt.usage.cache_read_input_tokens != null) {
+                    turnUsage.cachedReadTokens = Number(evt.usage.cache_read_input_tokens);
+                  }
                 }
               };
 
-              // (A) Bedrock EventStream 바이너리 처리
               if (currentExec.isBedrockBinaryStream) {
                 const reader = currentExec.res.body.getReader();
                 for await (const evt of decodeBedrockEventStream(reader)) {
                   handleAnthropicEvent(evt);
                 }
               } else {
-                // (B) SSE / NDJSON 처리 (+ Responses 백그라운드 끊김 자동 재접속 루프)
                 const dec = RisuBridge.createUtf8StreamDecoder();
                 let activeReader = currentExec.res.body && typeof currentExec.res.body.getReader === "function"
                   ? currentExec.res.body.getReader()
@@ -4530,8 +5268,8 @@
                           if (obj?.message?.content) emitText(obj.message.content);
                           if (obj?.done) {
                             terminalReached = true;
-                            usageSnapshot.inputTokens = obj.prompt_eval_count || 0;
-                            usageSnapshot.outputTokens = obj.eval_count || 0;
+                            turnUsage.inputTokens = Number(obj.prompt_eval_count || turnUsage.inputTokens);
+                            turnUsage.outputTokens = Number(obj.eval_count || turnUsage.outputTokens);
                           }
                           continue;
                         }
@@ -4553,9 +5291,9 @@
                         } else if (currentExec.effFormat === "gemini") {
                           const u = evt.usageMetadata;
                           if (u) {
-                            usageSnapshot.inputTokens = u.promptTokenCount || usageSnapshot.inputTokens;
-                            usageSnapshot.cachedReadTokens = u.cachedContentTokenCount || usageSnapshot.cachedReadTokens;
-                            usageSnapshot.outputTokens = u.candidatesTokenCount || usageSnapshot.outputTokens;
+                            turnUsage.inputTokens = Number(u.promptTokenCount || turnUsage.inputTokens);
+                            turnUsage.cachedReadTokens = Number(u.cachedContentTokenCount || turnUsage.cachedReadTokens);
+                            turnUsage.outputTokens = Number((u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)) || turnUsage.outputTokens;
                           }
                           const parts = evt?.candidates?.[0]?.content?.parts || [];
                           for (const part of parts) {
@@ -4591,17 +5329,42 @@
                             terminalReached = true;
                             const ru = evt.response?.usage;
                             if (ru) {
-                              usageSnapshot.inputTokens = ru.input_tokens || 0;
-                              usageSnapshot.cachedReadTokens = ru.input_tokens_details?.cached_tokens || 0;
-                              usageSnapshot.outputTokens = ru.output_tokens || 0;
+                              turnUsage.inputTokens = Number(ru.input_tokens || turnUsage.inputTokens);
+                              turnUsage.cachedReadTokens = Number(ru.input_tokens_details?.cached_tokens || turnUsage.cachedReadTokens);
+                              turnUsage.outputTokens = Number(ru.output_tokens || turnUsage.outputTokens);
                             }
                           }
                         } else {
-                          // OpenAI Chat Completions
                           if (evt.usage) {
-                            usageSnapshot.inputTokens = evt.usage.prompt_tokens || 0;
-                            usageSnapshot.cachedReadTokens = evt.usage.prompt_tokens_details?.cached_tokens || 0;
-                            usageSnapshot.outputTokens = evt.usage.completion_tokens || 0;
+                            const u = evt.usage;
+                            const dsHit = Number(u.prompt_cache_hit_tokens || 0);
+                            const dsMiss = Number(u.prompt_cache_miss_tokens || 0);
+                            const detCached = Number(
+                              u.prompt_tokens_details?.cached_tokens ??
+                              u.input_tokens_details?.cached_tokens ??
+                              u.cache_read_input_tokens ??
+                              dsHit ??
+                              0
+                            );
+                            const detWrite = Number(
+                              u.prompt_tokens_details?.cache_write_tokens ??
+                              u.cache_creation_input_tokens ??
+                              0
+                            );
+                            const rawPromptTok = Number(u.prompt_tokens ?? u.input_tokens ?? (dsHit + dsMiss) ?? 0);
+                            const totalPromptTok =
+                              u.cache_read_input_tokens != null && rawPromptTok < detCached
+                                ? rawPromptTok + detCached + detWrite
+                                : rawPromptTok;
+                            if (totalPromptTok > 0) turnUsage.inputTokens = totalPromptTok;
+                            if (detCached > 0) turnUsage.cachedReadTokens = detCached;
+                            if (detWrite > 0) turnUsage.cacheWriteTokens = detWrite;
+                            if (u.completion_tokens != null || u.output_tokens != null) {
+                              turnUsage.outputTokens = Number(u.completion_tokens ?? u.output_tokens ?? turnUsage.outputTokens);
+                            }
+                            if (typeof u.cost === "number" && Number.isFinite(u.cost)) {
+                              turnUsage.reportedCostUsd = u.cost;
+                            }
                           }
                           const delta = evt?.choices?.[0]?.delta || {};
                           if (delta.reasoning_content || delta.reasoning) emitThink(delta.reasoning_content || delta.reasoning);
@@ -4623,7 +5386,7 @@
 
                         if (entry.repGuard && hasPeriodicRepetition(accText.slice(-360))) {
                           closeThought();
-                          controller.enqueue("\n\n*(마루 보호기: 반복 루프를 감지해 깔끔하게 멈췄어요.)*");
+                          controller.enqueue(replyTpl.repStopped);
                           localAbort.abort();
                           terminalReached = true;
                           break;
@@ -4632,7 +5395,6 @@
                       if (done) break;
                     }
                   } catch (readErr) {
-                    // OpenAI Responses 백그라운드 스트림 끊김 시 starting_after 시퀀스부터 자동 재접속!
                     if (
                       currentExec.allowBackgroundResume &&
                       responseId &&
@@ -4641,7 +5403,7 @@
                       !localAbort.signal.aborted
                     ) {
                       reconnectAttempts++;
-                      await updateLiveHud(`📡 연결 흔들림 감지 → ${lastSeq}번 글자부터 자동 이어받기 중...`);
+                      await updateLiveHud(`📡 #${lastSeq} auto-reconnecting...`);
                       await new Promise((r) => setTimeout(r, 1200));
                       const resumeUrl = `${currentExec.url.replace(/\/+$/, "")}/${encodeURIComponent(responseId)}?stream=true&starting_after=${lastSeq}`;
                       const resumeRes = await RisuBridge.smartFetch(
@@ -4661,6 +5423,15 @@
               }
 
               closeThought();
+
+              // 멀티턴 도구 호출 시 이전 턴 토큰 덮어쓰기 방지 (누적 합산)
+              usageSnapshot.inputTokens += turnUsage.inputTokens;
+              usageSnapshot.cachedReadTokens += turnUsage.cachedReadTokens;
+              usageSnapshot.cacheWriteTokens += turnUsage.cacheWriteTokens;
+              usageSnapshot.outputTokens += turnUsage.outputTokens;
+              if (turnUsage.reportedCostUsd !== undefined) {
+                usageSnapshot.reportedCostUsd = (usageSnapshot.reportedCostUsd || 0) + turnUsage.reportedCostUsd;
+              }
 
               // 도구호출 사칭 복구가 성공한 경우: render_scene 호출을 결과물로 추출
               const masqueradeCall = pendingToolCalls.find((c) => c && c.name === "render_scene");
@@ -4805,34 +5576,61 @@
               break;
             }
 
-            // 캐시 탐정 영수증 기록 저장
+            // 캐시 탐정 할인 영수증 기록 저장
             const durationSec = Math.max(0.2, (Date.now() - startedAt) / 1000);
-            recordDetectiveLog({
-              time: new Date().toLocaleTimeString("ko-KR"),
-              profileName: entry.displayName,
+            const finalInputTokens = usageSnapshot.inputTokens > 0 ? usageSnapshot.inputTokens : estInputTokens;
+            const estOutFallback = (fullStreamedOut || fullThoughtOut)
+              ? estimateTokensUniversal(fullStreamedOut + fullThoughtOut)
+              : 0;
+            const finalOutputTokens = usageSnapshot.outputTokens > 0 ? usageSnapshot.outputTokens : estOutFallback;
+            const usageMeasured = usageSnapshot.inputTokens > 0 || usageSnapshot.outputTokens > 0;
+
+            const receipt = computeDiscountReceipt({
               modelId: entry.modelId,
-              platform,
-              serviceTier: pc.serviceTier || "auto",
-              inputTokens: usageSnapshot.inputTokens,
+              format: entry.format,
+              platform: normPlatformForReceipt,
+              cacheTtl: pc.cacheTtl || "5m",
+              pc,
+              inputTokens: finalInputTokens,
               cachedReadTokens: usageSnapshot.cachedReadTokens,
               cacheWriteTokens: usageSnapshot.cacheWriteTokens,
-              outputTokens: usageSnapshot.outputTokens || Math.round(charCount / 2.3),
-              tokPerSec: Number(((usageSnapshot.outputTokens || charCount / 2.3) / durationSec).toFixed(1)),
+              outputTokens: finalOutputTokens,
+              reportedCostUsd: usageSnapshot.reportedCostUsd
+            });
+
+            recordDetectiveLog({
+              time: formatNowTime(),
+              profileName: entry.displayName,
+              modelId: entry.modelId,
+              platform: normPlatformForReceipt,
+              serviceTier: pc.serviceTier || "auto",
+              cacheTtl: pc.cacheTtl || "5m",
+              usageMeasured,
+              inputTokens: finalInputTokens,
+              cachedReadTokens: usageSnapshot.cachedReadTokens,
+              cacheWriteTokens: usageSnapshot.cacheWriteTokens,
+              outputTokens: finalOutputTokens,
+              tokPerSec: Number((finalOutputTokens / durationSec).toFixed(1)),
+              durationSec: Number(durationSec.toFixed(1)),
+              cacheStatus: cachePlan.cacheStatus,
               matchedBlocks: cachePlan.matchedPrefixCount,
               totalBlocks: cachePlan.totalBlockCount,
-              breakInfo: cachePlan.breakInfo
+              breakInfo: cachePlan.breakInfo,
+              receipt
             });
 
             finishLiveDashboard({
-              inputTokens: usageSnapshot.inputTokens || 0,
-              outputTokens: usageSnapshot.outputTokens || Math.round(charCount / 2.3),
-              cachedReadTokens: usageSnapshot.cachedReadTokens || 0,
+              inputTokens: finalInputTokens,
+              outputTokens: finalOutputTokens,
+              cachedReadTokens: usageSnapshot.cachedReadTokens,
+              cacheWriteTokens: usageSnapshot.cacheWriteTokens,
+              reportedCostUsd: usageSnapshot.reportedCostUsd,
               charCount,
               autoHideMs: 8000
             });
             controller.close();
           } catch (streamErr) {
-            failLiveDashboard("스트림 수신 오류", sanitizeTextForLog(streamErr?.message || String(streamErr)).slice(0, 120), 10000);
+            failLiveDashboard(tUi("stageFail"), sanitizeTextForLog(streamErr?.message || String(streamErr)).slice(0, 120), 10000);
             controller.error(streamErr);
           }
         }
@@ -4867,22 +5665,23 @@
     };
   }
 
-  // 조건부 자동 배역 분배기 (Conditional Router) 핸들러
+  // 조건부 자동 배역 분배기 (Conditional Router · 한/영/일 토큰·문자 기준 지원)
   function createRouterHandler(routerId) {
     return async (arg, abortSignal) => {
       const r = (appState.routers || []).find((x) => x.id === routerId);
-      if (!r) return { success: false, content: "자동 배역 규칙을 찾을 수 없어요." };
+      if (!r) return { success: false, content: "Router rule not found." };
       const lastUser = [...(arg.prompt_chat || [])].reverse().find((m) => m.role === "user");
       const lastText = String(lastUser?.content || "");
+      const lastLower = lastText.toLowerCase();
       const keywords = (r.keywordPattern || "")
         .split(",")
-        .map((k) => k.trim())
+        .map((k) => k.trim().toLowerCase())
         .filter(Boolean);
-      const hasHeavyKeyword = keywords.some((kw) => lastText.includes(kw));
-      const targetId =
-        !hasHeavyKeyword && lastText.length <= (r.shortLimitChars || 240)
-          ? r.fastEntryId
-          : r.heavyEntryId;
+      const hasHeavyKeyword = keywords.some((kw) => lastLower.includes(kw));
+      const unit = r.shortLimitUnit === "chars" ? "chars" : "tokens";
+      const limitVal = Number(r.shortLimitChars) || (unit === "tokens" ? 140 : 240);
+      const measured = unit === "tokens" ? estimateTokensUniversal(lastText) : lastText.length;
+      const targetId = !hasHeavyKeyword && measured <= limitVal ? r.fastEntryId : r.heavyEntryId;
       return await createProviderHandler(targetId || appState.entries[0]?.id)(arg, abortSignal);
     };
   }
@@ -5518,7 +6317,7 @@
   }
 
   async function fetchOllamaCloudBalance(rawApiKey) {
-    const key = splitApiKeys(rawApiKey)[0] || "";
+    const key = parseKeyList(rawApiKey)[0] || "";
     if (!key) {
       throw new Error("먼저 Ollama Cloud API 키를 입력해 주세요.");
     }
@@ -5951,28 +6750,123 @@
   }
 
   function renderDetectiveView() {
+    const detSummary = cacheDetectiveLogs.reduce(
+      (acc, lg) => {
+        const rc = lg.receipt || computeDiscountReceipt({
+          modelId: lg.modelId,
+          platform: lg.platform,
+          cacheTtl: lg.cacheTtl || "5m",
+          inputTokens: lg.inputTokens,
+          cachedReadTokens: lg.cachedReadTokens,
+          cacheWriteTokens: lg.cacheWriteTokens,
+          outputTokens: lg.outputTokens
+        });
+        acc.count += 1;
+        acc.inTok += Number(lg.inputTokens) || 0;
+        acc.cachedTok += Number(lg.cachedReadTokens) || 0;
+        acc.outTok += Number(lg.outputTokens) || 0;
+        acc.baseUsd += rc.baselineUsd || 0;
+        acc.actualUsd += rc.actualUsd || 0;
+        acc.savedUsd += rc.netSavedUsd || 0;
+        if (lg.cacheStatus === "broken" || lg.breakInfo) acc.breaks += 1;
+        return acc;
+      },
+      { count: 0, inTok: 0, cachedTok: 0, outTok: 0, baseUsd: 0, actualUsd: 0, savedUsd: 0, breaks: 0 }
+    );
+    const avgHitPct = detSummary.inTok > 0 ? ((detSummary.cachedTok / detSummary.inTok) * 100).toFixed(1) : "0.0";
+    const totalSavedPct = detSummary.baseUsd > 0 ? ((detSummary.savedUsd / detSummary.baseUsd) * 100).toFixed(1) : "0.0";
+
+    const summaryBannerHtml = detSummary.count === 0 ? "" : `
+      <div class="maru-box" style="background:linear-gradient(135deg,#fff9f4,#f3fbf5);border:1.5px solid #cfe6d4;margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <div style="font-size:13.5px;font-weight:800;color:#14532d;">🧾 세션 누적 캐시 할인 영수증 (${detSummary.count}건 집계)</div>
+          <button type="button" class="maru-btn-soft" id="maru-detective-clear" style="padding:3px 9px;font-size:11px;">🗑️ 영수증 기록 비우기</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;font-size:12px;">
+          <div style="background:#fff;border:1px solid #e3dacd;border-radius:10px;padding:8px 10px;">
+            <div style="color:#76685c;font-size:11px;">평균 캐시 적중률</div>
+            <div style="font-size:15px;font-weight:800;color:#15803d;">${avgHitPct}%</div>
+            <div style="font-size:10.5px;color:#86776a;">${fmtTok(detSummary.cachedTok)} / ${fmtTok(detSummary.inTok)} tok</div>
+          </div>
+          <div style="background:#fff;border:1px solid #e3dacd;border-radius:10px;padding:8px 10px;">
+            <div style="color:#76685c;font-size:11px;">정가 기준 총액</div>
+            <div style="font-size:15px;font-weight:800;color:#57483b;text-decoration:line-through;">${formatUsd(detSummary.baseUsd)}</div>
+            <div style="font-size:10.5px;color:#86776a;">출력 ${fmtTok(detSummary.outTok)} tok 포함</div>
+          </div>
+          <div style="background:#fff;border:1px solid #e3dacd;border-radius:10px;padding:8px 10px;">
+            <div style="color:#76685c;font-size:11px;">캐시 적용 실제/환산액</div>
+            <div style="font-size:15px;font-weight:800;color:#2b2520;">${formatUsd(detSummary.actualUsd)}</div>
+            <div style="font-size:10.5px;color:#86776a;">할인율 ${totalSavedPct}%</div>
+          </div>
+          <div style="background:#eefaf1;border:1px solid #bbf7d0;border-radius:10px;padding:8px 10px;">
+            <div style="color:#166534;font-size:11px;font-weight:700;">💰 누적 순절약 금액</div>
+            <div style="font-size:15px;font-weight:800;color:#15803d;">${detSummary.savedUsd >= 0 ? "-" : "+"}${formatUsd(Math.abs(detSummary.savedUsd))}</div>
+            <div style="font-size:10.5px;color:${detSummary.breaks > 0 ? "#b42318" : "#15803d"};">캐시 깨짐 ${detSummary.breaks}회 감지</div>
+          </div>
+        </div>
+      </div>
+    `;
+
     const logsHtml =
       cacheDetectiveLogs.length === 0
-        ? `<div class="maru-box" style="text-align:center;color:#786a5e;font-size:13px;">아직 대화 기록이 없어요! 채팅을 한 번 주고받으면 캐시 할인 영수증과 대본 비교 결과가 여기에 자동으로 쌓입니다.</div>`
-        : cacheDetectiveLogs
+        ? `<div class="maru-box" style="text-align:center;color:#786a5e;font-size:13px;">아직 대화 기록이 없어요! 채팅을 한 번 주고받으면 실시간 캐시 할인 영수증과 해시 체인 깨짐 원인 리포트가 여기에 자동으로 쌓입니다.</div>`
+        : summaryBannerHtml + cacheDetectiveLogs
             .map((lg) => {
-              const hitPct = lg.inputTokens > 0 ? Math.round((lg.cachedReadTokens / lg.inputTokens) * 100) : 0;
+              const rc = lg.receipt || computeDiscountReceipt({
+                modelId: lg.modelId,
+                platform: lg.platform,
+                cacheTtl: lg.cacheTtl || "5m",
+                inputTokens: lg.inputTokens,
+                cachedReadTokens: lg.cachedReadTokens,
+                cacheWriteTokens: lg.cacheWriteTokens,
+                outputTokens: lg.outputTokens
+              });
+              const hitPct = rc.hitPct;
+              const statusHtml = lg.breakInfo
+                ? `<div style="margin-top:8px;background:#fff4f2;border:1px solid #fecdca;border-radius:10px;padding:9px 11px;font-size:12px;line-height:1.5;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">
+                      <b style="color:#b42318;">🔍 캐시 깨짐 탐정 리포트: ${escapeHtml(lg.breakInfo.brokenAtBlock)} · ${lg.breakInfo.lineNumber}번째 줄 (${lg.breakInfo.charOffset ?? 0}자 지점)</b>
+                      ${lg.breakInfo.causeBadge ? `<span style="font-size:11px;font-weight:800;background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:999px;">${escapeHtml(lg.breakInfo.causeBadge)}</span>` : ""}
+                    </div>
+                    <div style="font-family:ui-monospace,Consolas,monospace;font-size:11.2px;background:#fff;border:1px solid #fde2e0;border-radius:7px;padding:6px 8px;margin:4px 0;">
+                      <div style="color:#991b1b;word-break:break-all;">− 이전: ${escapeHtml(lg.breakInfo.beforeLine)}</div>
+                      <div style="color:#166534;word-break:break-all;margin-top:2px;">+ 현재: ${escapeHtml(lg.breakInfo.afterLine)}</div>
+                    </div>
+                    ${lg.breakInfo.causeAdvice ? `<div style="font-size:11.3px;color:#7a271a;">💡 <b>처방:</b> ${escapeHtml(lg.breakInfo.causeAdvice)}</div>` : ""}
+                  </div>`
+                : lg.cacheStatus === "cold"
+                  ? `<div style="margin-top:6px;font-size:12px;color:#6c5846;">🆕 <b>첫 캐시 적재 (또는 새 대화 분기 시작):</b> 비교할 직전 턴이 없어 기준 해시 체인을 새로 등록했어요. 다음 턴부터 앞부분 캐시 일치 여부를 추적합니다.</div>`
+                  : `<div style="margin-top:6px;font-size:12px;color:#15803d;">✅ <b>앞부분 해시 체인 100% 유지:</b> 이전 턴 프롬프트 앞부분(${lg.matchedBlocks}/${lg.totalBlocks}개 블록)이 변조 없이 그대로 이어져 캐시가 깨지지 않았어요!</div>`;
+
               return `
                 <div class="maru-box">
-                  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-                    <div><b>[${escapeHtml(lg.time)}] ${escapeHtml(lg.profileName)}</b> <span class="maru-pill">${escapeHtml(lg.platform)} · ${escapeHtml(lg.serviceTier)}</span></div>
-                    <div style="font-size:12.5px;font-weight:700;color:#15803d;">⚡ ${lg.tokPerSec} tok/s · 💰 캐시 할인 적중률 ${hitPct}% (${lg.cachedReadTokens.toLocaleString()} / ${lg.inputTokens.toLocaleString()} tok)</div>
+                  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center;">
+                    <div>
+                      <b>[${escapeHtml(lg.time)}] ${escapeHtml(lg.profileName)}</b>
+                      <span class="maru-pill">${escapeHtml(lg.platform)} · ${escapeHtml(lg.serviceTier)}</span>
+                      <span style="font-size:11px;font-family:monospace;color:#76685c;margin-left:4px;">${escapeHtml(lg.modelId || "")}</span>
+                    </div>
+                    <div style="font-size:12.3px;font-weight:800;color:${rc.netSavedUsd > 0 ? "#15803d" : "#5f5246"};">
+                      ⚡ ${lg.tokPerSec} tok/s · 🎯 캐시 적중 ${hitPct}% (${fmtTok(rc.cacheRead)} / ${fmtTok(rc.totalIn)} tok) ${lg.usageMeasured === false ? '<span style="font-size:10.5px;color:#9e472a;">(추정)</span>' : ""}
+                    </div>
                   </div>
-                  <div style="font-size:12.2px;color:#685b4f;margin-top:6px;">해시 체인 일치 블록: ${lg.matchedBlocks} / ${lg.totalBlocks}개 · 신규 캐시 쓰기: ${lg.cacheWriteTokens} tok</div>
-                  ${
-                    lg.breakInfo
-                      ? `<div style="margin-top:8px;background:#fff4f2;border:1px solid #fecdca;border-radius:10px;padding:9px 11px;font-size:12px;">
-                          <b style="color:#b42318;">🔍 캐시 깨짐 탐정 리포트:</b> <b>${escapeHtml(lg.breakInfo.brokenAtBlock)}</b>의 <b>${lg.breakInfo.lineNumber}번째 줄</b> 내용이 바뀌어 그 지점부터 캐시를 새로 썼어요.<br/>
-                          <span style="color:#7a271a;">- 이전: ${escapeHtml(lg.breakInfo.beforeLine)}</span><br/>
-                          <span style="color:#15803d;">+ 현재: ${escapeHtml(lg.breakInfo.afterLine)}</span>
-                        </div>`
-                      : `<div style="margin-top:6px;font-size:12px;color:#15803d;">✅ 이전 턴 대본 앞부분과 해시가 완벽히 이어져 캐시가 깨지지 않았어요!</div>`
-                  }
+
+                  <div style="margin-top:8px;padding:9px 11px;background:#faf6f0;border:1px solid #e6d9c7;border-radius:10px;font-size:11.8px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:5px;">
+                      <span style="font-weight:800;color:#3f352c;">🧾 실시간 할인 영수증 <span style="font-weight:600;color:#86776a;font-size:11px;">(${escapeHtml(rc.pricingSource)})</span></span>
+                      <span style="font-family:ui-monospace,Consolas,monospace;font-weight:800;color:${rc.netSavedUsd > 0 ? "#15803d" : "#3f352c"};">
+                        ${rc.isFreeLocal ? "로컬 무료 ($0.00)" : `정가 ${formatUsd(rc.baselineUsd)} → ${rc.isSubscription ? "환산 " : "청구 "}${formatUsd(rc.actualUsd)} (${rc.netSavedUsd >= 0 ? `💰 -${formatUsd(rc.netSavedUsd)} 절약 · ${rc.savedPct}%↓` : `캐시 적재 +${formatUsd(Math.abs(rc.netSavedUsd))}`})`}
+                      </span>
+                    </div>
+                    <div style="display:flex;gap:12px;flex-wrap:wrap;color:#685b4f;font-size:11.2px;">
+                      <span>일반 입력: <b>${fmtTok(rc.uncachedIn)}</b> tok</span>
+                      <span>캐시 읽기(할인): <b style="color:#15803d;">${fmtTok(rc.cacheRead)}</b> tok${rc.readSavedUsd > 0 ? ` (-${formatUsd(rc.readSavedUsd)})` : ""}</span>
+                      ${rc.cacheWrite > 0 ? `<span>신규 캐시 쓰기: <b style="color:#9e472a;">${fmtTok(rc.cacheWrite)}</b> tok (+${formatUsd(rc.writeExtraUsd)})</span>` : ""}
+                      <span>출력: <b>${fmtTok(rc.totalOut)}</b> tok</span>
+                      <span>블록 유지: <b>${lg.matchedBlocks}/${lg.totalBlocks}</b>개</span>
+                    </div>
+                  </div>
+                  ${statusHtml}
                 </div>
               `;
             })
