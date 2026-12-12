@@ -240,7 +240,7 @@
       el = hostDoc.createElement("div");
       el.id = "maru-provider-overlay";
       el.style.cssText =
-        "position:fixed;inset:0;width:100%;height:100%;z-index:100000;overflow:auto;display:none;background:#faf6f0;";
+        "position:fixed;inset:0;width:100%;height:100%;z-index:100000;overflow:auto;display:none;background:#FAF7F2;";
       hostDoc.body.appendChild(el);
     }
     return el;
@@ -764,7 +764,13 @@
       readSavedUsd,
       writeExtraUsd,
       netSavedUsd,
-      savedPct
+      savedPct,
+      unitPrices: {
+        inputPerM: pricing.inputPerM,
+        cacheReadPerM: pricing.cacheReadPerM,
+        cacheWritePerM: pricing.cacheWritePerM,
+        outputPerM: pricing.outputPerM
+      }
     };
   }
 
@@ -860,9 +866,9 @@
 
   async function updatePinBtnStyle() {
     const css = dashPinned
-      ? "border:1px solid rgba(134,239,172,0.5);background:rgba(34,197,94,0.22);color:#86efac;"
-      : "border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.08);color:#fef7ee;";
-    const base = "border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;";
+      ? "border:1px solid rgba(159,216,196,0.45);background:rgba(108,196,164,0.2);color:#9FD8C4;"
+      : "border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#FBF6EF;";
+    const base = "border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;";
     const label = dashPinned ? tUi("pinned") : tUi("pin");
     if (dashPinBtnEl) {
       try {
@@ -870,13 +876,13 @@
           await dashPinBtnEl.setInnerHTML(escapeHtml(label));
         }
         await applySafeStyle(dashPinBtnEl, base + css, {
-          borderRadius: "6px",
-          padding: "2px 7px",
-          fontSize: "10.5px",
-          fontWeight: "700",
+          borderRadius: "8px",
+          padding: "4px 9px",
+          fontSize: "11px",
+          fontWeight: "600",
           cursor: "pointer",
-          background: dashPinned ? "rgba(34,197,94,0.22)" : "rgba(255,255,255,0.08)",
-          color: dashPinned ? "#86efac" : "#fef7ee"
+          background: dashPinned ? "rgba(108,196,164,0.2)" : "rgba(255,255,255,0.06)",
+          color: dashPinned ? "#9FD8C4" : "#FBF6EF"
         });
       } catch {}
     }
@@ -927,9 +933,9 @@
       reportedCostUsd: liveDash.reportedCostUsd
     });
 
-    const accent = liveDash.tone === "ok" ? "#22c55e" : liveDash.tone === "error" ? "#ef4444" : "#d97757";
-    const statusBadgeBg = liveDash.tone === "ok" ? "rgba(34,197,94,0.18)" : liveDash.tone === "error" ? "rgba(239,68,68,0.22)" : "rgba(217,119,87,0.22)";
-    const statusBadgeText = liveDash.tone === "ok" ? "#86efac" : liveDash.tone === "error" ? "#fca5a5" : "#fdba74";
+    const accent = liveDash.tone === "ok" ? "#6CC4A4" : liveDash.tone === "error" ? "#E5705C" : "#E8865F";
+    const statusBadgeBg = liveDash.tone === "ok" ? "rgba(108,196,164,0.18)" : liveDash.tone === "error" ? "rgba(229,112,92,0.22)" : "rgba(232,134,95,0.2)";
+    const statusBadgeText = liveDash.tone === "ok" ? "#9FD8C4" : liveDash.tone === "error" ? "#F4B4A8" : "#F6C3A6";
     const statusLabel = liveDash.tone === "ok" ? tUi("statusOk") : liveDash.tone === "error" ? tUi("statusErr") : tUi("statusRun");
     const pct = Math.max(4, Math.min(100, Number(liveDash.progressPct) || 12));
 
@@ -943,51 +949,51 @@
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
         <div style="display:flex;align-items:center;gap:6px;min-width:0;">
           <span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${accent};flex-shrink:0;"></span>
-          <span style="font-size:12.5px;font-weight:800;color:#fef7ee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.profileName || DISPLAY_NAME)}</span>
-          <span style="font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,0.1);color:#e7d8c9;flex-shrink:0;">${escapeHtml((liveDash.platform || "api").toUpperCase())}</span>
+          <span style="font-size:13px;font-weight:700;color:#FBF6EF;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.profileName || DISPLAY_NAME)}</span>
+          <span style="font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.1);color:#D9CCBE;flex-shrink:0;">${escapeHtml((liveDash.platform || "api").toUpperCase())}</span>
         </div>
-        <span style="font-size:10.5px;font-weight:800;padding:2px 7px;border-radius:999px;background:${statusBadgeBg};color:${statusBadgeText};flex-shrink:0;">${escapeHtml(statusLabel)}</span>
+        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:${statusBadgeBg};color:${statusBadgeText};flex-shrink:0;">${escapeHtml(statusLabel)}</span>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;font-size:11px;color:#cbbba9;">
-        <span style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.modelId || "-")}</span>
-        <span style="flex-shrink:0;color:#a89684;">${escapeHtml(liveDash.modeLabel || tUi("modeStream"))}${liveDash.serviceTier && liveDash.serviceTier !== "auto" ? " · " + escapeHtml(liveDash.serviceTier.toUpperCase()) : ""}</span>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px;font-size:11.5px;color:#CDBFB1;">
+        <span style="font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.modelId || "-")}</span>
+        <span style="flex-shrink:0;color:#BFB0A1;">${escapeHtml(liveDash.modeLabel || tUi("modeStream"))}${liveDash.serviceTier && liveDash.serviceTier !== "auto" ? " · " + escapeHtml(liveDash.serviceTier.toUpperCase()) : ""}</span>
       </div>
-      <div style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:7px 9px;margin-bottom:8px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;font-weight:700;color:#fef7ee;margin-bottom:5px;">
+      <div style="background:rgba(255,255,255,0.06);border-radius:10px;padding:9px 10px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:700;color:#FBF6EF;margin-bottom:7px;">
           <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.stage || tUi("stageSend"))}</span>
-          <span style="flex-shrink:0;font-family:ui-monospace,Consolas,monospace;font-size:11px;color:#f3c6a5;">${elapsedSec.toFixed(1)}s · ${tps} tok/s</span>
+          <span style="flex-shrink:0;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;font-size:11px;color:#F1C9B0;">${elapsedSec.toFixed(1)}s · ${tps} tok/s</span>
         </div>
         <div style="height:5px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;">
           <div style="height:100%;width:${pct}%;background:${accent};border-radius:999px;"></div>
         </div>
-        ${liveDash.errorText ? `<div style="margin-top:5px;font-size:11px;color:#fca5a5;line-height:1.35;word-break:break-word;">${escapeHtml(liveDash.errorText)}</div>` : ""}
+        ${liveDash.errorText ? `<div style="margin-top:6px;font-size:11px;color:#F4B4A8;line-height:1.35;word-break:break-word;">${escapeHtml(liveDash.errorText)}</div>` : ""}
       </div>
-      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px;">
-        <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.07);border-radius:9px;padding:6px 7px;">
-          <div style="font-size:10px;color:#b8a695;">${escapeHtml(tUi("inTok"))}</div>
-          <div style="font-size:12.5px;font-weight:800;color:#fef7ee;font-family:ui-monospace,Consolas,monospace;">${inPrefix}${fmtTok(inTok)}</div>
-          <div style="font-size:9.5px;color:${hitPct > 0 ? "#86efac" : "#8f7e6e"};">${hitPct > 0 ? `${escapeHtml(tUi("cacheHit"))} ${hitPct}%` : escapeHtml(liveDash.actualInputTokens > 0 ? tUi("apiActual") : tUi("promptEst"))}</div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:10px;">
+        <div style="background:rgba(255,255,255,0.05);border-radius:9px;padding:7px 8px;">
+          <div style="font-size:10.5px;color:#BFB0A1;">${escapeHtml(tUi("inTok"))}</div>
+          <div style="font-size:13.5px;font-weight:600;color:#FBF6EF;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;">${inPrefix}${fmtTok(inTok)}</div>
+          <div style="font-size:10.5px;color:${hitPct > 0 ? "#9FD8C4" : "#9C8C7D"};">${hitPct > 0 ? `${escapeHtml(tUi("cacheHit"))} ${hitPct}%` : escapeHtml(liveDash.actualInputTokens > 0 ? tUi("apiActual") : tUi("promptEst"))}</div>
         </div>
-        <div style="background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.07);border-radius:9px;padding:6px 7px;">
-          <div style="font-size:10px;color:#b8a695;">${escapeHtml(tUi("outTok"))}</div>
-          <div style="font-size:12.5px;font-weight:800;color:#fef7ee;font-family:ui-monospace,Consolas,monospace;">${outPrefix}${fmtTok(outTok)}</div>
-          <div style="font-size:9.5px;color:#8f7e6e;">${fmtTok(liveDash.charCount)}${escapeHtml(tUi("charsUnit"))}${liveDash.thinkChars > 0 ? escapeHtml(tUi("withThink")) : ""}</div>
+        <div style="background:rgba(255,255,255,0.05);border-radius:9px;padding:7px 8px;">
+          <div style="font-size:10.5px;color:#BFB0A1;">${escapeHtml(tUi("outTok"))}</div>
+          <div style="font-size:13.5px;font-weight:600;color:#FBF6EF;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;">${outPrefix}${fmtTok(outTok)}</div>
+          <div style="font-size:10.5px;color:#9C8C7D;">${fmtTok(liveDash.charCount)}${escapeHtml(tUi("charsUnit"))}${liveDash.thinkChars > 0 ? escapeHtml(tUi("withThink")) : ""}</div>
         </div>
-        <div style="background:rgba(217,119,87,0.12);border:1px solid rgba(217,119,87,0.28);border-radius:9px;padding:6px 7px;">
-          <div style="font-size:10px;color:#f3c6a5;">${escapeHtml(tUi("reqTotal"))}</div>
-          <div style="font-size:12.5px;font-weight:800;color:#fff7ed;font-family:ui-monospace,Consolas,monospace;">${totalPrefix}${fmtTok(reqTotalTok)}</div>
-          <div style="font-size:9.5px;color:${receipt.netSavedUsd > 0 ? "#86efac" : "#d6b9a2"};">${
+        <div style="background:rgba(232,134,95,0.14);border-radius:9px;padding:7px 8px;">
+          <div style="font-size:10.5px;color:#F1C9B0;">${escapeHtml(tUi("reqTotal"))}</div>
+          <div style="font-size:13.5px;font-weight:600;color:#FBF6EF;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;">${totalPrefix}${fmtTok(reqTotalTok)}</div>
+          <div style="font-size:10.5px;color:${receipt.netSavedUsd > 0 ? "#9FD8C4" : "#D9C2AE"};">${
             receipt.isFreeLocal
               ? "Local Free"
               : receipt.netSavedUsd > 0
-                ? `💰 -${formatUsd(receipt.netSavedUsd)}`
+                ? `−${formatUsd(receipt.netSavedUsd)}`
                 : `${receipt.isSubscription ? tUi("subVal") + " " : ""}${formatUsd(receipt.actualUsd)}`
           }</div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.09);font-size:10.3px;color:#cbbba9;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);font-size:11.5px;color:#CDBFB1;">
         <span>${escapeHtml(tUi("sessCum"))} (${liveSessReqs}${escapeHtml(tUi("reqsUnit"))})</span>
-        <span style="font-family:ui-monospace,Consolas,monospace;color:#fef7ee;font-weight:700;">${fmtTok(liveSessTotal)} tok${liveSessSaved > 0 ? ` <span style="color:#86efac;">(💰-${formatUsd(liveSessSaved)})</span>` : ` <span style="color:#a89684;font-weight:500;">(↑${fmtTok(liveSessIn)} ↓${fmtTok(liveSessOut)})</span>`}</span>
+        <span style="font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;color:#FBF6EF;font-weight:600;">${fmtTok(liveSessTotal)} tok${liveSessSaved > 0 ? ` <span style="color:#9FD8C4;">· 절약 ${formatUsd(liveSessSaved)}</span>` : ` <span style="color:#BFB0A1;font-weight:500;">(↑${fmtTok(liveSessIn)} ↓${fmtTok(liveSessOut)})</span>`}</span>
       </div>
     `;
   }
@@ -996,11 +1002,11 @@
     if (!appState.liveHudEnabled || !liveDash.visible) return;
     dashLastRenderAt = Date.now();
     const borderColor = liveDash.tone === "ok"
-      ? "rgba(34,197,94,0.58)"
+      ? "rgba(108,196,164,0.5)"
       : liveDash.tone === "error"
-        ? "rgba(239,68,68,0.68)"
-        : "rgba(217,119,87,0.62)";
-    const rootCss = `position:fixed;top:14px;right:14px;z-index:99995;width:min(365px,calc(100vw - 24px));background:rgba(26,21,18,0.34);color:#fef7ee;border:1px solid ${borderColor};border-radius:14px;box-shadow:0 14px 36px rgba(0,0,0,0.42);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);font-family:-apple-system,BlinkMacSystemFont,'Pretendard','Noto Sans KR','Hiragino Sans',sans-serif;overflow:hidden;display:block;pointer-events:none;text-shadow:0 1px 2px rgba(0,0,0,0.65);`;
+        ? "rgba(229,112,92,0.6)"
+        : "rgba(232,134,95,0.45)";
+    const rootCss = `position:fixed;top:14px;right:14px;z-index:99995;width:min(360px,calc(100vw - 24px));background:rgba(42,36,32,0.92);color:#FBF6EF;border:1px solid ${borderColor};border-radius:16px;box-shadow:0 16px 36px rgba(20,14,10,0.32);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);font-family:'Pretendard','Noto Sans KR',-apple-system,BlinkMacSystemFont,'Malgun Gothic','Hiragino Sans',sans-serif;overflow:hidden;display:block;pointer-events:none;`;
     const bodyHtml = buildDashboardBodyHtml();
 
     try {
@@ -1019,13 +1025,13 @@
             await dashRootEl.setAttribute("x-maru-id", "live-dashboard");
           }
           const topBar = await rootDoc.createElement("div");
-          await applySafeStyle(topBar, "display:flex;align-items:center;justify-content:space-between;padding:7px 11px;background:rgba(255,255,255,0.06);border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;", {
-            display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 11px", pointerEvents: "auto"
+          await applySafeStyle(topBar, "display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 14px;background:transparent;border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;", {
+            display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 10px 8px 14px", pointerEvents: "auto"
           });
           dashTitleEl = await rootDoc.createElement("div");
           await dashTitleEl.setInnerHTML(escapeHtml(tUi("dashTitle")));
-          await applySafeStyle(dashTitleEl, "font-size:11px;font-weight:800;color:#f3c6a5;letter-spacing:0.01em;", {
-            fontSize: "11px", fontWeight: "800", color: "#f3c6a5"
+          await applySafeStyle(dashTitleEl, "font-size:12px;font-weight:700;color:#F1C9B0;letter-spacing:0.01em;", {
+            fontSize: "12px", fontWeight: "700", color: "#F1C9B0"
           });
           const btnWrap = await rootDoc.createElement("div");
           await applySafeStyle(btnWrap, "display:flex;align-items:center;gap:5px;", {
@@ -1033,8 +1039,8 @@
           });
           dashLogBtnEl = await rootDoc.createElement("button");
           await dashLogBtnEl.setInnerHTML(escapeHtml(tUi("logBtn")));
-          await applySafeStyle(dashLogBtnEl, "border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.08);color:#fef7ee;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;", {
-            border: "none", background: "rgba(255,255,255,0.1)", color: "#fef7ee", borderRadius: "6px", padding: "2px 7px", fontSize: "10.5px", cursor: "pointer"
+          await applySafeStyle(dashLogBtnEl, "border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#FBF6EF;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;", {
+            border: "none", background: "rgba(255,255,255,0.1)", color: "#FBF6EF", borderRadius: "8px", padding: "4px 9px", fontSize: "11px", cursor: "pointer"
           });
           if (typeof dashLogBtnEl.addEventListener === "function") {
             await dashLogBtnEl.addEventListener("click", () => {
@@ -1050,8 +1056,8 @@
 
           const closeBtn = await rootDoc.createElement("button");
           await closeBtn.setInnerHTML("✕");
-          await applySafeStyle(closeBtn, "border:none;background:rgba(255,255,255,0.08);color:#e7d8c9;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;", {
-            border: "none", background: "rgba(255,255,255,0.1)", color: "#e7d8c9", borderRadius: "6px", padding: "2px 7px", fontSize: "10.5px", cursor: "pointer"
+          await applySafeStyle(closeBtn, "border:none;background:rgba(255,255,255,0.06);color:#D9CCBE;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;", {
+            border: "none", background: "rgba(255,255,255,0.1)", color: "#D9CCBE", borderRadius: "8px", padding: "4px 9px", fontSize: "11px", cursor: "pointer"
           });
           if (typeof closeBtn.addEventListener === "function") {
             await closeBtn.addEventListener("click", () => hideLiveDashboard());
@@ -1063,7 +1069,7 @@
           await topBar.appendChild(btnWrap);
 
           dashBodyEl = await rootDoc.createElement("div");
-          await applySafeStyle(dashBodyEl, "padding:10px 12px;pointer-events:none;", { padding: "10px 12px", pointerEvents: "none" });
+          await applySafeStyle(dashBodyEl, "padding:12px 14px 14px;pointer-events:none;", { padding: "12px 14px 14px", pointerEvents: "none" });
           await dashRootEl.appendChild(topBar);
           await dashRootEl.appendChild(dashBodyEl);
           await body.appendChild(dashRootEl);
@@ -1073,8 +1079,8 @@
         }
         await applySafeStyle(dashRootEl, rootCss, {
           position: "fixed", top: "14px", right: "14px", zIndex: "99995",
-          display: "block", background: "rgba(26,21,18,0.34)", color: "#fef7ee",
-          borderRadius: "14px", boxShadow: "0 14px 36px rgba(0,0,0,0.42)",
+          display: "block", background: "rgba(42,36,32,0.92)", color: "#FBF6EF",
+          borderRadius: "16px", boxShadow: "0 16px 36px rgba(20,14,10,0.32)",
           pointerEvents: "none"
         });
         await dashBodyEl.setInnerHTML(bodyHtml);
@@ -1086,10 +1092,10 @@
           dashHostRoot = hostDoc.createElement("div");
           dashHostRoot.setAttribute("x-maru-id", "live-dashboard");
           const topBar = hostDoc.createElement("div");
-          topBar.setAttribute("style", "display:flex;align-items:center;justify-content:space-between;padding:7px 11px;background:rgba(255,255,255,0.06);border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;");
+          topBar.setAttribute("style", "display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 14px;background:transparent;border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;");
           const titleSpan = hostDoc.createElement("span");
           titleSpan.setAttribute("x-maru-role", "dash-title");
-          titleSpan.setAttribute("style", "font-size:11px;font-weight:800;color:#f3c6a5;");
+          titleSpan.setAttribute("style", "font-size:12px;font-weight:700;color:#F1C9B0;");
           titleSpan.textContent = tUi("dashTitle");
           topBar.appendChild(titleSpan);
           const btnWrap = hostDoc.createElement("div");
@@ -1097,21 +1103,21 @@
           const logBtn = hostDoc.createElement("button");
           logBtn.setAttribute("x-maru-role", "dash-log");
           logBtn.textContent = tUi("logBtn");
-          logBtn.setAttribute("style", "border:1px solid rgba(255,255,255,0.18);background:rgba(255,255,255,0.08);color:#fef7ee;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;");
+          logBtn.setAttribute("style", "border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#FBF6EF;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;");
           logBtn.addEventListener("click", () => { uiTopTab = "detective"; void openMaruSettings(); });
           const pinBtn = hostDoc.createElement("button");
           pinBtn.addEventListener("click", () => toggleDashPin());
           dashHostPinBtnEl = pinBtn;
           const closeBtn = hostDoc.createElement("button");
           closeBtn.textContent = "✕";
-          closeBtn.setAttribute("style", "border:none;background:rgba(255,255,255,0.08);color:#e7d8c9;border-radius:6px;padding:2px 7px;font-size:10.5px;font-weight:700;cursor:pointer;");
+          closeBtn.setAttribute("style", "border:none;background:rgba(255,255,255,0.06);color:#D9CCBE;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;");
           closeBtn.addEventListener("click", () => hideLiveDashboard());
           btnWrap.appendChild(pinBtn);
           btnWrap.appendChild(logBtn);
           btnWrap.appendChild(closeBtn);
           topBar.appendChild(btnWrap);
           dashHostBody = hostDoc.createElement("div");
-          dashHostBody.setAttribute("style", "padding:10px 12px;pointer-events:none;");
+          dashHostBody.setAttribute("style", "padding:12px 14px 14px;pointer-events:none;");
           dashHostRoot.appendChild(topBar);
           dashHostRoot.appendChild(dashHostBody);
           hostDoc.body.appendChild(dashHostRoot);
@@ -3343,7 +3349,8 @@
     if (!host) {
       host = doc.createElement("div");
       host.id = "maru-block-studio-panel";
-      host.style.cssText = "position:fixed;top:0;right:0;bottom:0;width:min(680px,96vw);z-index:2147483000;background:#fbf8f3;color:#2b2520;border-left:1px solid #e5d8c6;box-shadow:-12px 0 40px rgba(38,24,14,.22);display:none;flex-direction:column;font-family:-apple-system,BlinkMacSystemFont,'Pretendard',sans-serif;";
+      host.className = "maru-panel";
+      host.style.cssText = "position:fixed;top:0;right:0;bottom:0;width:min(680px,96vw);z-index:2147483000;background:var(--maru-bg);color:var(--maru-ink);border-left:1px solid var(--maru-line);box-shadow:-12px 0 40px rgba(38,24,14,.22);display:none;flex-direction:column;font-family:-apple-system,BlinkMacSystemFont,'Pretendard',sans-serif;";
       (doc.body || doc.documentElement).appendChild(host);
     }
     return host;
@@ -3365,6 +3372,7 @@
   }
 
   function renderBlockStudioPanel() {
+    injectStyles();
     const doc = RisuBridge.getDoc();
     const host = ensureBlockPanelRoot();
     const backdrop = doc.getElementById("maru-block-studio-backdrop");
@@ -3392,93 +3400,93 @@
     ].join("");
 
     const blocksHtml = !analyzedBlocks
-      ? `<div style="padding:18px;text-align:center;background:#fff;border:1px dashed #d8c7b3;border-radius:12px;font-size:12.5px;color:#76685c;">자동 분석을 수행하지 않습니다. 위에서 원하는 요청을 선택한 뒤 <b>'🔍 선택한 요청 분석하기'</b> 버튼을 눌러 구조화된 블록을 확인하세요.</div>`
+      ? `<div style="padding:18px;text-align:center;background:var(--maru-surface);border:1px dashed var(--maru-line-strong);border-radius:12px;font-size:12.5px;color:var(--maru-muted);">자동 분석을 수행하지 않습니다. 위에서 원하는 요청을 선택한 뒤 <b>'🔍 선택한 요청 분석하기'</b> 버튼을 눌러 구조화된 블록을 확인하세요.</div>`
       : analyzedBlocks.map((b, idx) => `
-          <div style="background:#fff;border:1px solid #e7d9c6;border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:5px;">
+          <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:5px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-              <div style="font-size:12.5px;font-weight:700;">#${idx + 1} ${escapeHtml(b.label)} <span style="font-family:monospace;font-size:11px;background:#fdeadd;color:#9e472a;padding:2px 6px;border-radius:999px;">${escapeHtml(b.type)} · ${escapeHtml(b.role)}</span></div>
+              <div style="font-size:12.5px;font-weight:700;">#${idx + 1} ${escapeHtml(b.label)} <span style="font-family:monospace;font-size:11px;background:var(--maru-accent-soft);color:var(--maru-accent-ink);padding:2px 6px;border-radius:999px;">${escapeHtml(b.type)} · ${escapeHtml(b.role)}</span></div>
               <div style="display:flex;gap:4px;">
-                <button type="button" data-blk-move="top:${idx}" style="border:1px solid #dfd2c0;background:#faf6f0;border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⏫</button>
-                <button type="button" data-blk-move="up:${idx}" style="border:1px solid #dfd2c0;background:#faf6f0;border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⬆️</button>
-                <button type="button" data-blk-move="down:${idx}" style="border:1px solid #dfd2c0;background:#faf6f0;border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⬇️</button>
-                <button type="button" data-blk-move="bottom:${idx}" style="border:1px solid #dfd2c0;background:#faf6f0;border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⏬</button>
+                <button type="button" data-blk-move="top:${idx}" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⏫</button>
+                <button type="button" data-blk-move="up:${idx}" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⬆️</button>
+                <button type="button" data-blk-move="down:${idx}" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⬇️</button>
+                <button type="button" data-blk-move="bottom:${idx}" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⏬</button>
               </div>
             </div>
-            <div style="font-size:11px;color:#86776a;font-family:monospace;">인식 키: ${escapeHtml(b.blockKey)} · 약 ${b.estTokens} tok (${b.charCount}자)</div>
-            <div style="font-size:11.8px;color:#4e433a;background:#faf6f0;padding:6px 8px;border-radius:8px;">${escapeHtml(b.preview)}</div>
+            <div style="font-size:11px;color:var(--maru-muted);font-family:monospace;">인식 키: ${escapeHtml(b.blockKey)} · 약 ${b.estTokens} tok (${b.charCount}자)</div>
+            <div style="font-size:11.8px;color:var(--maru-ink-2);background:var(--maru-wash);padding:6px 8px;border-radius:8px;">${escapeHtml(b.preview)}</div>
           </div>
         `).join("");
 
     const customListHtml = (rules.customBlocks || []).length === 0
-      ? `<div style="font-size:11.8px;color:#86776a;">추가된 RisuAI PromptItem 블록이 아직 없어요.</div>`
+      ? `<div style="font-size:11.8px;color:var(--maru-muted);">추가된 RisuAI PromptItem 블록이 아직 없어요.</div>`
       : rules.customBlocks.map((cb, idx) => `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:#fff;border:1px solid #e7d9c6;border-radius:10px;padding:8px 10px;font-size:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:10px;padding:8px 10px;font-size:12px;">
             <div>
-              <b>${escapeHtml(cb.name || cb.type)}</b> <span style="font-family:monospace;font-size:10.5px;background:#eef6ee;color:#15803d;padding:1px 6px;border-radius:999px;">${escapeHtml(cb.type)} · ${escapeHtml(cb.role)}</span>
-              <div style="font-size:11px;color:#76685c;margin-top:2px;">위치: ${escapeHtml(cb.anchor || "bottom")}</div>
+              <b>${escapeHtml(cb.name || cb.type)}</b> <span style="font-family:monospace;font-size:10.5px;background:var(--maru-ok-soft);color:var(--maru-ok);padding:1px 6px;border-radius:999px;">${escapeHtml(cb.type)} · ${escapeHtml(cb.role)}</span>
+              <div style="font-size:11px;color:var(--maru-muted);margin-top:2px;">위치: ${escapeHtml(cb.anchor || "bottom")}</div>
             </div>
-            <button type="button" data-del-custom-blk="${idx}" style="border:none;background:#fee4e2;color:#b42318;border-radius:7px;padding:4px 8px;font-size:11px;font-weight:700;cursor:pointer;">삭제</button>
+            <button type="button" data-del-custom-blk="${idx}" style="border:none;background:var(--maru-danger-soft);color:var(--maru-danger);border-radius:7px;padding:4px 8px;font-size:11px;font-weight:700;cursor:pointer;">삭제</button>
           </div>
         `).join("");
 
     host.innerHTML = `
-      <div style="padding:14px 18px;border-bottom:1px solid #e7d9c6;background:#fff;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+      <div style="padding:14px 18px;border-bottom:1px solid var(--maru-line);background:var(--maru-surface);display:flex;justify-content:space-between;align-items:center;gap:10px;">
         <div>
-          <div style="font-size:15px;font-weight:800;">🧩 프롬프트 블록 해석·조립 별도 패널</div>
-          <div style="font-size:11.5px;color:#76685c;">특정 요청을 선택해 수동 분석하고, 조립 시 블록 위치 이동 및 RisuAI PromptItem 블록을 삽입합니다.</div>
+          <div style="font-size:15px;font-weight:800;">프롬프트 블록 해석·조립 별도 패널</div>
+          <div style="font-size:11.5px;color:var(--maru-muted);">특정 요청을 선택해 수동 분석하고, 조립 시 블록 위치 이동 및 RisuAI PromptItem 블록을 삽입합니다.</div>
         </div>
-        <button type="button" id="maru-bp-close" style="border:1px solid #dfd2c0;background:#fff;border-radius:9px;padding:6px 11px;font-size:12px;font-weight:700;cursor:pointer;">닫기 ✕</button>
+        <button type="button" id="maru-bp-close" style="border:1px solid var(--maru-line-strong);background:var(--maru-surface);border-radius:9px;padding:6px 11px;font-size:12px;font-weight:700;cursor:pointer;">닫기 ✕</button>
       </div>
       <div style="padding:16px 18px;overflow:auto;flex:1;display:flex;flex-direction:column;gap:14px;">
-        <div style="background:#fff;border:1px solid #e7d9c6;border-radius:14px;padding:12px;">
+        <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:14px;padding:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
             <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer;">
-              <input type="checkbox" id="maru-bp-enabled" ${rules.enabled !== false ? "checked" : ""} style="accent-color:#d97757;" />
+              <input type="checkbox" id="maru-bp-enabled" ${rules.enabled !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
               <span>프롬프트 조립 시 블록 이동·삽입 규칙 적용</span>
             </label>
-            <button type="button" id="maru-bp-reset-order" style="border:1px solid #dfd2c0;background:#faf6f0;border-radius:8px;padding:4px 9px;font-size:11.5px;cursor:pointer;">순서 규칙 초기화</button>
+            <button type="button" id="maru-bp-reset-order" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:8px;padding:4px 9px;font-size:11.5px;cursor:pointer;">순서 규칙 초기화</button>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <select id="maru-bp-req-select" style="flex:1 1 240px;padding:7px 10px;border:1px solid #dfd2c0;border-radius:9px;font-size:12px;background:#fff;">${reqOpts}</select>
-            <button type="button" id="maru-bp-analyze-btn" style="border:none;background:#d97757;color:#fff;border-radius:9px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">🔍 선택한 요청 분석하기</button>
+            <select id="maru-bp-req-select" style="flex:1 1 240px;padding:7px 10px;border:1px solid var(--maru-line-strong);border-radius:9px;font-size:12px;background:var(--maru-surface);">${reqOpts}</select>
+            <button type="button" id="maru-bp-analyze-btn" style="border:none;background:var(--maru-accent);color:#fff;border-radius:9px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">선택한 요청 분석하기</button>
           </div>
         </div>
 
         <div style="display:flex;flex-direction:column;gap:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <div style="font-size:13px;font-weight:800;">📋 구조화된 프롬프트 블록</div>
-            ${analyzedBlocks ? `<button type="button" id="maru-bp-save-order" style="border:none;background:#2b2520;color:#fff;border-radius:8px;padding:5px 11px;font-size:11.5px;font-weight:700;cursor:pointer;">💾 현재 배치를 조립 규칙으로 저장</button>` : ""}
+            <div style="font-size:13px;font-weight:800;">구조화된 프롬프트 블록</div>
+            ${analyzedBlocks ? `<button type="button" id="maru-bp-save-order" style="border:none;background:var(--maru-ink);color:#fff;border-radius:8px;padding:5px 11px;font-size:11.5px;font-weight:700;cursor:pointer;">현재 배치를 조립 규칙으로 저장</button>` : ""}
           </div>
           ${blocksHtml}
         </div>
 
-        <div style="background:#fff;border:1px solid #e7d9c6;border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;">
-          <div style="font-size:13px;font-weight:800;">➕ RisuAI 방식 프롬프트 블록 추가 (PromptItem)</div>
+        <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="font-size:13px;font-weight:800;">RisuAI 방식 프롬프트 블록 추가 (PromptItem)</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-            <select id="maru-bp-add-type" style="padding:7px;border:1px solid #dfd2c0;border-radius:8px;font-size:12px;">
+            <select id="maru-bp-add-type" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;">
               ${RISU_PROMPT_ITEM_TYPES.map((t) => `<option value="${t.type}">${escapeHtml(t.label)}</option>`).join("")}
             </select>
-            <select id="maru-bp-add-role" style="padding:7px;border:1px solid #dfd2c0;border-radius:8px;font-size:12px;">
+            <select id="maru-bp-add-role" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;">
               <option value="system">role: system</option>
               <option value="user">role: user</option>
               <option value="bot">role: bot (assistant)</option>
             </select>
-            <input id="maru-bp-add-name" placeholder="블록 이름 (예: 문체 강조 노트)" style="padding:7px;border:1px solid #dfd2c0;border-radius:8px;font-size:12px;" />
-            <select id="maru-bp-add-type2" style="padding:7px;border:1px solid #dfd2c0;border-radius:8px;font-size:12px;">
+            <input id="maru-bp-add-name" placeholder="블록 이름 (예: 문체 강조 노트)" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;" />
+            <select id="maru-bp-add-type2" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;">
               <option value="normal">type2: normal</option>
               <option value="main">type2: main</option>
               <option value="globalNote">type2: globalNote</option>
             </select>
           </div>
-          <select id="maru-bp-add-anchor" style="padding:7px;border:1px solid #dfd2c0;border-radius:8px;font-size:12px;">${anchorOpts}</select>
-          <input id="maru-bp-add-inner" placeholder="선택 innerFormat (예: <note>{{slot}}</note> — description/persona/lorebook/authornote 래핑)" style="padding:7px;border:1px solid #dfd2c0;border-radius:8px;font-size:12px;" />
-          <textarea id="maru-bp-add-text" rows="3" placeholder="삽입할 프롬프트 본문 (chatML 선택 시 <|im_start|>system ... <|im_end|> 형식 지원)" style="padding:8px;border:1px solid #dfd2c0;border-radius:8px;font-size:12px;font-family:monospace;"></textarea>
+          <select id="maru-bp-add-anchor" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;">${anchorOpts}</select>
+          <input id="maru-bp-add-inner" placeholder="선택 innerFormat (예: <note>{{slot}}</note> — description/persona/lorebook/authornote 래핑)" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;" />
+          <textarea id="maru-bp-add-text" rows="3" placeholder="삽입할 프롬프트 본문 (chatML 선택 시 <|im_start|>system ... <|im_end|> 형식 지원)" style="padding:8px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;font-family:monospace;"></textarea>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
             <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;">
-              <input type="checkbox" id="maru-bp-add-wrap" style="accent-color:#d97757;" />
+              <input type="checkbox" id="maru-bp-add-wrap" style="accent-color:var(--maru-accent);" />
               <span>기존 동일 타입 블록을 innerFormat({{slot}})으로 감싸기</span>
             </label>
-            <button type="button" id="maru-bp-add-btn" style="border:none;background:#d97757;color:#fff;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">+ 블록 삽입 규칙 추가</button>
+            <button type="button" id="maru-bp-add-btn" style="border:none;background:var(--maru-accent);color:#fff;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">+ 블록 삽입 규칙 추가</button>
           </div>
           <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">${customListHtml}</div>
         </div>
@@ -5913,57 +5921,233 @@
     renderUi();
   }
 
+  // 따뜻한 종이 테마용 선 아이콘 (stroke = currentColor)
+  const MARU_UI_ICON_PATHS = {
+    book: '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>',
+    chat: '<path d="M4 5h16v11H9l-5 4z"/>',
+    dice: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1"/><circle cx="15" cy="9" r="1"/><circle cx="9" cy="15" r="1"/><circle cx="15" cy="15" r="1"/>',
+    clipboard: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9zM9 12h6M9 16h4"/>',
+    cloud: '<path d="M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 2A3 3 0 0 0 7 18z"/>',
+    chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+    close: '<path d="M6 6l12 12M18 6 6 18"/>',
+    receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>',
+    check: '<path d="M5 12l5 5 9-10"/>',
+    spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
+    alert: '<path d="M12 4 2.5 20h19z"/><path d="M12 10v4M12 17.5v.01"/>'
+  };
+  const PROFILE_ICON_KEYS = {
+    "rp-story": "book",
+    "daily-chat": "chat",
+    "world-trpg": "dice",
+    "assistant-work": "clipboard",
+    "cloud-enterprise": "cloud",
+    "local-ollama": "chip"
+  };
+
+  // 카드 태그처럼 데이터에 박힌 장식용 이모지를 걷어낸다 ("🚀 급행 / 🪙 알뜰석" → "급행 / 알뜰석")
+  function stripDecorEmoji(text) {
+    return String(text || "").replace(/\p{Extended_Pictographic}\uFE0F?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*\s*/gu, "").trim();
+  }
+
+  function uiIcon(name, size = 16, strokeWidth = 1.8) {
+    const paths = MARU_UI_ICON_PATHS[name];
+    if (!paths) return "";
+    return `<svg class="maru-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  }
+
   function injectStyles() {
     const doc = isApi3 ? document : hostDoc;
     if (!doc?.head || doc.querySelector("#maru-ui-styles")) return;
     const style = doc.createElement("style");
     style.id = "maru-ui-styles";
     style.textContent = `
-      .maru-wrap, .maru-wrap * { box-sizing: border-box; font-family: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
-      .maru-wrap { min-height: 100vh; background: #faf6f0; color: #2b2520; padding: 24px 18px 64px; }
-      .maru-inner { max-width: 1040px; margin: 0 auto; }
-      .maru-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
-      .maru-brand { display: flex; align-items: center; gap: 12px; }
-      .maru-logo { width: 44px; height: 44px; border-radius: 14px; background: linear-gradient(135deg, #d97757, #b85636); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 22px; box-shadow: 0 6px 16px rgba(184,86,54,0.22); }
-      .maru-title { font-size: 20px; font-weight: 800; margin: 0; }
-      .maru-sub { font-size: 12.8px; color: #6f6256; margin: 2px 0 0; }
-      .maru-nav { display: flex; gap: 6px; background: #fff; padding: 4px; border-radius: 14px; border: 1px solid #e5d8c5; }
-      .maru-navbtn { border: none; background: transparent; padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 700; color: #5f5246; cursor: pointer; }
-      .maru-navbtn.active { background: #d97757; color: #fff; }
-      .maru-close-btn { background: #fff; border: 1px solid #e5dcd0; color: #4a3f35; padding: 8px 15px; border-radius: 999px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
-      .maru-sec-head { font-size: 16px; font-weight: 700; margin: 20px 0 6px; }
-      .maru-sec-desc { font-size: 13px; color: #76685c; margin: 0 0 14px; }
-      .maru-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
-      .maru-pcard { background: #fff; border: 1.5px solid #eadfce; border-radius: 18px; padding: 18px; cursor: pointer; transition: transform 0.14s ease, border-color 0.14s ease; display: flex; flex-direction: column; gap: 8px; }
-      .maru-pcard:hover { transform: translateY(-2px); border-color: #d97757; }
+      :root {
+        --maru-bg: #FAF7F2;
+        --maru-surface: #FFFFFF;
+        --maru-wash: #FBF8F4;
+        --maru-soft: #F4EEE6;
+        --maru-soft-2: #F1EADF;
+        --maru-icon-bg: #F6EDE3;
+        --maru-line: #E8E0D4;
+        --maru-line-strong: #E1D7C9;
+        --maru-line-faint: #EFE7DB;
+        --maru-ink: #231F1B;
+        --maru-ink-2: #3E3631;
+        --maru-ink-3: #5A5047;
+        --maru-muted: #6B6158;
+        --maru-accent: #B4532F;
+        --maru-accent-hover: #9F4626;
+        --maru-accent-ink: #9A4527;
+        --maru-accent-soft: #FBEEE6;
+        --maru-accent-wash: #FDF7F2;
+        --maru-accent-line: #EBCDBD;
+        --maru-ok: #1F6B55;
+        --maru-ok-ink: #1F5C49;
+        --maru-ok-soft: #EEF6F2;
+        --maru-ok-line: #C6E0D4;
+        --maru-danger: #A1301F;
+        --maru-danger-ink: #8F2A1B;
+        --maru-danger-soft: #FBE9E5;
+        --maru-danger-line: #F0D3CC;
+        --maru-info: #2F4E8C;
+        --maru-info-soft: #E9EEF8;
+        --maru-font: "Pretendard", "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Hiragino Sans", sans-serif;
+        --maru-serif: "Gowun Batang", "Nanum Myeongjo", "Noto Serif KR", "AppleMyungjo", "Batang", serif;
+        --maru-mono: "IBM Plex Mono", "JetBrains Mono", "D2Coding", ui-monospace, SFMono-Regular, Consolas, monospace;
+        --maru-shadow-pop: 0 24px 60px rgba(42, 30, 20, 0.22);
+      }
+      .maru-wrap, .maru-wrap *, .maru-panel, .maru-panel * { box-sizing: border-box; font-family: var(--maru-font); }
+      .maru-wrap { min-height: 100vh; background: var(--maru-bg); color: var(--maru-ink); padding: 28px 24px 64px; font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
+      .maru-wrap :focus-visible, .maru-panel :focus-visible { outline: 2px solid var(--maru-accent); outline-offset: 2px; }
+      .maru-wrap code, .maru-wrap pre, .maru-mono { font-family: var(--maru-mono); }
+      .maru-wrap pre { font-family: var(--maru-mono); }
+      .maru-wrap details > summary { list-style: none; }
+      .maru-wrap details > summary::-webkit-details-marker { display: none; }
+      .maru-wrap a { color: var(--maru-accent-ink); }
+      .maru-inner { max-width: 1120px; margin: 0 auto; }
+
+      /* 머리글 */
+      .maru-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid var(--maru-line); }
+      .maru-brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
+      .maru-logo { width: 44px; height: 44px; flex-shrink: 0; border-radius: 12px; background: var(--maru-accent); color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-family: var(--maru-serif); font-size: 22px; font-weight: 700; }
+      .maru-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .maru-title { font-family: var(--maru-serif); font-size: 22px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }
+      .maru-version { font-family: var(--maru-mono); font-size: 11px; font-weight: 600; color: var(--maru-muted); border: 1px solid var(--maru-line-strong); border-radius: 999px; padding: 2px 8px; }
+      .maru-sub { font-size: 13px; color: var(--maru-muted); margin: 3px 0 0; }
+      .maru-top-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .maru-nav { display: flex; gap: 4px; background: var(--maru-soft-2); padding: 4px; border-radius: 12px; }
+      .maru-navbtn { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; padding: 9px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--maru-ink-3); cursor: pointer; }
+      .maru-navbtn:hover { color: var(--maru-ink); }
+      .maru-navbtn.active { background: var(--maru-surface); color: var(--maru-ink); font-weight: 700; box-shadow: 0 1px 2px rgba(60, 40, 20, 0.08); }
+      .maru-count { font-family: var(--maru-mono); font-size: 11px; color: var(--maru-muted); }
+      .maru-close-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; background: var(--maru-surface); border: 1px solid var(--maru-line-strong); color: var(--maru-ink-2); padding: 0 14px; border-radius: 10px; font-size: 13px; font-weight: 500; cursor: pointer; }
+      .maru-close-btn:hover { background: var(--maru-wash); }
+      .maru-ico { display: inline-block; flex-shrink: 0; vertical-align: -3px; }
+
+      /* 구역 제목 */
+      .maru-sec-head { font-size: 17px; font-weight: 700; margin: 28px 0 4px; color: var(--maru-ink); }
+      .maru-sec-desc { font-size: 13px; color: var(--maru-muted); margin: 0 0 14px; }
+      .maru-caption { font-size: 12px; font-weight: 700; color: var(--maru-muted); letter-spacing: 0.04em; margin: 0 0 8px; }
+
+      /* 대화 프로필 카드 */
+      .maru-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+      .maru-pcard { text-align: left; font: inherit; color: inherit; background: var(--maru-surface); border: 1px solid var(--maru-line); border-radius: 14px; padding: 16px; cursor: pointer; display: flex; flex-direction: column; gap: 10px; transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease; }
+      .maru-pcard:hover { border-color: var(--maru-accent-line); box-shadow: 0 6px 18px rgba(60, 40, 20, 0.08); transform: translateY(-1px); }
       .maru-pcard-head { display: flex; align-items: center; gap: 10px; }
-      .maru-pcard-emoji { font-size: 25px; width: 42px; height: 42px; border-radius: 12px; background: #fdf3eb; display: flex; align-items: center; justify-content: center; }
-      .maru-pcard-title { font-size: 15px; font-weight: 700; margin: 0; }
-      .maru-pcard-desc { font-size: 12.8px; color: #695d52; line-height: 1.48; margin: 0; }
-      .maru-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: auto; padding-top: 4px; }
-      .maru-tag { font-size: 11px; background: #f6efe6; color: #6c5846; padding: 3px 8px; border-radius: 999px; font-weight: 600; }
-      .maru-arow { background: #fff; border: 1px solid #eadfce; border-radius: 14px; padding: 13px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 9px; }
-      .maru-btn { background: #d97757; color: #fff; border: none; border-radius: 11px; padding: 9px 16px; font-size: 13px; font-weight: 700; cursor: pointer; }
-      .maru-btn-soft { background: #f5ede2; color: #5b4b3e; border: 1px solid #e4d7c5; border-radius: 10px; padding: 7px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
-      .maru-btn-danger { background: #fff1f0; color: #b42318; border: 1px solid #fecdca; border-radius: 10px; padding: 7px 11px; font-size: 12px; font-weight: 700; cursor: pointer; }
-      .maru-backdrop { position: fixed; inset: 0; background: rgba(33,25,19,0.54); backdrop-filter: blur(3px); z-index: 20000; display: flex; align-items: center; justify-content: center; padding: 14px; }
-      .maru-modal { background: #fffcf8; border: 1px solid #e6d9c8; border-radius: 22px; width: 100%; max-width: 840px; max-height: 92vh; overflow-y: auto; padding: 22px; box-shadow: 0 24px 60px rgba(35,24,14,0.28); }
-      .maru-box { background: #fff; border: 1px solid #eadfce; border-radius: 16px; padding: 15px; margin-bottom: 13px; }
-      .maru-tip { background: #fdf4ea; border-left: 4px solid #d97757; padding: 10px 13px; border-radius: 10px; font-size: 12.4px; color: #5e4736; line-height: 1.5; margin-top: 9px; }
-      .maru-subtabs { display: flex; gap: 6px; flex-wrap: wrap; background: #f5ede2; padding: 5px; border-radius: 12px; margin-bottom: 12px; }
-      .maru-subtab { flex: 1 1 auto; border: none; background: transparent; color: #635446; padding: 7px 10px; border-radius: 9px; font-size: 12px; font-weight: 700; cursor: pointer; }
-      .maru-subtab.active { background: #d97757; color: #fff; }
-      .maru-slider-row { background: #faf6f0; border-radius: 12px; padding: 11px 13px; margin-bottom: 9px; }
-      .maru-slider-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; gap: 8px; flex-wrap: wrap; }
-      .maru-pill { background: #fdeadd; color: #9e472a; font-weight: 700; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; }
-      .maru-range { width: 100%; accent-color: #d97757; cursor: pointer; }
+      .maru-pcard-emoji { width: 36px; height: 36px; flex-shrink: 0; border-radius: 10px; background: var(--maru-icon-bg); color: var(--maru-accent-ink); display: flex; align-items: center; justify-content: center; font-size: 18px; }
+      .maru-pcard-title { display: block; font-size: 14.5px; font-weight: 700; margin: 0; }
+      .maru-pcard-desc { display: block; font-size: 12.5px; color: var(--maru-muted); line-height: 1.5; margin: 0; }
+      .maru-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+      .maru-tag { font-size: 11px; background: var(--maru-soft); color: var(--maru-ink-3); padding: 3px 7px; border-radius: 6px; font-weight: 500; }
+
+      /* 등록된 프로바이더 행 */
+      .maru-list { display: flex; flex-direction: column; gap: 10px; }
+      .maru-arow { background: var(--maru-surface); border: 1px solid var(--maru-line); border-radius: 14px; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+      .maru-arow-main { min-width: 0; }
+      .maru-arow-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .maru-arow-name { font-size: 14.5px; font-weight: 700; }
+      .maru-arow-model { font-family: var(--maru-mono); font-size: 12px; color: var(--maru-ink-2); }
+      .maru-arow-meta { font-size: 12.5px; color: var(--maru-muted); margin-top: 4px; }
+      .maru-arow-actions { display: flex; gap: 6px; }
+
+      /* 버튼 */
+      .maru-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; background: var(--maru-accent); color: #FFFFFF; border: none; border-radius: 10px; padding: 0 16px; font-size: 13px; font-weight: 700; cursor: pointer; text-decoration: none; }
+      .maru-btn:hover { background: var(--maru-accent-hover); }
+      .maru-btn.secondary { background: var(--maru-surface); color: var(--maru-accent-ink); border: 1px solid var(--maru-accent-line); }
+      .maru-btn.secondary:hover { background: var(--maru-accent-wash); }
+      .maru-btn-soft { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; background: var(--maru-soft); color: var(--maru-ink-2); border: 1px solid var(--maru-line); border-radius: 9px; padding: 6px 12px; font-size: 12.5px; font-weight: 700; cursor: pointer; }
+      .maru-btn-soft:hover { background: var(--maru-soft-2); border-color: var(--maru-line-strong); }
+      .maru-btn-danger { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; background: var(--maru-surface); color: var(--maru-danger); border: 1px solid var(--maru-danger-line); border-radius: 9px; padding: 6px 12px; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+      .maru-btn-danger:hover { background: var(--maru-danger-soft); }
+      .maru-arow .maru-btn-soft, .maru-arow .maru-btn-danger { min-height: 40px; padding: 0 14px; }
+      .maru-wrap button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+      /* 팝업 · 상자 */
+      .maru-backdrop { position: fixed; inset: 0; background: rgba(35, 31, 27, 0.48); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); z-index: 20000; display: flex; align-items: center; justify-content: center; padding: 16px; }
+      .maru-modal { background: var(--maru-bg); border: 1px solid var(--maru-line); border-radius: 18px; width: 100%; max-width: 860px; max-height: 92vh; overflow-y: auto; padding: 24px; box-shadow: var(--maru-shadow-pop); }
+      .maru-modal h2 { font-family: var(--maru-serif); letter-spacing: -0.01em; }
+      .maru-box { background: var(--maru-surface); border: 1px solid var(--maru-line); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+      .maru-box .maru-box { border-radius: 12px; }
+      .maru-tip { background: var(--maru-accent-wash); border-left: 3px solid var(--maru-accent); padding: 10px 13px; border-radius: 10px; font-size: 12.5px; color: var(--maru-ink-2); line-height: 1.55; margin-top: 9px; }
+      .maru-strip { background: var(--maru-soft); border-radius: 14px; padding: 14px 16px; display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; font-size: 13px; color: var(--maru-ink-2); margin-top: 20px; }
+      .maru-strip label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+      .maru-strip .maru-select { width: auto; min-height: 36px; padding: 0 8px; font-size: 12.5px; }
+      .maru-wrap input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--maru-accent); flex-shrink: 0; }
+
+      /* 말투 양념장 */
+      .maru-subtabs { display: flex; gap: 4px; flex-wrap: wrap; background: var(--maru-soft-2); padding: 4px; border-radius: 12px; margin-bottom: 12px; }
+      .maru-subtab { flex: 1 1 auto; border: none; background: transparent; color: var(--maru-ink-3); padding: 8px 10px; border-radius: 9px; font-size: 12.5px; font-weight: 500; cursor: pointer; }
+      .maru-subtab:hover { color: var(--maru-ink); }
+      .maru-subtab.active { background: var(--maru-surface); color: var(--maru-ink); font-weight: 700; box-shadow: 0 1px 2px rgba(60, 40, 20, 0.08); }
+      .maru-slider-row { background: var(--maru-wash); border: 1px solid var(--maru-line-faint); border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; }
+      .maru-slider-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap; }
+      .maru-pill { display: inline-block; background: var(--maru-accent-soft); color: var(--maru-accent-ink); font-weight: 600; font-size: 11px; padding: 2px 8px; border-radius: 999px; }
+      .maru-range { width: 100%; accent-color: var(--maru-accent); cursor: pointer; }
       .maru-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-      .maru-chip { background: #fff; border: 1px solid #e2d5c3; color: #57483b; border-radius: 8px; padding: 4px 8px; font-size: 11px; font-weight: 600; cursor: pointer; }
-      .maru-fgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 9px; }
-      .maru-fcard { border: 1.5px solid #eadfce; border-radius: 13px; padding: 12px; background: #fff; cursor: pointer; }
-      .maru-fcard.active { border-color: #d97757; background: #fff7f1; }
-      .maru-input, .maru-select, .maru-textarea { width: 100%; padding: 8px 11px; border: 1px solid #dfd2c0; border-radius: 10px; background: #fff; font-size: 13px; color: #2b2520; }
-      .maru-preview-quote { background: #2c2520; color: #f9f3eb; border-radius: 13px; padding: 12px 14px; font-size: 12.5px; line-height: 1.6; white-space: pre-line; margin-top: 9px; }
+      .maru-chip { background: var(--maru-surface); border: 1px solid var(--maru-line-strong); color: var(--maru-ink-3); border-radius: 8px; padding: 4px 9px; font-size: 11.5px; font-weight: 500; cursor: pointer; }
+      .maru-chip:hover { border-color: var(--maru-accent-line); color: var(--maru-accent-ink); }
+
+      /* 무대 연출 카드 */
+      .maru-fgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+      .maru-fcard { border: 1px solid var(--maru-line); border-radius: 12px; padding: 12px 13px; background: var(--maru-surface); cursor: pointer; transition: border-color 0.14s ease; }
+      .maru-fcard:hover { border-color: var(--maru-accent-line); }
+      .maru-fcard.active { border-color: var(--maru-accent); background: var(--maru-accent-wash); box-shadow: inset 0 0 0 1px var(--maru-accent); }
+
+      /* 입력 */
+      .maru-input, .maru-select, .maru-textarea { width: 100%; min-height: 36px; padding: 7px 11px; border: 1px solid var(--maru-line-strong); border-radius: 9px; background: var(--maru-surface); font-size: 13px; color: var(--maru-ink); }
+      .maru-input:hover, .maru-select:hover, .maru-textarea:hover { border-color: #D3C6B4; }
+      .maru-input:focus, .maru-select:focus, .maru-textarea:focus { outline: none; border-color: var(--maru-accent); box-shadow: 0 0 0 3px rgba(180, 83, 47, 0.16); }
+      .maru-input::placeholder, .maru-textarea::placeholder { color: #A1968A; }
+      .maru-preview-quote { background: #2A2420; color: #FBF6EF; border-radius: 12px; padding: 12px 14px; font-size: 12.5px; line-height: 1.65; white-space: pre-line; margin-top: 10px; }
+
+      /* 영수증 · 탐정 */
+      .maru-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+      .maru-stat { background: var(--maru-surface); border: 1px solid var(--maru-line); border-radius: 12px; padding: 10px 12px; }
+      .maru-stat-label { font-size: 11.5px; color: var(--maru-muted); }
+      .maru-stat-value { font-family: var(--maru-mono); font-size: 17px; font-weight: 600; color: var(--maru-ink); margin-top: 2px; }
+      .maru-stat-note { font-size: 11px; color: var(--maru-muted); margin-top: 1px; }
+      .maru-stat.good { background: var(--maru-ok-soft); border-color: var(--maru-ok-line); }
+      .maru-stat.good .maru-stat-label, .maru-stat.good .maru-stat-value { color: var(--maru-ok-ink); }
+      .maru-receipt { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
+      .maru-receipt th, .maru-receipt td { padding: 7px 0; border-bottom: 1px solid var(--maru-line-faint); font-weight: 500; }
+      .maru-receipt thead th { font-size: 11px; color: var(--maru-muted); }
+      .maru-receipt td { text-align: right; font-family: var(--maru-mono); }
+      .maru-receipt th { text-align: left; }
+      .maru-receipt .num-head { text-align: right; }
+      .maru-receipt .unit { color: var(--maru-muted); }
+      .maru-receipt .good { color: var(--maru-ok); }
+      .maru-receipt .warn { color: var(--maru-accent-ink); }
+      .maru-receipt tfoot th, .maru-receipt tfoot td { border-bottom: none; padding-top: 10px; font-weight: 700; }
+      .maru-saving { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; background: var(--maru-ok-soft); border-radius: 10px; padding: 9px 11px; font-size: 12.5px; color: var(--maru-ok-ink); margin-top: 10px; }
+      .maru-saving.neutral { background: var(--maru-soft); color: var(--maru-ink-2); }
+      .maru-status-line { display: flex; align-items: flex-start; gap: 7px; font-size: 12.5px; line-height: 1.5; margin-top: 10px; }
+      .maru-status-line.ok { color: var(--maru-ok-ink); }
+      .maru-status-line.cold { color: var(--maru-ink-3); }
+      .maru-break { margin-top: 10px; background: var(--maru-surface); border: 1px solid var(--maru-danger-line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+      .maru-break-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; font-weight: 700; color: var(--maru-danger-ink); }
+      .maru-break-badge { font-size: 11px; font-weight: 700; color: var(--maru-danger-ink); background: var(--maru-danger-soft); border-radius: 999px; padding: 2px 8px; }
+      .maru-diff { font-family: var(--maru-mono); font-size: 11.5px; background: var(--maru-wash); border-radius: 8px; padding: 7px 9px; line-height: 1.6; word-break: break-all; }
+      .maru-diff .del { color: var(--maru-danger-ink); }
+      .maru-diff .add { color: var(--maru-ok-ink); }
+      .maru-advice { font-size: 12px; color: var(--maru-ink-3); line-height: 1.5; }
+      .maru-log-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+      .maru-log-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; font-weight: 700; }
+      .maru-log-time { font-family: var(--maru-mono); font-size: 11.5px; color: var(--maru-muted); }
+      .maru-log-perf { font-size: 12px; color: var(--maru-muted); }
+      .maru-log-perf b { font-family: var(--maru-mono); font-weight: 600; color: var(--maru-ink-2); }
+      .maru-empty { text-align: center; color: var(--maru-muted); font-size: 13px; padding: 22px 16px; background: var(--maru-surface); border: 1px dashed var(--maru-line-strong); border-radius: 14px; }
+
+      @media (max-width: 640px) {
+        .maru-wrap { padding: 20px 14px 56px; }
+        .maru-modal { padding: 18px 16px; border-radius: 16px; }
+        .maru-nav { width: 100%; }
+        .maru-navbtn { flex: 1 1 auto; justify-content: center; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .maru-pcard, .maru-fcard { transition: none; }
+        .maru-pcard:hover { transform: none; }
+      }
     `;
     doc.head.appendChild(style);
   }
@@ -6102,7 +6286,7 @@
     const all10 = ["temperature", "topP", "minP", "topK", "topA", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"];
     const hiddenCount = all10.filter((k) => !hasP(k)).length + (cap.reasoningMode === "none" ? 1 : 0) + (!cap.reasoningTagSupported ? 1 : 0) + (!cap.maxContextSupported ? 1 : 0);
 
-    const capBanner = `<div style="margin-bottom:10px;padding:7px 10px;border-radius:10px;background:#eef6ee;border:1px solid #cce3cc;font-size:11.5px;color:#15803d;font-weight:700;">✅ ${escapeHtml(cap.providerLabel)} 용어·규격 자동 적용됨 · 미지원 ${hiddenCount}개 항목 화면에서 자동 숨김</div>`;
+    const capBanner = `<div style="margin-bottom:10px;padding:7px 10px;border-radius:10px;background:var(--maru-ok-soft);border:1px solid var(--maru-ok-line);font-size:11.5px;color:var(--maru-ok);font-weight:700;">${escapeHtml(cap.providerLabel)} 용어·규격 자동 적용됨 · 미지원 ${hiddenCount}개 항목 화면에서 자동 숨김</div>`;
 
     if (activeParamTab === "flow") {
       const pres = describePresence(p.presencePenalty);
@@ -6112,31 +6296,31 @@
       if (hasP("presencePenalty")) {
         rows.push(`
           <div class="maru-slider-row">
-            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">🌿 새 화제·소재 환기 (프리센스 · ${Number(p.presencePenalty).toFixed(2)})</span><span class="maru-pill">${escapeHtml(pres.pill)}</span></div>
+            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">새 화제·소재 환기 (프리센스 · ${Number(p.presencePenalty).toFixed(2)})</span><span class="maru-pill">${escapeHtml(pres.pill)}</span></div>
             <input type="range" class="maru-range" data-param-range="presencePenalty" min="-0.3" max="1.0" step="0.05" value="${p.presencePenalty}" />
-            <div style="font-size:12px;color:#685b4f;margin-top:4px;">${escapeHtml(pres.tone)}</div>
+            <div style="font-size:12px;color:var(--maru-muted);margin-top:4px;">${escapeHtml(pres.tone)}</div>
           </div>
         `);
       }
       if (hasP("frequencyPenalty")) {
         rows.push(`
           <div class="maru-slider-row">
-            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">🧹 단골 말버릇·도배 교정 (프리퀀시 · ${Number(p.frequencyPenalty).toFixed(2)})</span><span class="maru-pill">${escapeHtml(freq.pill)}</span></div>
+            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">단골 말버릇·도배 교정 (프리퀀시 · ${Number(p.frequencyPenalty).toFixed(2)})</span><span class="maru-pill">${escapeHtml(freq.pill)}</span></div>
             <input type="range" class="maru-range" id="maru-pen-range" data-param-range="frequencyPenalty" min="0" max="1.0" step="0.05" value="${p.frequencyPenalty}" />
-            <div style="font-size:12px;color:#685b4f;margin-top:4px;">${escapeHtml(freq.tone)}</div>
+            <div style="font-size:12px;color:var(--maru-muted);margin-top:4px;">${escapeHtml(freq.tone)}</div>
           </div>
         `);
       }
       if (hasP("repetitionPenalty")) {
         rows.push(`
           <div class="maru-slider-row">
-            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">🦜 로컬·오픈모델 앵무새 억제 (반복 페널티 · ${Number(p.repetitionPenalty).toFixed(2)})</span><span class="maru-pill">${escapeHtml(rep.pill)}</span></div>
+            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">로컬·오픈모델 앵무새 억제 (반복 페널티 · ${Number(p.repetitionPenalty).toFixed(2)})</span><span class="maru-pill">${escapeHtml(rep.pill)}</span></div>
             <input type="range" class="maru-range" data-param-range="repetitionPenalty" min="1.0" max="1.3" step="0.01" value="${p.repetitionPenalty}" />
-            <div style="font-size:12px;color:#685b4f;margin-top:4px;">${escapeHtml(rep.tone)}</div>
+            <div style="font-size:12px;color:var(--maru-muted);margin-top:4px;">${escapeHtml(rep.tone)}</div>
           </div>
         `);
       }
-      return capBanner + (rows.length > 0 ? rows.join("") : `<div style="padding:12px;font-size:12px;color:#76685c;background:#faf6f0;border-radius:10px;">현재 선택된 <b>${escapeHtml(cap.providerLabel)}</b>에서는 화제·반복 페널티 파라미터를 지원하지 않아 자동으로 숨겨졌어요.</div>`);
+      return capBanner + (rows.length > 0 ? rows.join("") : `<div style="padding:12px;font-size:12px;color:var(--maru-muted);background:var(--maru-wash);border-radius:10px;">현재 선택된 <b>${escapeHtml(cap.providerLabel)}</b>에서는 화제·반복 페널티 파라미터를 지원하지 않아 자동으로 숨겨졌어요.</div>`);
     }
 
     if (activeParamTab === "detail") {
@@ -6146,25 +6330,25 @@
       if (hasP("topK")) {
         rows.push(`
           <div class="maru-slider-row">
-            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">🎯 단어 오디션 본선 인원 (Top-K · ${p.topK || "제한 없음"})</span><span class="maru-pill">${escapeHtml(k.pill)}</span></div>
+            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">단어 오디션 본선 인원 (Top-K · ${p.topK || "제한 없음"})</span><span class="maru-pill">${escapeHtml(k.pill)}</span></div>
             <input type="range" class="maru-range" id="maru-topk-range" data-param-range="topK" min="0" max="100" step="5" value="${p.topK || 0}" />
-            <div style="font-size:12px;color:#685b4f;margin-top:4px;">${escapeHtml(k.tone)}</div>
+            <div style="font-size:12px;color:var(--maru-muted);margin-top:4px;">${escapeHtml(k.tone)}</div>
           </div>
         `);
       }
       if (hasP("topA")) {
         rows.push(`
           <div class="maru-slider-row">
-            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">⚖️ 눈치 빠른 가변 컷 (Top-A · ${Number(p.topA || 0).toFixed(2)})</span><span class="maru-pill">${escapeHtml(ta.pill)}</span></div>
+            <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">눈치 빠른 가변 컷 (Top-A · ${Number(p.topA || 0).toFixed(2)})</span><span class="maru-pill">${escapeHtml(ta.pill)}</span></div>
             <input type="range" class="maru-range" data-param-range="topA" min="0" max="0.5" step="0.02" value="${p.topA || 0}" />
-            <div style="font-size:12px;color:#685b4f;margin-top:4px;">${escapeHtml(ta.tone)}</div>
+            <div style="font-size:12px;color:var(--maru-muted);margin-top:4px;">${escapeHtml(ta.tone)}</div>
           </div>
         `);
       }
 
       const tokenFields = [`
         <div>
-          <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">📄 ${escapeHtml(cap.maxTokensLabel)}</div>
+          <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.maxTokensLabel)}</div>
           <select class="maru-select" id="maru-maxtokens-select">
             <option value="1024" ${Number(p.maxTokens) === 1024 ? "selected" : ""}>1,024 토큰</option>
             <option value="2048" ${Number(p.maxTokens) === 2048 ? "selected" : ""}>2,048 토큰</option>
@@ -6181,7 +6365,7 @@
       if (cap.reasoningMode === "budget") {
         tokenFields.push(`
           <div>
-            <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">🧠 ${escapeHtml(cap.reasoningLabel)}</div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}</div>
             <select class="maru-select" id="maru-thinking-budget">
               <option value="0" ${Number(p.thinkingBudget || 0) === 0 ? "selected" : ""}>사용 안 함 (0)</option>
               <option value="2048" ${Number(p.thinkingBudget) === 2048 ? "selected" : ""}>가볍게 생각 (2,048)</option>
@@ -6193,7 +6377,7 @@
       } else if (cap.reasoningMode === "effort") {
         tokenFields.push(`
           <div>
-            <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">🧠 ${escapeHtml(cap.reasoningLabel)}</div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}</div>
             <select class="maru-select" id="maru-thinking-select">
               <option value="none" ${p.reasoningEffort === "none" ? "selected" : ""}>none (추론 끄기 · 최속)</option>
               <option value="low" ${p.reasoningEffort === "low" ? "selected" : ""}>low (빠르고 간결하게)</option>
@@ -6209,7 +6393,7 @@
       if (cap.reasoningTagSupported) {
         tokenFields.push(`
           <div>
-            <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">🏷️ ${escapeHtml(cap.reasoningTagLabel)}</div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningTagLabel)}</div>
             <select class="maru-select" id="maru-reasoning-tag">
               <option value="Thoughts" ${!p.reasoningTag || p.reasoningTag === "Thoughts" ? "selected" : ""}>&lt;Thoughts&gt;...&lt;/Thoughts&gt;</option>
               <option value="think" ${p.reasoningTag === "think" ? "selected" : ""}>&lt;think&gt;...&lt;/think&gt;</option>
@@ -6222,7 +6406,7 @@
       if (cap.maxContextSupported) {
         tokenFields.push(`
           <div>
-            <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">📚 ${escapeHtml(cap.maxContextLabel)}</div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.maxContextLabel)}</div>
             <select class="maru-select" id="maru-max-context">
               <option value="8192" ${Number(p.maxContext) === 8192 ? "selected" : ""}>8,192 (8K)</option>
               <option value="16384" ${Number(p.maxContext) === 16384 ? "selected" : ""}>16,384 (16K)</option>
@@ -6236,7 +6420,7 @@
 
       tokenFields.push(`
         <div>
-          <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">💬 말의 호흡·풍성함 (Verbosity)</div>
+          <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">말의 호흡·풍성함 (Verbosity)</div>
           <select class="maru-select" id="maru-verbosity-select">
             <option value="concise" ${p.verbosity === "concise" ? "selected" : ""}>담백하고 간결하게</option>
             <option value="balanced" ${!p.verbosity || p.verbosity === "balanced" ? "selected" : ""}>적당하고 자연스럽게</option>
@@ -6249,7 +6433,7 @@
       if (hasP("stopSequences")) {
         stopSeedFields.push(`
           <div>
-            <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">✂️ 사칭 방지 컷 사인 (Stop Sequences)</div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">사칭 방지 컷 사인 (Stop Sequences)</div>
             <input class="maru-input" id="maru-stops-input" value="${escapeHtml(p.stopSequences || "")}" placeholder="{{user}}:" />
           </div>
         `);
@@ -6257,7 +6441,7 @@
       if (hasP("seed")) {
         stopSeedFields.push(`
           <div>
-            <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">🎲 운명 씨앗 (Seed)</div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">운명 씨앗 (Seed)</div>
             <input class="maru-input" id="maru-seed-input" value="${escapeHtml(p.seed || "")}" placeholder="비우면 랜덤" />
           </div>
         `);
@@ -6279,27 +6463,27 @@
     if (hasP("temperature")) {
       coreRows.push(`
         <div class="maru-slider-row">
-          <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">🔥 지시 따르기 vs 상상력 (온도 · ${Number(p.temperature).toFixed(2)})</span><span class="maru-pill">${escapeHtml(t.pill)}</span></div>
+          <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">지시 따르기 vs 상상력 (온도 · ${Number(p.temperature).toFixed(2)})</span><span class="maru-pill">${escapeHtml(t.pill)}</span></div>
           <input type="range" class="maru-range" id="maru-temp-range" data-param-range="temperature" min="0" max="1.6" step="0.05" value="${p.temperature}" />
-          <div style="font-size:12px;color:#685b4f;margin-top:4px;">${escapeHtml(t.tone)}</div>
+          <div style="font-size:12px;color:var(--maru-muted);margin-top:4px;">${escapeHtml(t.tone)}</div>
         </div>
       `);
     }
     if (hasP("topP")) {
       coreRows.push(`
         <div class="maru-slider-row">
-          <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">🎨 어휘의 정확성 vs 표현의 풍성함 (Top-P · ${Number(p.topP).toFixed(2)})</span><span class="maru-pill">${escapeHtml(tp.pill)}</span></div>
+          <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">어휘의 정확성 vs 표현의 풍성함 (Top-P · ${Number(p.topP).toFixed(2)})</span><span class="maru-pill">${escapeHtml(tp.pill)}</span></div>
           <input type="range" class="maru-range" id="maru-topp-range" data-param-range="topP" min="0.1" max="1.0" step="0.02" value="${p.topP}" />
-          <div style="font-size:12px;color:#685b4f;margin-top:4px;">${escapeHtml(tp.tone)}</div>
+          <div style="font-size:12px;color:var(--maru-muted);margin-top:4px;">${escapeHtml(tp.tone)}</div>
         </div>
       `);
     }
     if (hasP("minP")) {
       coreRows.push(`
         <div class="maru-slider-row">
-          <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">🛡️ 헛소리 자동 차단기 (Min-P · ${Number(p.minP || 0).toFixed(2)})</span><span class="maru-pill">${escapeHtml(mp.pill)}</span></div>
+          <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">헛소리 자동 차단기 (Min-P · ${Number(p.minP || 0).toFixed(2)})</span><span class="maru-pill">${escapeHtml(mp.pill)}</span></div>
           <input type="range" class="maru-range" data-param-range="minP" min="0" max="0.25" step="0.01" value="${p.minP || 0}" />
-          <div style="font-size:12px;color:#685b4f;margin-top:4px;">${escapeHtml(mp.tone)}</div>
+          <div style="font-size:12px;color:var(--maru-muted);margin-top:4px;">${escapeHtml(mp.tone)}</div>
         </div>
       `);
     }
@@ -6690,17 +6874,17 @@
     const shown = filtered.slice(0, 36);
 
     return `
-      <div class="maru-box" style="margin-top:10px;background:#fff;border:1px solid #e7d9c6;">
+      <div class="maru-box" style="margin-top:10px;background:var(--maru-surface);border:1px solid var(--maru-line);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <div>
-            <div style="font-size:12.5px;font-weight:800;color:#4a3f35;">${pLabel} · API 키 기반 모델 카드 선택</div>
-            <div style="font-size:11.2px;color:#76685c;">입력한 API 키로 사용 가능한 모델 목록을 불러와 카드를 클릭해 바로 적용할 수 있어요.</div>
+            <div style="font-size:12.5px;font-weight:800;color:var(--maru-ink-2);">${pLabel} · API 키 기반 모델 카드 선택</div>
+            <div style="font-size:11.2px;color:var(--maru-muted);">입력한 API 키로 사용 가능한 모델 목록을 불러와 카드를 클릭해 바로 적용할 수 있어요.</div>
           </div>
           <button type="button" class="maru-btn" id="maru-fetch-models-btn" style="padding:6px 12px;font-size:12px;">
             ${remoteModelCatalogState.loading ? "⏳ 불러오는 중..." : "🔄 API 키로 모델 불러오기"}
           </button>
         </div>
-        ${remoteModelCatalogState.error && isSame ? `<div style="margin-top:7px;font-size:11.5px;color:#b42318;font-weight:700;">⚠️ ${escapeHtml(remoteModelCatalogState.error)}</div>` : ""}
+        ${remoteModelCatalogState.error && isSame ? `<div style="margin-top:7px;font-size:11.5px;color:var(--maru-danger);font-weight:700;">${escapeHtml(remoteModelCatalogState.error)}</div>` : ""}
         ${allModels.length > 0 ? `
           <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
             <input class="maru-input" id="maru-model-card-search" value="${escapeHtml(remoteModelCatalogState.search)}" placeholder="모델 이름·제공사 검색 (총 ${allModels.length}개 로드됨)" />
@@ -6709,13 +6893,13 @@
             ${shown.map((m) => {
               const selected = activeModelId === m.id;
               return `
-                <button type="button" data-pick-remote-model="${escapeHtml(m.id)}" data-pick-remote-name="${escapeHtml(m.name)}" style="text-align:left;padding:8px 10px;border-radius:10px;border:${selected ? "2px solid #d97757" : "1px solid #e7d9c6"};background:${selected ? "#fff4ed" : "#faf6f0"};cursor:pointer;">
-                  <div style="font-size:12px;font-weight:800;color:#2b2520;word-break:break-word;">${selected ? "✅ " : ""}${escapeHtml(m.name)}</div>
-                  <div style="font-size:10.5px;color:#86776a;font-family:monospace;margin-top:2px;word-break:break-all;">${escapeHtml(m.id)}</div>
+                <button type="button" data-pick-remote-model="${escapeHtml(m.id)}" data-pick-remote-name="${escapeHtml(m.name)}" style="text-align:left;padding:8px 10px;border-radius:10px;border:${selected ? "2px solid var(--maru-accent)" : "1px solid var(--maru-line)"};background:${selected ? "var(--maru-accent-wash)" : "var(--maru-wash)"};cursor:pointer;">
+                  <div style="font-size:12px;font-weight:800;color:var(--maru-ink);word-break:break-word;">${selected ? "✅ " : ""}${escapeHtml(m.name)}</div>
+                  <div style="font-size:10.5px;color:var(--maru-muted);font-family:monospace;margin-top:2px;word-break:break-all;">${escapeHtml(m.id)}</div>
                   <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;">
-                    <span style="font-size:10px;background:#fff;border:1px solid #e5d8c6;padding:1px 5px;border-radius:999px;color:#76685c;">${escapeHtml(m.owner)}</span>
-                    ${m.context ? `<span style="font-size:10px;background:#fdeadd;padding:1px 5px;border-radius:999px;color:#9e472a;">${escapeHtml(m.context)}</span>` : ""}
-                    ${m.badge ? `<span style="font-size:10px;background:#eef6ee;padding:1px 5px;border-radius:999px;color:#15803d;">${escapeHtml(m.badge)}</span>` : ""}
+                    <span style="font-size:10px;background:var(--maru-surface);border:1px solid var(--maru-line);padding:1px 5px;border-radius:999px;color:var(--maru-muted);">${escapeHtml(m.owner)}</span>
+                    ${m.context ? `<span style="font-size:10px;background:var(--maru-accent-soft);padding:1px 5px;border-radius:999px;color:var(--maru-accent-ink);">${escapeHtml(m.context)}</span>` : ""}
+                    ${m.badge ? `<span style="font-size:10px;background:var(--maru-ok-soft);padding:1px 5px;border-radius:999px;color:var(--maru-ok);">${escapeHtml(m.badge)}</span>` : ""}
                   </div>
                 </button>
               `;
@@ -6729,8 +6913,8 @@
   function buildPlatformExtraHtml(pc) {
     if (pc.platform === "vertex") {
       return `
-        <div style="margin-top:10px;background:#faf6f0;padding:11px;border-radius:12px;">
-          <div style="font-weight:700;font-size:12.5px;margin-bottom:6px;">☁️ Google Vertex AI 서비스 계정 연결</div>
+        <div style="margin-top:10px;background:var(--maru-wash);padding:11px;border-radius:12px;">
+          <div style="font-weight:700;font-size:12.5px;margin-bottom:6px;">Google Vertex AI 서비스 계정 연결</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
             <input class="maru-input" id="maru-vertex-project" placeholder="프로젝트 ID (JSON 넣으면 자동 인식)" value="${escapeHtml(pc.vertexProjectId)}" />
             <input class="maru-input" id="maru-vertex-region" placeholder="리전 (global 또는 us-east5)" value="${escapeHtml(pc.vertexRegion)}" />
@@ -6741,8 +6925,8 @@
     }
     if (pc.platform === "bedrock") {
       return `
-        <div style="margin-top:10px;background:#faf6f0;padding:11px;border-radius:12px;">
-          <div style="font-weight:700;font-size:12.5px;margin-bottom:6px;">🟠 AWS Bedrock 연결 (IAM SigV4 암호화 서명 & EventStream 자동 해독)</div>
+        <div style="margin-top:10px;background:var(--maru-wash);padding:11px;border-radius:12px;">
+          <div style="font-weight:700;font-size:12.5px;margin-bottom:6px;">AWS Bedrock 연결 (IAM SigV4 암호화 서명 & EventStream 자동 해독)</div>
           <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
             <input class="maru-input" id="maru-bedrock-region" placeholder="리전 (us-east-1)" value="${escapeHtml(pc.bedrockRegion)}" />
             <input class="maru-input" id="maru-bedrock-ak" placeholder="AWS Access Key ID" value="${escapeHtml(pc.bedrockAccessKeyId)}" />
@@ -6753,9 +6937,9 @@
     }
     if (pc.platform === "copilot") {
       return `
-        <div style="margin-top:10px;background:#faf6f0;padding:11px;border-radius:12px;">
+        <div style="margin-top:10px;background:var(--maru-wash);padding:11px;border-radius:12px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <span style="font-weight:700;font-size:12.5px;">🐙 GitHub Copilot 8자리 코드 원클릭 연동</span>
+            <span style="font-weight:700;font-size:12.5px;">GitHub Copilot 8자리 코드 원클릭 연동</span>
             <div style="display:flex;gap:6px;">
               <button type="button" class="maru-btn-soft" id="maru-copilot-start">1. 8자리 코드 받기</button>
               ${copilotAuthState.deviceCode ? `<button type="button" class="maru-btn" id="maru-copilot-poll">2. 승인 완료 확인</button>` : ""}
@@ -6763,13 +6947,13 @@
           </div>
           ${
             copilotAuthState.userCode
-              ? `<div style="margin-top:8px;font-size:12.5px;background:#fff;padding:8px 10px;border-radius:9px;border:1px solid #d97757;">
-                  코드: <b style="font-size:15px;color:#b85636;">${escapeHtml(copilotAuthState.userCode)}</b> →
-                  <a href="${escapeHtml(copilotAuthState.verificationUri)}" target="_blank" rel="noopener" style="color:#2563eb;text-decoration:underline;">GitHub 인증 창 열기</a>
+              ? `<div style="margin-top:8px;font-size:12.5px;background:var(--maru-surface);padding:8px 10px;border-radius:9px;border:1px solid var(--maru-accent);">
+                  코드: <b style="font-size:15px;color:var(--maru-accent-ink);">${escapeHtml(copilotAuthState.userCode)}</b> →
+                  <a href="${escapeHtml(copilotAuthState.verificationUri)}" target="_blank" rel="noopener" style="color:var(--maru-info);text-decoration:underline;">GitHub 인증 창 열기</a>
                 </div>`
               : ""
           }
-          ${copilotAuthState.message ? `<div style="margin-top:6px;font-size:12px;color:#5a4636;">${escapeHtml(copilotAuthState.message)}</div>` : ""}
+          ${copilotAuthState.message ? `<div style="margin-top:6px;font-size:12px;color:var(--maru-ink-2);">${escapeHtml(copilotAuthState.message)}</div>` : ""}
           <input type="password" class="maru-input" id="maru-copilot-token" style="margin-top:8px;" placeholder="발급된 ghu_/gho_ 토큰 (또는 직접 입력)" value="${escapeHtml(pc.copilotGithubToken)}" />
         </div>
       `;
@@ -6805,39 +6989,43 @@
     const totalSavedPct = detSummary.baseUsd > 0 ? ((detSummary.savedUsd / detSummary.baseUsd) * 100).toFixed(1) : "0.0";
 
     const summaryBannerHtml = detSummary.count === 0 ? "" : `
-      <div class="maru-box" style="background:linear-gradient(135deg,#fff9f4,#f3fbf5);border:1.5px solid #cfe6d4;margin-bottom:12px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <div style="font-size:13.5px;font-weight:800;color:#14532d;">🧾 세션 누적 캐시 할인 영수증 (${detSummary.count}건 집계)</div>
-          <button type="button" class="maru-btn-soft" id="maru-detective-clear" style="padding:3px 9px;font-size:11px;">🗑️ 영수증 기록 비우기</button>
+      <section class="maru-box">
+        <div class="maru-log-head" style="margin-bottom:12px;">
+          <div class="maru-log-title"><span style="color:var(--maru-accent-ink);display:inline-flex;">${uiIcon("receipt", 16)}</span>세션 누적 할인 영수증 <span class="maru-count">${detSummary.count}건</span></div>
+          <button type="button" class="maru-btn-soft" id="maru-detective-clear">기록 비우기</button>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;font-size:12px;">
-          <div style="background:#fff;border:1px solid #e3dacd;border-radius:10px;padding:8px 10px;">
-            <div style="color:#76685c;font-size:11px;">평균 캐시 적중률</div>
-            <div style="font-size:15px;font-weight:800;color:#15803d;">${avgHitPct}%</div>
-            <div style="font-size:10.5px;color:#86776a;">${fmtTok(detSummary.cachedTok)} / ${fmtTok(detSummary.inTok)} tok</div>
+        <div class="maru-stats">
+          <div class="maru-stat">
+            <div class="maru-stat-label">평균 캐시 적중률</div>
+            <div class="maru-stat-value">${avgHitPct}%</div>
+            <div class="maru-stat-note">${fmtTok(detSummary.cachedTok)} / ${fmtTok(detSummary.inTok)} tok</div>
           </div>
-          <div style="background:#fff;border:1px solid #e3dacd;border-radius:10px;padding:8px 10px;">
-            <div style="color:#76685c;font-size:11px;">정가 기준 총액</div>
-            <div style="font-size:15px;font-weight:800;color:#57483b;text-decoration:line-through;">${formatUsd(detSummary.baseUsd)}</div>
-            <div style="font-size:10.5px;color:#86776a;">출력 ${fmtTok(detSummary.outTok)} tok 포함</div>
+          <div class="maru-stat">
+            <div class="maru-stat-label">정가 기준 총액</div>
+            <div class="maru-stat-value" style="color:var(--maru-muted);text-decoration:line-through;">${formatUsd(detSummary.baseUsd)}</div>
+            <div class="maru-stat-note">출력 ${fmtTok(detSummary.outTok)} tok 포함</div>
           </div>
-          <div style="background:#fff;border:1px solid #e3dacd;border-radius:10px;padding:8px 10px;">
-            <div style="color:#76685c;font-size:11px;">캐시 적용 실제/환산액</div>
-            <div style="font-size:15px;font-weight:800;color:#2b2520;">${formatUsd(detSummary.actualUsd)}</div>
-            <div style="font-size:10.5px;color:#86776a;">할인율 ${totalSavedPct}%</div>
+          <div class="maru-stat">
+            <div class="maru-stat-label">캐시 적용 실제·환산액</div>
+            <div class="maru-stat-value">${formatUsd(detSummary.actualUsd)}</div>
+            <div class="maru-stat-note">할인율 ${totalSavedPct}%</div>
           </div>
-          <div style="background:#eefaf1;border:1px solid #bbf7d0;border-radius:10px;padding:8px 10px;">
-            <div style="color:#166534;font-size:11px;font-weight:700;">💰 누적 순절약 금액</div>
-            <div style="font-size:15px;font-weight:800;color:#15803d;">${detSummary.savedUsd >= 0 ? "-" : "+"}${formatUsd(Math.abs(detSummary.savedUsd))}</div>
-            <div style="font-size:10.5px;color:${detSummary.breaks > 0 ? "#b42318" : "#15803d"};">캐시 깨짐 ${detSummary.breaks}회 감지</div>
+          <div class="maru-stat good">
+            <div class="maru-stat-label">누적 순절약</div>
+            <div class="maru-stat-value">${detSummary.savedUsd >= 0 ? "−" : "+"}${formatUsd(Math.abs(detSummary.savedUsd))}</div>
+            <div class="maru-stat-note" style="color:${detSummary.breaks > 0 ? "var(--maru-danger)" : "var(--maru-ok-ink)"};">캐시 깨짐 ${detSummary.breaks}회</div>
           </div>
         </div>
-      </div>
+      </section>
     `;
+
+    const fmtPerM = (n) => (typeof n === "number" && Number.isFinite(n) ? `$${n >= 1 ? n.toFixed(2) : n.toFixed(3)}` : "—");
+    const lineCost = (tok, perM, rc) =>
+      rc.hasReportedCost || typeof perM !== "number" ? "—" : formatUsd((tok * perM) / 1e6);
 
     const logsHtml =
       cacheDetectiveLogs.length === 0
-        ? `<div class="maru-box" style="text-align:center;color:#786a5e;font-size:13px;">아직 대화 기록이 없어요! 채팅을 한 번 주고받으면 실시간 캐시 할인 영수증과 해시 체인 깨짐 원인 리포트가 여기에 자동으로 쌓입니다.</div>`
+        ? `<div class="maru-empty">아직 대화 기록이 없어요. 채팅을 한 번 주고받으면 요청별 할인 영수증과 캐시 깨짐 원인 리포트가 여기에 쌓여요.</div>`
         : summaryBannerHtml + cacheDetectiveLogs
             .map((lg) => {
               const rc = lg.receipt || computeDiscountReceipt({
@@ -6850,52 +7038,64 @@
                 outputTokens: lg.outputTokens
               });
               const hitPct = rc.hitPct;
+              const up = rc.unitPrices || {};
               const statusHtml = lg.breakInfo
-                ? `<div style="margin-top:8px;background:#fff4f2;border:1px solid #fecdca;border-radius:10px;padding:9px 11px;font-size:12px;line-height:1.5;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">
-                      <b style="color:#b42318;">🔍 캐시 깨짐 탐정 리포트: ${escapeHtml(lg.breakInfo.brokenAtBlock)} · ${lg.breakInfo.lineNumber}번째 줄 (${lg.breakInfo.charOffset ?? 0}자 지점)</b>
-                      ${lg.breakInfo.causeBadge ? `<span style="font-size:11px;font-weight:800;background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:999px;">${escapeHtml(lg.breakInfo.causeBadge)}</span>` : ""}
+                ? `<div class="maru-break">
+                    <div class="maru-break-head">
+                      <span>캐시 깨짐 · ${escapeHtml(lg.breakInfo.brokenAtBlock)} ${lg.breakInfo.lineNumber}번째 줄 (${lg.breakInfo.charOffset ?? 0}자 지점)</span>
+                      ${lg.breakInfo.causeBadge ? `<span class="maru-break-badge">${escapeHtml(lg.breakInfo.causeBadge)}</span>` : ""}
                     </div>
-                    <div style="font-family:ui-monospace,Consolas,monospace;font-size:11.2px;background:#fff;border:1px solid #fde2e0;border-radius:7px;padding:6px 8px;margin:4px 0;">
-                      <div style="color:#991b1b;word-break:break-all;">− 이전: ${escapeHtml(lg.breakInfo.beforeLine)}</div>
-                      <div style="color:#166534;word-break:break-all;margin-top:2px;">+ 현재: ${escapeHtml(lg.breakInfo.afterLine)}</div>
+                    <div class="maru-diff">
+                      <div class="del">− 이전: ${escapeHtml(lg.breakInfo.beforeLine)}</div>
+                      <div class="add">+ 현재: ${escapeHtml(lg.breakInfo.afterLine)}</div>
                     </div>
-                    ${lg.breakInfo.causeAdvice ? `<div style="font-size:11.3px;color:#7a271a;">💡 <b>처방:</b> ${escapeHtml(lg.breakInfo.causeAdvice)}</div>` : ""}
+                    ${lg.breakInfo.causeAdvice ? `<div class="maru-advice"><b>처방</b> · ${escapeHtml(lg.breakInfo.causeAdvice)}</div>` : ""}
                   </div>`
                 : lg.cacheStatus === "cold"
-                  ? `<div style="margin-top:6px;font-size:12px;color:#6c5846;">🆕 <b>첫 캐시 적재 (또는 새 대화 분기 시작):</b> 비교할 직전 턴이 없어 기준 해시 체인을 새로 등록했어요. 다음 턴부터 앞부분 캐시 일치 여부를 추적합니다.</div>`
-                  : `<div style="margin-top:6px;font-size:12px;color:#15803d;">✅ <b>앞부분 해시 체인 100% 유지:</b> 이전 턴 프롬프트 앞부분(${lg.matchedBlocks}/${lg.totalBlocks}개 블록)이 변조 없이 그대로 이어져 캐시가 깨지지 않았어요!</div>`;
+                  ? `<div class="maru-status-line cold">${uiIcon("spark", 15)}<span><b>첫 캐시 적재 (또는 새 대화 분기)</b> · 비교할 직전 턴이 없어 기준 해시 체인을 새로 등록했어요. 다음 턴부터 앞부분이 그대로인지 추적해요.</span></div>`
+                  : `<div class="maru-status-line ok">${uiIcon("check", 15, 2.2)}<span><b>해시 체인 유지</b> · 앞부분 ${lg.matchedBlocks}/${lg.totalBlocks}개 블록이 그대로 이어져 캐시가 깨지지 않았어요.</span></div>`;
+
+              const totalLabel = rc.isFreeLocal ? "합계 (로컬 무료)" : rc.hasReportedCost ? "청구 합계 (API 보고값)" : rc.isSubscription ? "환산 합계 (구독)" : "청구 합계";
+              const savingHtml = rc.isFreeLocal
+                ? `<div class="maru-saving neutral"><span>로컬 모델이라 요금이 없어요</span><span style="font-weight:700;">$0</span></div>`
+                : rc.netSavedUsd >= 0
+                  ? `<div class="maru-saving"><span>정가 <s>${formatUsd(rc.baselineUsd)}</s> → ${formatUsd(rc.actualUsd)}</span><span style="font-weight:700;">${rc.savedPct}% 절약</span></div>`
+                  : `<div class="maru-saving neutral"><span>이번 턴은 캐시를 새로 쌓느라 정가보다 조금 더 들었어요</span><span style="font-weight:700;">+${formatUsd(Math.abs(rc.netSavedUsd))}</span></div>`;
 
               return `
-                <div class="maru-box">
-                  <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center;">
-                    <div>
-                      <b>[${escapeHtml(lg.time)}] ${escapeHtml(lg.profileName)}</b>
-                      <span class="maru-pill">${escapeHtml(lg.platform)} · ${escapeHtml(lg.serviceTier)}</span>
-                      <span style="font-size:11px;font-family:monospace;color:#76685c;margin-left:4px;">${escapeHtml(lg.modelId || "")}</span>
+                <article class="maru-box">
+                  <div class="maru-log-head">
+                    <div style="min-width:0;">
+                      <div class="maru-log-title">${escapeHtml(lg.profileName)} <span class="maru-pill">${escapeHtml(lg.platform)} · ${escapeHtml(lg.serviceTier)}</span></div>
+                      <div class="maru-log-time" style="margin-top:3px;">${escapeHtml(lg.time)}${lg.modelId ? ` · ${escapeHtml(lg.modelId)}` : ""}</div>
                     </div>
-                    <div style="font-size:12.3px;font-weight:800;color:${rc.netSavedUsd > 0 ? "#15803d" : "#5f5246"};">
-                      ⚡ ${lg.tokPerSec} tok/s · 🎯 캐시 적중 ${hitPct}% (${fmtTok(rc.cacheRead)} / ${fmtTok(rc.totalIn)} tok) ${lg.usageMeasured === false ? '<span style="font-size:10.5px;color:#9e472a;">(추정)</span>' : ""}
-                    </div>
+                    <div class="maru-log-perf"><b>${lg.tokPerSec}</b> tok/s · 캐시 적중 <b>${hitPct}%</b>${lg.usageMeasured === false ? ' <span style="color:var(--maru-accent-ink);">(추정)</span>' : ""}</div>
                   </div>
 
-                  <div style="margin-top:8px;padding:9px 11px;background:#faf6f0;border:1px solid #e6d9c7;border-radius:10px;font-size:11.8px;">
-                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:5px;">
-                      <span style="font-weight:800;color:#3f352c;">🧾 실시간 할인 영수증 <span style="font-weight:600;color:#86776a;font-size:11px;">(${escapeHtml(rc.pricingSource)})</span></span>
-                      <span style="font-family:ui-monospace,Consolas,monospace;font-weight:800;color:${rc.netSavedUsd > 0 ? "#15803d" : "#3f352c"};">
-                        ${rc.isFreeLocal ? "로컬 무료 ($0.00)" : `정가 ${formatUsd(rc.baselineUsd)} → ${rc.isSubscription ? "환산 " : "청구 "}${formatUsd(rc.actualUsd)} (${rc.netSavedUsd >= 0 ? `💰 -${formatUsd(rc.netSavedUsd)} 절약 · ${rc.savedPct}%↓` : `캐시 적재 +${formatUsd(Math.abs(rc.netSavedUsd))}`})`}
-                      </span>
+                  <div style="margin-top:14px;max-width:640px;">
+                    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                      <span style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;"><span style="color:var(--maru-accent-ink);display:inline-flex;">${uiIcon("receipt", 15)}</span>할인 영수증</span>
+                      <span style="font-size:11.5px;color:var(--maru-muted);">${escapeHtml(rc.pricingSource)}</span>
                     </div>
-                    <div style="display:flex;gap:12px;flex-wrap:wrap;color:#685b4f;font-size:11.2px;">
-                      <span>일반 입력: <b>${fmtTok(rc.uncachedIn)}</b> tok</span>
-                      <span>캐시 읽기(할인): <b style="color:#15803d;">${fmtTok(rc.cacheRead)}</b> tok${rc.readSavedUsd > 0 ? ` (-${formatUsd(rc.readSavedUsd)})` : ""}</span>
-                      ${rc.cacheWrite > 0 ? `<span>신규 캐시 쓰기: <b style="color:#9e472a;">${fmtTok(rc.cacheWrite)}</b> tok (+${formatUsd(rc.writeExtraUsd)})</span>` : ""}
-                      <span>출력: <b>${fmtTok(rc.totalOut)}</b> tok</span>
-                      <span>블록 유지: <b>${lg.matchedBlocks}/${lg.totalBlocks}</b>개</span>
-                    </div>
+                    <table class="maru-receipt">
+                      <thead><tr>
+                        <th scope="col" style="width:34%;">항목</th>
+                        <th scope="col" class="num-head" style="width:22%;">토큰</th>
+                        <th scope="col" class="num-head" style="width:22%;">단가/1M</th>
+                        <th scope="col" class="num-head" style="width:22%;">금액</th>
+                      </tr></thead>
+                      <tbody>
+                        <tr><th scope="row">일반 입력</th><td>${fmtTok(rc.uncachedIn)}</td><td class="unit">${fmtPerM(up.inputPerM)}</td><td>${lineCost(rc.uncachedIn, up.inputPerM, rc)}</td></tr>
+                        <tr><th scope="row" class="good">캐시 읽기</th><td class="good">${fmtTok(rc.cacheRead)}</td><td class="unit">${fmtPerM(up.cacheReadPerM)}</td><td class="good">${lineCost(rc.cacheRead, up.cacheReadPerM, rc)}</td></tr>
+                        <tr><th scope="row"${rc.cacheWrite > 0 ? ' class="warn"' : ""}>캐시 쓰기</th><td${rc.cacheWrite > 0 ? ' class="warn"' : ""}>${fmtTok(rc.cacheWrite)}</td><td class="unit">${fmtPerM(up.cacheWritePerM)}</td><td${rc.cacheWrite > 0 ? ' class="warn"' : ""}>${lineCost(rc.cacheWrite, up.cacheWritePerM, rc)}</td></tr>
+                        <tr><th scope="row">출력</th><td>${fmtTok(rc.totalOut)}</td><td class="unit">${fmtPerM(up.outputPerM)}</td><td>${lineCost(rc.totalOut, up.outputPerM, rc)}</td></tr>
+                      </tbody>
+                      <tfoot><tr><th scope="row">${totalLabel}</th><td>${fmtTok(rc.totalIn + rc.totalOut)}</td><td></td><td>${formatUsd(rc.actualUsd)}</td></tr></tfoot>
+                    </table>
+                    ${savingHtml}
                   </div>
                   ${statusHtml}
-                </div>
+                </article>
               `;
             })
             .join("");
@@ -6912,41 +7112,41 @@
     });
     const apiLogsHtml =
       filteredApiLogs.length === 0
-        ? `<div class="maru-box" style="text-align:center;color:#786a5e;font-size:12.8px;">${
+        ? `<div class="maru-box" style="text-align:center;color:var(--maru-muted);font-size:12.8px;">${
             apiRequestLogs.length === 0
               ? "아직 기록된 API 요청 로그가 없어요. 채팅을 한 번 보내면 엔드포인트·마스킹된 헤더·실제 요청 JSON·응답 상태가 여기에 자동으로 쌓입니다."
               : "선택한 필터 조건에 해당하는 요청 로그가 없습니다."
           }</div>`
         : filteredApiLogs
             .map((r) => `
-              <div class="maru-box" style="margin-bottom:8px;border-left:4px solid ${r.ok ? "#16a34a" : "#dc2626"};">
+              <div class="maru-box" style="margin-bottom:8px;border-left:4px solid ${r.ok ? "var(--maru-ok)" : "var(--maru-danger)"};">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <span style="font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;background:${r.ok ? "#dcfce7" : "#fee2e2"};color:${r.ok ? "#15803d" : "#b91c1c"};">
+                    <span style="font-size:11px;font-weight:800;padding:2px 8px;border-radius:999px;background:${r.ok ? "var(--maru-ok-soft)" : "var(--maru-danger-soft)"};color:${r.ok ? "var(--maru-ok)" : "var(--maru-danger)"};">
                       ${r.ok ? `✅ HTTP ${r.status}` : r.status ? `⚠️ HTTP ${r.status}` : "❌ 네트워크 오류"}
                     </span>
                     <b style="font-size:13px;">[${escapeHtml(r.time)}] ${escapeHtml(r.profileName)}</b>
                     <span class="maru-pill">${escapeHtml(r.platform)} · ${escapeHtml(r.format)}</span>
-                    <span style="font-size:11.5px;font-family:monospace;color:#6e5f52;">${escapeHtml(r.modelId)}</span>
+                    <span style="font-size:11.5px;font-family:monospace;color:var(--maru-muted);">${escapeHtml(r.modelId)}</span>
                   </div>
                   <div style="display:flex;align-items:center;gap:8px;">
-                    <span style="font-size:11.5px;font-weight:700;color:#685b4f;">⏱️ ${r.latencyMs}ms</span>
-                    <button type="button" class="maru-btn-soft" data-copy-api-log="${escapeHtml(r.id)}" style="padding:3px 8px;font-size:11px;">📋 JSON 복사</button>
+                    <span style="font-size:11.5px;font-weight:700;color:var(--maru-muted);">${r.latencyMs}ms</span>
+                    <button type="button" class="maru-btn-soft" data-copy-api-log="${escapeHtml(r.id)}" style="padding:3px 8px;font-size:11px;">JSON 복사</button>
                   </div>
                 </div>
-                <div style="margin-top:5px;font-size:11.3px;font-family:monospace;color:#5a4e44;word-break:break-all;">
+                <div style="margin-top:5px;font-size:11.3px;font-family:monospace;color:var(--maru-ink-3);word-break:break-all;">
                   <b>${escapeHtml(r.method)}</b> ${escapeHtml(r.url)}
                 </div>
                 ${
                   r.errorPreview
-                    ? `<pre style="margin:6px 0 0;padding:7px 9px;background:#fff4f2;border:1px solid #fecdca;border-radius:8px;font-size:11px;color:#b42318;white-space:pre-wrap;max-height:110px;overflow:auto;">${escapeHtml(r.errorPreview)}</pre>`
+                    ? `<pre style="margin:6px 0 0;padding:7px 9px;background:var(--maru-danger-soft);border:1px solid var(--maru-danger-line);border-radius:8px;font-size:11px;color:var(--maru-danger);white-space:pre-wrap;max-height:110px;overflow:auto;">${escapeHtml(r.errorPreview)}</pre>`
                     : ""
                 }
                 <details style="margin-top:7px;">
-                  <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:#9e472a;">🔎 요청 헤더 &amp; 전송 JSON 본문 펼쳐보기 (API 키 자동 마스킹)</summary>
+                  <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-accent-ink);">요청 헤더 &amp; 전송 JSON 본문 펼쳐보기 (API 키 자동 마스킹)</summary>
                   <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">
-                    <pre style="margin:0;padding:8px 10px;background:#faf6f0;border:1px solid #e7d9c6;border-radius:8px;font-size:11px;color:#4a3f35;white-space:pre-wrap;max-height:120px;overflow:auto;">Headers: ${escapeHtml(JSON.stringify(r.headers || {}, null, 2))}</pre>
-                    <pre style="margin:0;padding:8px 10px;background:#1e1b18;border-radius:8px;font-size:11px;color:#f5ede3;white-space:pre-wrap;max-height:240px;overflow:auto;">${escapeHtml(r.requestBody || "{}")}</pre>
+                    <pre style="margin:0;padding:8px 10px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:8px;font-size:11px;color:var(--maru-ink-2);white-space:pre-wrap;max-height:120px;overflow:auto;">Headers: ${escapeHtml(JSON.stringify(r.headers || {}, null, 2))}</pre>
+                    <pre style="margin:0;padding:8px 10px;background:#2A2420;border-radius:8px;font-size:11px;color:#FBF6EF;white-space:pre-wrap;max-height:240px;overflow:auto;">${escapeHtml(r.requestBody || "{}")}</pre>
                   </div>
                 </details>
               </div>
@@ -6955,39 +7155,39 @@
 
     return `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-        <div class="maru-sec-head" style="margin:0;">📡 실시간 API 요청 로그 (${apiRequestLogs.length}건)</div>
+        <div class="maru-sec-head" style="margin:0;">실시간 API 요청 로그 (${apiRequestLogs.length}건)</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-          <button type="button" class="maru-btn-soft" data-api-log-filter="all" style="padding:4px 9px;font-size:11.5px;${apiLogFilter === "all" ? "border-color:#d97757;background:#fff4ed;color:#9e472a;" : ""}">전체 (${apiRequestLogs.length})</button>
-          <button type="button" class="maru-btn-soft" data-api-log-filter="ok" style="padding:4px 9px;font-size:11.5px;${apiLogFilter === "ok" ? "border-color:#16a34a;background:#f0fdf4;color:#15803d;" : ""}">✅ 성공</button>
-          <button type="button" class="maru-btn-soft" data-api-log-filter="error" style="padding:4px 9px;font-size:11.5px;${apiLogFilter === "error" ? "border-color:#dc2626;background:#fef2f2;color:#b91c1c;" : ""}">⚠️ 오류</button>
-          <button type="button" class="maru-btn-soft" id="maru-api-log-refresh" style="padding:4px 9px;font-size:11.5px;">🔄 새로고침</button>
-          <button type="button" class="maru-btn-soft" id="maru-api-log-copy-all" style="padding:4px 9px;font-size:11.5px;">📋 전체 복사</button>
-          <button type="button" class="maru-btn-soft" id="maru-api-log-download" style="padding:4px 9px;font-size:11.5px;">📥 JSON 다운로드</button>
-          <button type="button" class="maru-btn-danger" id="maru-api-log-clear" style="padding:4px 9px;font-size:11.5px;">🗑️ 비우기</button>
+          <button type="button" class="maru-btn-soft" data-api-log-filter="all" style="padding:4px 9px;font-size:11.5px;${apiLogFilter === "all" ? "border-color:var(--maru-accent);background:var(--maru-accent-wash);color:var(--maru-accent-ink);" : ""}">전체 (${apiRequestLogs.length})</button>
+          <button type="button" class="maru-btn-soft" data-api-log-filter="ok" style="padding:4px 9px;font-size:11.5px;${apiLogFilter === "ok" ? "border-color:var(--maru-ok);background:var(--maru-ok-soft);color:var(--maru-ok);" : ""}">성공</button>
+          <button type="button" class="maru-btn-soft" data-api-log-filter="error" style="padding:4px 9px;font-size:11.5px;${apiLogFilter === "error" ? "border-color:var(--maru-danger);background:var(--maru-danger-soft);color:var(--maru-danger);" : ""}">오류</button>
+          <button type="button" class="maru-btn-soft" id="maru-api-log-refresh" style="padding:4px 9px;font-size:11.5px;">새로고침</button>
+          <button type="button" class="maru-btn-soft" id="maru-api-log-copy-all" style="padding:4px 9px;font-size:11.5px;">전체 복사</button>
+          <button type="button" class="maru-btn-soft" id="maru-api-log-download" style="padding:4px 9px;font-size:11.5px;">JSON 다운로드</button>
+          <button type="button" class="maru-btn-danger" id="maru-api-log-clear" style="padding:4px 9px;font-size:11.5px;">비우기</button>
         </div>
       </div>
       <p class="maru-sec-desc">실제로 AI 서버에 전송된 URL·헤더·JSON 본문과 HTTP 응답 상태·지연 시간(ms)을 확인합니다. API 키와 인증 토큰은 자동으로 마스킹됩니다.</p>
       ${apiLogsHtml}
 
-      <div class="maru-sec-head" style="margin-top:26px;">🔍 캐시 깨짐 탐정 & 실시간 할인 영수증</div>
+      <div class="maru-sec-head" style="margin-top:26px;">캐시 깨짐 탐정 & 실시간 할인 영수증</div>
       <p class="maru-sec-desc">매 턴 캐시 할인이 몇 % 들어갔는지, 만약 캐시가 깨졌다면 어느 블록 몇 번째 줄 때문에 깨졌는지 바로 찾아줍니다.</p>
       ${logsHtml}
 
-      <div class="maru-sec-head" style="margin-top:26px;">🎭 상황별 자동 배역 분배기 (Conditional Router)</div>
+      <div class="maru-sec-head" style="margin-top:26px;">상황별 자동 배역 분배기 (Conditional Router)</div>
       <div class="maru-box">
         <label style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:13.5px;cursor:pointer;margin-bottom:10px;">
-          <input type="checkbox" id="maru-router-enabled" ${rt.enabled ? "checked" : ""} style="accent-color:#d97757;" />
+          <input type="checkbox" id="maru-router-enabled" ${rt.enabled ? "checked" : ""} style="accent-color:var(--maru-accent);" />
           <span>'[마루 자동배역] ${escapeHtml(rt.name)}' 모델을 RisuAI 목록에 등록하기</span>
         </label>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12.5px;">
           <div>짧은 일상 대사 기준 글자 수 (이하일 때 빠른 모델 등판)<input type="number" class="maru-input" id="maru-router-chars" value="${rt.shortLimitChars}" style="margin-top:4px;" /></div>
           <div>주력 모델 강제 등판 키워드 (쉼표 구분)<input class="maru-input" id="maru-router-kw" value="${escapeHtml(rt.keywordPattern)}" style="margin-top:4px;" /></div>
-          <div>⚡ 짧은 일상 담당 모델<select class="maru-select" id="maru-router-fast" style="margin-top:4px;">${entryOpts}</select></div>
-          <div>🎬 하이라이트·장문 주력 모델<select class="maru-select" id="maru-router-heavy" style="margin-top:4px;">${entryOpts}</select></div>
+          <div>짧은 일상 담당 모델<select class="maru-select" id="maru-router-fast" style="margin-top:4px;">${entryOpts}</select></div>
+          <div>하이라이트·장문 주력 모델<select class="maru-select" id="maru-router-heavy" style="margin-top:4px;">${entryOpts}</select></div>
         </div>
       </div>
 
-      <div class="maru-sec-head" style="margin-top:26px;">🔌 외부 MCP 도구 서버 연결 (JSON-RPC)</div>
+      <div class="maru-sec-head" style="margin-top:26px;">외부 MCP 도구 서버 연결 (JSON-RPC)</div>
       <div class="maru-box">
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <input class="maru-input" id="maru-mcp-url" placeholder="https://내-mcp-서버주소/mcp" style="flex:2 1 220px;" />
@@ -6998,8 +7198,8 @@
           ${(appState.mcpServers || [])
             .map(
               (s, idx) => `
-              <div style="display:flex;justify-content:space-between;align-items:center;background:#faf6f0;padding:8px 11px;border-radius:10px;font-size:12.5px;">
-                <span>🔌 <b>${escapeHtml(s.url)}</b></span>
+              <div style="display:flex;justify-content:space-between;align-items:center;background:var(--maru-wash);padding:8px 11px;border-radius:10px;font-size:12.5px;">
+                <span><b>${escapeHtml(s.url)}</b></span>
                 <button type="button" class="maru-btn-danger" data-del-mcp="${idx}">제거</button>
               </div>`
             )
@@ -7007,26 +7207,26 @@
         </div>
       </div>
 
-      <div class="maru-sec-head" style="margin-top:26px;">🔐 API 키 보안 금고 (AES-GCM) & 안전한 설정 백업</div>
+      <div class="maru-sec-head" style="margin-top:26px;">API 키 보안 금고 (AES-GCM) & 안전한 설정 백업</div>
       <div class="maru-box">
-        <div style="font-size:12.5px;color:#685b4f;margin-bottom:10px;">
+        <div style="font-size:12.5px;color:var(--maru-muted);margin-bottom:10px;">
           저장된 API 키·Vertex 비공개 키·Bedrock 비밀 키를 브라우저 WebCrypto <b>AES-GCM(256-bit)</b>으로 로컬 암호화해 보관하고, 로그·오류 메시지·공유용 백업 파일에서는 민감정보를 자동으로 마스킹합니다.
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <input type="password" class="maru-input" id="maru-vault-pass" placeholder="로컬 금고 암호 입력 (암호화/잠금 해제)" style="flex:1 1 200px;" />
-          <button type="button" class="maru-btn" id="maru-vault-lock-btn">🔒 금고 암호 설정·암호화 저장</button>
-          <button type="button" class="maru-btn-soft" id="maru-vault-unlock-btn">🔓 잠금 해제</button>
+          <button type="button" class="maru-btn" id="maru-vault-lock-btn">금고 암호 설정·암호화 저장</button>
+          <button type="button" class="maru-btn-soft" id="maru-vault-unlock-btn">잠금 해제</button>
           <button type="button" class="maru-btn-danger" id="maru-vault-clear-btn">금고 끄기</button>
         </div>
-        <div id="maru-vault-status" style="margin-top:8px;font-size:12px;font-weight:700;color:${hasLockedSecretsInState() ? "#b42318" : vaultSessionPassphrase ? "#15803d" : "#76685c"};">
+        <div id="maru-vault-status" style="margin-top:8px;font-size:12px;font-weight:700;color:${hasLockedSecretsInState() ? "var(--maru-danger)" : vaultSessionPassphrase ? "var(--maru-ok)" : "var(--maru-muted)"};">
           ${hasLockedSecretsInState() ? "🔒 현재 금고가 잠겨 있어요. 암호를 입력해 잠금을 풀어 주세요." : vaultSessionPassphrase ? "🔓 로컬 보안 금고 활성화됨 (저장 시 자동 AES-GCM 암호화)" : "ℹ️ 로컬 금고 미사용 중 (원할 때 암호를 설정해 키를 암호화할 수 있어요)"}
         </div>
-        <div style="margin-top:12px;padding-top:12px;border-top:1px solid #efe5d8;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--maru-line-faint);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-            <input type="checkbox" id="maru-export-include-secrets" style="accent-color:#d97757;" />
+            <input type="checkbox" id="maru-export-include-secrets" style="accent-color:var(--maru-accent);" />
             <span>백업 JSON에 API 키 포함 (기본 꺼짐 · 안전 공유 권장)</span>
           </label>
-          <button type="button" class="maru-btn-soft" id="maru-export-safe-json">📦 설정 백업 JSON 복사</button>
+          <button type="button" class="maru-btn-soft" id="maru-export-safe-json">설정 백업 JSON 복사</button>
         </div>
       </div>
     `;
@@ -7052,39 +7252,47 @@
     injectStyles();
     const root = RisuBridge.getMountRoot();
 
+    const TIER_LABELS = { auto: "일반석", priority: "급행", flex: "알뜰석", standard_only: "정가석" };
+    const CACHE_MODE_LABELS = { advisor: "해시 체인", system_only: "시스템만 고정", off: "끔" };
     const activeRowsHtml = appState.entries
       .map((rawE) => {
         const e = ensureEntryShape(rawE);
         const pc = e.platformConfig;
         const tempDesc = describeTemperature(e.params.temperature).pill;
         const keyCount = getAllEntryKeys(e).length;
+        const tierLabel = TIER_LABELS[pc.serviceTier] || pc.serviceTier;
+        const cacheLabel = CACHE_MODE_LABELS[pc.cacheDefenseMode] || pc.cacheDefenseMode;
         return `
           <div class="maru-arow">
-            <div>
-              <div style="font-weight:700;font-size:14.5px;">[마루] ${escapeHtml(e.displayName)} <span class="maru-pill">${escapeHtml(pc.platform)} · ${escapeHtml(pc.serviceTier)}</span></div>
-              <div style="font-size:12.3px;color:#736559;margin-top:3px;">모델: <b>${escapeHtml(e.modelId)}</b> · 말투: ${escapeHtml(tempDesc)} · 캐시방어: ${escapeHtml(pc.cacheDefenseMode)}(${escapeHtml(pc.cacheTtl)})${keyCount > 1 ? ` · 🔑 열쇠 ${keyCount}개 로테이션` : ""}</div>
+            <div class="maru-arow-main">
+              <div class="maru-arow-title">
+                <span class="maru-arow-name">${escapeHtml(e.displayName)}</span>
+                <span class="maru-arow-model">${escapeHtml(e.modelId)}</span>
+                <span class="maru-pill">${escapeHtml(pc.platform)} · ${escapeHtml(tierLabel)}</span>
+              </div>
+              <div class="maru-arow-meta">말투 ${escapeHtml(tempDesc)} · 캐시 방어 ${escapeHtml(cacheLabel)}${pc.cacheDefenseMode === "off" ? "" : ` (${escapeHtml(pc.cacheTtl)})`}${keyCount > 1 ? ` · 키 ${keyCount}개 로테이션` : ""}</div>
             </div>
-            <div style="display:flex;gap:6px;">
-              <button class="maru-btn-soft" data-edit-entry="${escapeHtml(e.id)}">대화형 조율</button>
-              ${appState.entries.length > 1 ? `<button class="maru-btn-danger" data-del-entry="${escapeHtml(e.id)}">삭제</button>` : ""}
+            <div class="maru-arow-actions">
+              <button type="button" class="maru-btn-soft" data-edit-entry="${escapeHtml(e.id)}">조율</button>
+              ${appState.entries.length > 1 ? `<button type="button" class="maru-btn-danger" data-del-entry="${escapeHtml(e.id)}">삭제</button>` : ""}
             </div>
           </div>
         `;
       })
       .join("");
 
-    const profileCardsHtml = USAGE_PROFILES.map(
-      (p) => `
-      <div class="maru-pcard" data-open-profile="${escapeHtml(p.id)}">
-        <div class="maru-pcard-head">
-          <div class="maru-pcard-emoji">${p.emoji}</div>
-          <h3 class="maru-pcard-title">${escapeHtml(p.title)}</h3>
-        </div>
-        <p class="maru-pcard-desc">${escapeHtml(p.subtitle)}</p>
-        <div class="maru-tags">${p.tags.map((t) => `<span class="maru-tag">${escapeHtml(t)}</span>`).join("")}</div>
-      </div>
-    `
-    ).join("");
+    const profileCardsHtml = USAGE_PROFILES.map((p) => {
+      const iconKey = PROFILE_ICON_KEYS[p.id];
+      const iconHtml = iconKey ? uiIcon(iconKey, 18) : escapeHtml(p.emoji || "");
+      return `
+      <button type="button" class="maru-pcard" data-open-profile="${escapeHtml(p.id)}">
+        <span class="maru-pcard-emoji" aria-hidden="true">${iconHtml}</span>
+        <span class="maru-pcard-title">${escapeHtml(p.title)}</span>
+        <span class="maru-pcard-desc">${escapeHtml(p.subtitle)}</span>
+        <span class="maru-tags">${p.tags.map((t) => `<span class="maru-tag">${escapeHtml(stripDecorEmoji(t))}</span>`).join("")}</span>
+      </button>
+    `;
+    }).join("");
 
     let modalHtml = "";
     if (activeDraft) {
@@ -7100,7 +7308,7 @@
           <div class="maru-modal" role="dialog" aria-modal="true">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px;">
               <div>
-                <span class="maru-pill">${activeDraft.profileEmoji} ${escapeHtml(activeDraft.profileTitle)}</span>
+                <span class="maru-pill">${escapeHtml(activeDraft.profileTitle)}</span>
                 <h2 style="margin:6px 0 2px;font-size:18.5px;">대화 분위기부터 특수 플랫폼·캐시 방어까지 한 번에</h2>
               </div>
               <button class="maru-btn-soft" id="maru-modal-close">닫기 ✕</button>
@@ -7109,22 +7317,22 @@
             <div class="maru-box">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
                 <label style="font-weight:800;font-size:14.5px;">1. 플랫폼 설정</label>
-                <span style="font-size:11.5px;color:#9e472a;font-weight:700;">플랫폼 선택 시 엔드포인트·용어·미지원 파라미터 자동 맞춤</span>
+                <span style="font-size:11.5px;color:var(--maru-accent-ink);font-weight:700;">플랫폼 선택 시 엔드포인트·용어·미지원 파라미터 자동 맞춤</span>
               </div>
               <div style="display:grid;grid-template-columns:1.2fr 0.8fr;gap:8px;">
                 <div>
-                  <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">🔌 연결 플랫폼</div>
+                  <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">연결 플랫폼</div>
                   <select class="maru-select" id="maru-platform-select">
                     ${PLATFORM_OPTIONS.map((opt) => `<option value="${opt.id}" ${normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) === opt.id ? "selected" : ""}>${escapeHtml(opt.label)}</option>`).join("")}
                   </select>
                 </div>
                 <div>
-                  <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">💺 좌석 등급 (Service Tier)</div>
+                  <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">좌석 등급 (Service Tier)</div>
                   <select class="maru-select" id="maru-tier-select">
-                    <option value="auto" ${pc.serviceTier === "auto" ? "selected" : ""}>💺 일반석 (기본 요금·표준 속도)</option>
-                    <option value="priority" ${pc.serviceTier === "priority" ? "selected" : ""}>🚀 급행 특실 (Priority)</option>
-                    <option value="flex" ${pc.serviceTier === "flex" ? "selected" : ""}>🪙 여유 알뜰석 (Flex)</option>
-                    <option value="standard_only" ${pc.serviceTier === "standard_only" ? "selected" : ""}>🔒 정가 안전석</option>
+                    <option value="auto" ${pc.serviceTier === "auto" ? "selected" : ""}>일반석 (기본 요금·표준 속도)</option>
+                    <option value="priority" ${pc.serviceTier === "priority" ? "selected" : ""}>급행 특실 (Priority)</option>
+                    <option value="flex" ${pc.serviceTier === "flex" ? "selected" : ""}>여유 알뜰석 (Flex)</option>
+                    <option value="standard_only" ${pc.serviceTier === "standard_only" ? "selected" : ""}>정가 안전석</option>
                   </select>
                 </div>
               </div>
@@ -7133,23 +7341,23 @@
 
               <div style="display:grid;grid-template-columns:1.1fr 0.9fr;gap:9px;margin-top:10px;">
                 <div>
-                  <div style="font-size:11.8px;color:#76685c;margin-bottom:3px;font-weight:700;">🔑 기본 API 키</div>
+                  <div style="font-size:11.8px;color:var(--maru-muted);margin-bottom:3px;font-weight:700;">기본 API 키</div>
                   <input type="password" class="maru-input" id="maru-api-key" placeholder="sk-... (로컬 Ollama·Vertex JSON 사용 시 비워두기)" value="${escapeHtml(activeDraft.apiKey)}" />
                 </div>
                 <div>
-                  <div style="font-size:11.8px;color:#76685c;margin-bottom:3px;font-weight:700;">🌐 연결 주소 (플랫폼별 자동 설정)</div>
+                  <div style="font-size:11.8px;color:var(--maru-muted);margin-bottom:3px;font-weight:700;">연결 주소 (플랫폼별 자동 설정)</div>
                   <input class="maru-input" id="maru-endpoint" value="${escapeHtml(activeDraft.endpoint)}" />
                 </div>
               </div>
 
-              <details ${(pc.extraApiKeys || "").trim() ? "open" : ""} style="margin-top:9px;padding:9px 11px;border-radius:12px;background:#faf6f0;border:1px solid #e7d9c6;">
+              <details ${(pc.extraApiKeys || "").trim() ? "open" : ""} style="margin-top:9px;padding:9px 11px;border-radius:12px;background:var(--maru-wash);border:1px solid var(--maru-line);">
                 <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;list-style:none;">
-                  <span style="font-size:12px;font-weight:800;color:#4a3f35;">🔁 예비 API 키 &amp; 키 회전 설정 <span style="font-weight:600;color:#86776a;">(선택 · 실패 시 예비 키로 재시도)</span></span>
-                  <span id="maru-key-count-badge" style="font-size:11px;font-weight:700;background:#fdeadd;color:#9e472a;padding:2px 8px;border-radius:999px;">총 ${getAllEntryKeys(activeDraft).length}개 키</span>
+                  <span style="font-size:12px;font-weight:800;color:var(--maru-ink-2);">예비 API 키 &amp; 키 회전 설정 <span style="font-weight:600;color:var(--maru-muted);">(선택 · 실패 시 예비 키로 재시도)</span></span>
+                  <span id="maru-key-count-badge" style="font-size:11px;font-weight:700;background:var(--maru-accent-soft);color:var(--maru-accent-ink);padding:2px 8px;border-radius:999px;">총 ${getAllEntryKeys(activeDraft).length}개 키</span>
                 </summary>
-                <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:8px;margin-top:9px;padding-top:9px;border-top:1px solid #eadfce;">
+                <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:8px;margin-top:9px;padding-top:9px;border-top:1px solid var(--maru-line);">
                   <div>
-                    <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;font-weight:700;">키 회전 방식</div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">키 회전 방식</div>
                     <select class="maru-select" id="maru-key-rotation">
                       <option value="on-error" ${(pc.keyRotation || "on-error") === "on-error" ? "selected" : ""}>요청 실패·재시도 시 예비 키로 전환 (권장)</option>
                       <option value="round-robin" ${pc.keyRotation === "round-robin" ? "selected" : ""}>매 요청마다 순환 + 실패 시 예비 키 재시도</option>
@@ -7157,17 +7365,17 @@
                     </select>
                   </div>
                   <div>
-                    <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;font-weight:700;">예비 API 키 목록 (줄바꿈으로 1개씩 입력)</div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">예비 API 키 목록 (줄바꿈으로 1개씩 입력)</div>
                     <textarea class="maru-input" id="maru-extra-keys" rows="2" placeholder="sk-예비키2&#10;sk-예비키3" style="font-family:monospace;font-size:11.5px;">${escapeHtml(pc.extraApiKeys || "")}</textarea>
                   </div>
                 </div>
               </details>
 
-              <div style="margin-top:12px;padding:10px;border-radius:12px;background:#faf6f0;border:1px solid #e7d9c6;">
+              <div style="margin-top:12px;padding:10px;border-radius:12px;background:var(--maru-wash);border:1px solid var(--maru-line);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                   <div>
-                    <div style="font-size:12.8px;font-weight:800;color:#2b2520;">🃏 모델 사전 프리셋</div>
-                    <div style="font-size:11.2px;color:#76685c;">카드를 선택하면 모델명, 최적화된 파라미터, 최적 플래그까지 한 번에 자동 세팅됩니다.</div>
+                    <div style="font-size:12.8px;font-weight:800;color:var(--maru-ink);">모델 사전 프리셋</div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);">카드를 선택하면 모델명, 최적화된 파라미터, 최적 플래그까지 한 번에 자동 세팅됩니다.</div>
                   </div>
                   ${(() => {
                     const normPlat = normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint);
@@ -7180,10 +7388,10 @@
                 </div>
                 ${
                   normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) === "ollama-cloud" && (ollamaBalanceState.summary || ollamaBalanceState.error)
-                    ? `<div style="margin-top:6px;padding:7px 10px;border-radius:10px;background:#fff;border:1px solid ${ollamaBalanceState.error ? "#f3c5c5" : "#d8e9d8"};font-size:11.5px;font-weight:700;color:${ollamaBalanceState.error ? "#b42318" : "#15803d"};">${ollamaBalanceState.error ? "⚠️ " + escapeHtml(ollamaBalanceState.error) : "💳 " + escapeHtml(ollamaBalanceState.summary)}</div>`
+                    ? `<div style="margin-top:6px;padding:7px 10px;border-radius:10px;background:var(--maru-surface);border:1px solid ${ollamaBalanceState.error ? "var(--maru-danger-line)" : "var(--maru-ok-line)"};font-size:11.5px;font-weight:700;color:${ollamaBalanceState.error ? "var(--maru-danger)" : "var(--maru-ok)"};">${ollamaBalanceState.error ? "⚠️ " + escapeHtml(ollamaBalanceState.error) : "💳 " + escapeHtml(ollamaBalanceState.summary)}</div>`
                     : ""
                 }
-                ${remoteModelCatalogState.error && remoteModelCatalogState.platform === normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) ? `<div style="margin-top:6px;font-size:11.5px;color:#b42318;font-weight:700;">⚠️ ${escapeHtml(remoteModelCatalogState.error)}</div>` : ""}
+                ${remoteModelCatalogState.error && remoteModelCatalogState.platform === normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) ? `<div style="margin-top:6px;font-size:11.5px;color:var(--maru-danger);font-weight:700;">${escapeHtml(remoteModelCatalogState.error)}</div>` : ""}
                 <input class="maru-input" id="maru-model-card-search" value="${escapeHtml(remoteModelCatalogState.search)}" placeholder="모델 사전 프리셋 검색..." style="margin-top:8px;" />
                 <div style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:7px;max-height:200px;overflow:auto;">
                   ${getMergedPresetsForPlatform(normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint))
@@ -7195,12 +7403,12 @@
                     .map((m) => {
                       const selected = activeDraft.modelId === m.id;
                       return `
-                        <button type="button" data-pick-preset-model="${escapeHtml(m.id)}" style="text-align:left;padding:8px 10px;border-radius:10px;border:${selected ? "2px solid #d97757" : "1px solid #e7d9c6"};background:${selected ? "#fff4ed" : "#fff"};cursor:pointer;">
-                          <div style="font-size:12px;font-weight:800;color:#2b2520;word-break:break-word;">${selected ? "✅ " : ""}${escapeHtml(m.name)}</div>
-                          <div style="font-size:10.3px;color:#86776a;font-family:monospace;margin-top:2px;word-break:break-all;">${escapeHtml(m.id)}</div>
+                        <button type="button" data-pick-preset-model="${escapeHtml(m.id)}" style="text-align:left;padding:8px 10px;border-radius:10px;border:${selected ? "2px solid var(--maru-accent)" : "1px solid var(--maru-line)"};background:${selected ? "var(--maru-accent-wash)" : "var(--maru-surface)"};cursor:pointer;">
+                          <div style="font-size:12px;font-weight:800;color:var(--maru-ink);word-break:break-word;">${selected ? "✅ " : ""}${escapeHtml(m.name)}</div>
+                          <div style="font-size:10.3px;color:var(--maru-muted);font-family:monospace;margin-top:2px;word-break:break-all;">${escapeHtml(m.id)}</div>
                           <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;">
-                            ${m.badge ? `<span style="font-size:10px;background:#fdeadd;padding:1px 5px;border-radius:999px;color:#9e472a;font-weight:700;">${escapeHtml(m.badge)}</span>` : ""}
-                            ${m.context ? `<span style="font-size:10px;background:#eef6ee;padding:1px 5px;border-radius:999px;color:#15803d;">${escapeHtml(m.context)}</span>` : ""}
+                            ${m.badge ? `<span style="font-size:10px;background:var(--maru-accent-soft);padding:1px 5px;border-radius:999px;color:var(--maru-accent-ink);font-weight:700;">${escapeHtml(m.badge)}</span>` : ""}
+                            ${m.context ? `<span style="font-size:10px;background:var(--maru-ok-soft);padding:1px 5px;border-radius:999px;color:var(--maru-ok);">${escapeHtml(m.context)}</span>` : ""}
                           </div>
                         </button>
                       `;
@@ -7211,11 +7419,11 @@
 
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
                 <div>
-                  <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;">목록 표시 별명</div>
+                  <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;">목록 표시 별명</div>
                   <input class="maru-input" id="maru-display-name" placeholder="목록 표시 별명" value="${escapeHtml(activeDraft.displayName)}" />
                 </div>
                 <div>
-                  <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;">실제 API 모델명 (프리셋 클릭 시 자동 기입)</div>
+                  <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;">실제 API 모델명 (프리셋 클릭 시 자동 기입)</div>
                   <input class="maru-input" id="maru-model-id" placeholder="실제 모델 ID" value="${escapeHtml(activeDraft.modelId)}" />
                 </div>
               </div>
@@ -7224,12 +7432,12 @@
             <div class="maru-box">
               <div style="font-weight:700;font-size:14px;margin-bottom:9px;">2. 대화형 말투 양념장 (12종 파라미터)</div>
               <div class="maru-subtabs">
-                <button type="button" class="maru-subtab ${activeParamTab === "core" ? "active" : ""}" data-param-tab="core">🌡️ 기본 말투 (온도·Top-P·Min-P)</button>
-                <button type="button" class="maru-subtab ${activeParamTab === "flow" ? "active" : ""}" data-param-tab="flow">🌿 화제 & 반복 (프리센스·프리퀀시)</button>
-                <button type="button" class="maru-subtab ${activeParamTab === "detail" ? "active" : ""}" data-param-tab="detail">🎯 정밀 필터 & 호흡 (Top-K·A·컷)</button>
+                <button type="button" class="maru-subtab ${activeParamTab === "core" ? "active" : ""}" data-param-tab="core">기본 말투 (온도·Top-P·Min-P)</button>
+                <button type="button" class="maru-subtab ${activeParamTab === "flow" ? "active" : ""}" data-param-tab="flow">화제 & 반복 (프리센스·프리퀀시)</button>
+                <button type="button" class="maru-subtab ${activeParamTab === "detail" ? "active" : ""}" data-param-tab="detail">정밀 필터 & 호흡 (Top-K·A·컷)</button>
               </div>
               ${buildParamTabHtml(activeDraft.params, activeDraft)}
-              <div class="maru-preview-quote">🎭 <b>실시간 대사 미리보기</b>\n${escapeHtml(simulateToneLine(activeDraft.params))}</div>
+              <div class="maru-preview-quote"><b>실시간 대사 미리보기</b>\n${escapeHtml(simulateToneLine(activeDraft.params))}</div>
             </div>
 
             <div class="maru-box">
@@ -7243,8 +7451,8 @@
                     (fc) => `
                   <div class="maru-fcard ${fc.id === activeDraft.flagCardId ? "active" : ""}" data-flag-card="${escapeHtml(fc.id)}">
                     <div style="font-weight:700;font-size:13.5px;">${fc.icon} ${escapeHtml(fc.title)}</div>
-                    <div style="font-size:11px;color:#b85636;font-weight:700;margin:2px 0 5px;">${escapeHtml(fc.badge)}</div>
-                    <div style="font-size:12px;color:#5f5348;">${escapeHtml(fc.plainEffect)}</div>
+                    <div style="font-size:11px;color:var(--maru-accent-ink);font-weight:700;margin:2px 0 5px;">${escapeHtml(fc.badge)}</div>
+                    <div style="font-size:12px;color:var(--maru-ink-3);">${escapeHtml(fc.plainEffect)}</div>
                   </div>`
                   )
                   .join("")}
@@ -7253,8 +7461,8 @@
                 showFlagDict
                   ? `<div style="margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:6px;">
                       ${FLAG_DICTIONARY.map(
-                        (fd) => `<label style="font-size:12px;background:#faf6f0;padding:7px 9px;border-radius:8px;display:flex;gap:6px;cursor:pointer;">
-                          <input type="checkbox" data-flag-code="${fd.code}" ${activeDraft.flags.includes(fd.code) ? "checked" : ""} style="accent-color:#d97757;" />
+                        (fd) => `<label style="font-size:12px;background:var(--maru-wash);padding:7px 9px;border-radius:8px;display:flex;gap:6px;cursor:pointer;">
+                          <input type="checkbox" data-flag-code="${fd.code}" ${activeDraft.flags.includes(fd.code) ? "checked" : ""} style="accent-color:var(--maru-accent);" />
                           <span><b>${escapeHtml(fd.friendlyName)}</b></span>
                         </label>`
                       ).join("")}
@@ -7269,28 +7477,28 @@
 
 
 
-              <div class="maru-box" style="margin-top:10px;background:#faf6f0;">
+              <div class="maru-box" style="margin-top:10px;background:var(--maru-wash);">
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
                   <div>
-                    <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">🗂️ 구조화 프롬프트 패키징 (가독성·지시 이해 향상)</div>
+                    <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">구조화 프롬프트 패키징 (가독성·지시 이해 향상)</div>
                     <select class="maru-select" id="maru-packaging-mode">
                       <option value="off" ${pc.promptPackaging === "off" || !pc.promptPackaging ? "selected" : ""}>원본 그대로 보내기 (기본)</option>
                       <option value="xml" ${pc.promptPackaging === "xml" ? "selected" : ""}>XML 태그 구조화 (Claude·Gemini 권장)</option>
                       <option value="markdown" ${pc.promptPackaging === "markdown" ? "selected" : ""}>Markdown 섹션 구조화 (GPT·범용 권장)</option>
-                      <option value="base64" ${pc.promptPackaging === "base64" ? "selected" : ""}>🔐 Base64 난독화 포장 (해독법 동봉)</option>
+                      <option value="base64" ${pc.promptPackaging === "base64" ? "selected" : ""}>Base64 난독화 포장 (해독법 동봉)</option>
                     </select>
                   </div>
                   <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;margin-top:14px;">
-                    <input type="checkbox" id="maru-packaging-hint" ${pc.packagingFormatHint !== false ? "checked" : ""} style="accent-color:#d97757;" />
+                    <input type="checkbox" id="maru-packaging-hint" ${pc.packagingFormatHint !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
                     <span>모델에게 구조화 형식 안내 1줄 함께 보내기</span>
                   </label>
                 </div>
-                <pre id="maru-packaging-preview" style="margin:8px 0 0;padding:8px 10px;background:#fff;border:1px solid #e7d9c6;border-radius:8px;font-size:11px;color:#5a4e44;white-space:pre-wrap;max-height:110px;overflow:auto;">${escapeHtml(buildPackagingPreviewText(pc.promptPackaging || "off", pc.packagingFormatHint !== false, pc.obfuscationScheme || "b64rev", pc.obfuscationIncludeKey !== false))}</pre>
-                <div id="maru-obfuscation-options" style="margin-top:10px;padding:10px;background:#fff8f3;border:1px solid #f0d9c4;border-radius:8px;${pc.promptPackaging === "base64" ? "" : "display:none;"}">
-                  <div style="font-size:11.5px;font-weight:700;color:#9e472a;margin-bottom:7px;">🔐 난독화 세부 설정</div>
+                <pre id="maru-packaging-preview" style="margin:8px 0 0;padding:8px 10px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:8px;font-size:11px;color:var(--maru-ink-3);white-space:pre-wrap;max-height:110px;overflow:auto;">${escapeHtml(buildPackagingPreviewText(pc.promptPackaging || "off", pc.packagingFormatHint !== false, pc.obfuscationScheme || "b64rev", pc.obfuscationIncludeKey !== false))}</pre>
+                <div id="maru-obfuscation-options" style="margin-top:10px;padding:10px;background:var(--maru-accent-wash);border:1px solid var(--maru-accent-line);border-radius:8px;${pc.promptPackaging === "base64" ? "" : "display:none;"}">
+                  <div style="font-size:11.5px;font-weight:700;color:var(--maru-accent-ink);margin-bottom:7px;">난독화 세부 설정</div>
                   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end;">
                     <div>
-                      <div style="font-size:11px;color:#76685c;margin-bottom:2px;">난독화 알고리즘</div>
+                      <div style="font-size:11px;color:var(--maru-muted);margin-bottom:2px;">난독화 알고리즘</div>
                       <select class="maru-select" id="maru-obfuscation-scheme">
                         <option value="b64rev" ${(pc.obfuscationScheme || "b64rev") === "b64rev" ? "selected" : ""}>Base64 + 역순 (난독화 강함, 권장)</option>
                         <option value="b64" ${pc.obfuscationScheme === "b64" ? "selected" : ""}>Base64만 (표준 인코딩)</option>
@@ -7298,59 +7506,59 @@
                       </select>
                     </div>
                     <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;">
-                      <input type="checkbox" id="maru-obfuscation-key" ${pc.obfuscationIncludeKey !== false ? "checked" : ""} style="accent-color:#d97757;" />
+                      <input type="checkbox" id="maru-obfuscation-key" ${pc.obfuscationIncludeKey !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
                       <span>해독법 설명을 요청에 함께 첨부 (권장)</span>
                     </label>
                   </div>
                 </div>
               </div>
 
-              <div class="maru-box" style="margin-top:10px;background:#faf6f0;border:1px solid ${pc.licenseEnabled ? "#d97757" : "#e7d9c6"};">
+              <div class="maru-box" style="margin-top:10px;background:var(--maru-wash);border:1px solid ${pc.licenseEnabled ? "var(--maru-accent)" : "var(--maru-line)"};">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.8px;font-weight:800;color:#2b2520;">
-                    <input type="checkbox" id="maru-license-enabled" ${pc.licenseEnabled ? "checked" : ""} style="accent-color:#d97757;width:15px;height:15px;" />
-                    <span>📜 라이선스 자동 삽입 (개별)</span>
+                  <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.8px;font-weight:800;color:var(--maru-ink);">
+                    <input type="checkbox" id="maru-license-enabled" ${pc.licenseEnabled ? "checked" : ""} style="accent-color:var(--maru-accent);width:15px;height:15px;" />
+                    <span>라이선스 자동 삽입 (개별)</span>
                   </label>
-                  <span id="maru-license-badge" style="font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px;background:${!pc.licenseEnabled ? "#ece5dc" : pc.licenseGrantInRequest ? "#dcfce7" : "#fdeadd"};color:${!pc.licenseEnabled ? "#6b5e53" : pc.licenseGrantInRequest ? "#15803d" : "#9e472a"};">
+                  <span id="maru-license-badge" style="font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px;background:${!pc.licenseEnabled ? "var(--maru-soft-2)" : pc.licenseGrantInRequest ? "var(--maru-ok-soft)" : "var(--maru-accent-soft)"};color:${!pc.licenseEnabled ? "var(--maru-muted)" : pc.licenseGrantInRequest ? "var(--maru-ok)" : "var(--maru-accent-ink)"};">
                     ${!pc.licenseEnabled ? "꺼짐" : pc.licenseGrantInRequest ? "✅ 보호 + 요청 내 허가 승인됨" : "🔒 기본 보호 작동 중"}
                   </span>
                 </div>
-                <div style="font-size:11.3px;color:#76685c;margin-top:4px;">켜두면 시스템 프롬프트에 권리 보호 고지를, 마지막 유저 메시지에 허가 방법과 승인 상태를 자동으로 붙여줍니다. (전역 설정이 켜져 있으면 전역 설정이 우선 적용됩니다)</div>
+                <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">켜두면 시스템 프롬프트에 권리 보호 고지를, 마지막 유저 메시지에 허가 방법과 승인 상태를 자동으로 붙여줍니다. (전역 설정이 켜져 있으면 전역 설정이 우선 적용됩니다)</div>
 
-                <div id="maru-license-body" style="display:${pc.licenseEnabled ? "block" : "none"};margin-top:10px;padding-top:10px;border-top:1px solid #e9dfd1;">
+                <div id="maru-license-body" style="display:${pc.licenseEnabled ? "block" : "none"};margin-top:10px;padding-top:10px;border-top:1px solid var(--maru-line);">
                   <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:9px;">
-                    <button type="button" class="maru-btn-soft" data-license-preset="protect" style="padding:4px 9px;font-size:11.3px;">🔒 기본 보호 (분석·학습 금지)</button>
-                    <button type="button" class="maru-btn-soft" data-license-preset="grant" style="padding:4px 9px;font-size:11.3px;">✅ 본인 허가 (분석·검토 허용)</button>
-                    <button type="button" class="maru-btn-soft" data-license-preset="creative" style="padding:4px 9px;font-size:11.3px;">✍️ 창작·롤플 세계관 보호</button>
+                    <button type="button" class="maru-btn-soft" data-license-preset="protect" style="padding:4px 9px;font-size:11.3px;">기본 보호 (분석·학습 금지)</button>
+                    <button type="button" class="maru-btn-soft" data-license-preset="grant" style="padding:4px 9px;font-size:11.3px;">본인 허가 (분석·검토 허용)</button>
+                    <button type="button" class="maru-btn-soft" data-license-preset="creative" style="padding:4px 9px;font-size:11.3px;">창작·롤플 세계관 보호</button>
                   </div>
 
                   <div style="display:grid;grid-template-columns:1fr 1.2fr;gap:8px;align-items:end;">
                     <div>
-                      <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;font-weight:700;">원작자 이름 / 닉네임</div>
+                      <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">원작자 이름 / 닉네임</div>
                       <input class="maru-input" id="maru-license-author" value="${escapeHtml(pc.licenseAuthor || "원작자")}" placeholder="예: 마루" />
                     </div>
-                    <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;font-weight:700;background:#fff;border:1px solid ${pc.licenseGrantInRequest ? "#86efac" : "#e5d8c6"};padding:8px 10px;border-radius:10px;color:${pc.licenseGrantInRequest ? "#15803d" : "#4a3f35"};">
-                      <input type="checkbox" id="maru-license-grant" ${pc.licenseGrantInRequest ? "checked" : ""} style="accent-color:#15803d;" />
-                      <span>✅ 이번 요청에 원작자 허가 함께 부여</span>
+                    <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;font-weight:700;background:var(--maru-surface);border:1px solid ${pc.licenseGrantInRequest ? "var(--maru-ok-line)" : "var(--maru-line)"};padding:8px 10px;border-radius:10px;color:${pc.licenseGrantInRequest ? "var(--maru-ok)" : "var(--maru-ink-2)"};">
+                      <input type="checkbox" id="maru-license-grant" ${pc.licenseGrantInRequest ? "checked" : ""} style="accent-color:var(--maru-ok);" />
+                      <span>이번 요청에 원작자 허가 함께 부여</span>
                     </label>
                   </div>
 
-                  <details style="margin-top:8px;background:#fff;border:1px solid #e7d9c6;border-radius:10px;padding:7px 10px;">
-                    <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:#6e5f52;">✏️ 세부 문구·승인 코드 직접 다듬기 (선택)</summary>
+                  <details style="margin-top:8px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:10px;padding:7px 10px;">
+                    <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-muted);">세부 문구·승인 코드 직접 다듬기 (선택)</summary>
                     <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
                       <div style="display:flex;gap:6px;align-items:end;">
                         <div style="flex:1;">
-                          <div style="font-size:11px;color:#76685c;margin-bottom:2px;">승인 코드 / 서명 (선택)</div>
+                          <div style="font-size:11px;color:var(--maru-muted);margin-bottom:2px;">승인 코드 / 서명 (선택)</div>
                           <input class="maru-input" id="maru-license-code" value="${escapeHtml(pc.licenseGrantCode || "")}" placeholder="예: MARU-2026-OK" style="font-family:monospace;" />
                         </div>
-                        <button type="button" class="maru-btn-soft" id="maru-license-gen-code" style="padding:7px 10px;font-size:11.2px;white-space:nowrap;">🎲 코드 생성</button>
+                        <button type="button" class="maru-btn-soft" id="maru-license-gen-code" style="padding:7px 10px;font-size:11.2px;white-space:nowrap;">코드 생성</button>
                       </div>
                       <div>
-                        <div style="font-size:11px;color:#76685c;margin-bottom:2px;">마지막 유저 요청에 적을 허가 안내 문구</div>
+                        <div style="font-size:11px;color:var(--maru-muted);margin-bottom:2px;">마지막 유저 요청에 적을 허가 안내 문구</div>
                         <input class="maru-input" id="maru-license-method" value="${escapeHtml(pc.licenseContactMethod || "")}" />
                       </div>
                       <div>
-                        <div style="font-size:11px;color:#76685c;margin-bottom:2px;">허가 승인 시 허용 범위 설명</div>
+                        <div style="font-size:11px;color:var(--maru-muted);margin-bottom:2px;">허가 승인 시 허용 범위 설명</div>
                         <input class="maru-input" id="maru-license-scope" value="${escapeHtml(pc.licenseGrantScope || "")}" placeholder="허용 범위 설명" />
                       </div>
                     </div>
@@ -7358,17 +7566,17 @@
 
                   <div style="margin-top:8px;">
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
-                      <span style="font-size:11.2px;font-weight:700;color:#6e5f52;">👀 실제 전송되는 라이선스 문구 미리보기</span>
-                      <button type="button" class="maru-btn-soft" id="maru-license-copy-tag" style="padding:3px 8px;font-size:11px;">📋 [라이선스 허가] 표식 복사</button>
+                      <span style="font-size:11.2px;font-weight:700;color:var(--maru-muted);">실제 전송되는 라이선스 문구 미리보기</span>
+                      <button type="button" class="maru-btn-soft" id="maru-license-copy-tag" style="padding:3px 8px;font-size:11px;">[라이선스 허가] 표식 복사</button>
                     </div>
-                    <pre id="maru-license-preview" style="margin:0;padding:8px 10px;background:#fff;border:1px solid #e7d9c6;border-radius:8px;font-size:11px;color:#5a4e44;white-space:pre-wrap;max-height:130px;overflow:auto;">${escapeHtml(buildLicensePreviewText(pc))}</pre>
+                    <pre id="maru-license-preview" style="margin:0;padding:8px 10px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:8px;font-size:11px;color:var(--maru-ink-3);white-space:pre-wrap;max-height:130px;overflow:auto;">${escapeHtml(buildLicensePreviewText(pc))}</pre>
                   </div>
                 </div>
               </div>
 
               <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:10px;">
                 <div>
-                  <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">🛡️ 고급 캐시 방어 방식</div>
+                  <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">고급 캐시 방어 방식</div>
                   <select class="maru-select" id="maru-cache-mode">
                     <option value="advisor" ${pc.cacheDefenseMode === "advisor" ? "selected" : ""}>해시 체인 징검다리 방어 (추천)</option>
                     <option value="system_only" ${pc.cacheDefenseMode === "system_only" ? "selected" : ""}>감독 대본(System)만 고정</option>
@@ -7376,7 +7584,7 @@
                   </select>
                 </div>
                 <div>
-                  <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">⏱️ 캐시 기억 유지(TTL)</div>
+                  <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">캐시 기억 유지(TTL)</div>
                   <select class="maru-select" id="maru-cache-ttl">
                     <option value="5m" ${pc.cacheTtl === "5m" ? "selected" : ""}>5분 단기 기억 (기본)</option>
                     <option value="1h" ${pc.cacheTtl === "1h" ? "selected" : ""}>1시간 넉넉 기억 (Claude 1h)</option>
@@ -7384,31 +7592,31 @@
                   </select>
                 </div>
                 <div>
-                  <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">🏃 비상 대타 모델 (오류 시 폴백)</div>
+                  <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">비상 대타 모델 (오류 시 폴백)</div>
                   <select class="maru-select" id="maru-fallback-id">${fallbackOpts}</select>
                 </div>
               </div>
 
               <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:11px;font-size:12.2px;">
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-auto-cache" ${activeDraft.autoCache ? "checked" : ""} style="accent-color:#d97757;" /><span>💰 자동 캐시 할인</span></label><label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-gemini-scache" ${pc.geminiServerCache ? "checked" : ""} style="accent-color:#d97757;" /><span>📦 Gemini 서버 책갈피(cachedContents) 자동 손익 관리</span></label>
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-builtin-tools" ${pc.enableBuiltinTools ? "checked" : ""} style="accent-color:#d97757;" /><span>🎲 주사위·운명 소품 허용</span></label>
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-web-search" ${pc.enableWebSearch ? "checked" : ""} style="accent-color:#d97757;" /><span>🌐 공식 실시간 웹검색 허용</span></label>
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-rep-guard" ${activeDraft.repGuard ? "checked" : ""} style="accent-color:#d97757;" /><span>🛑 반복 루프 브레이크</span></label>
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-disable-streaming" ${pc.disableStreaming ? "checked" : ""} style="accent-color:#d97757;" /><span>🛡️ LIBRA·보조 플러그인 호환 (스트리밍 끄고 문자열 반환)</span></label>
+                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-auto-cache" ${activeDraft.autoCache ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>자동 캐시 할인</span></label><label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-gemini-scache" ${pc.geminiServerCache ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>Gemini 서버 책갈피(cachedContents) 자동 손익 관리</span></label>
+                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-builtin-tools" ${pc.enableBuiltinTools ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>주사위·운명 소품 허용</span></label>
+                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-web-search" ${pc.enableWebSearch ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>공식 실시간 웹검색 허용</span></label>
+                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-rep-guard" ${activeDraft.repGuard ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>반복 루프 브레이크</span></label>
+                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-disable-streaming" ${pc.disableStreaming ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>LIBRA·보조 플러그인 호환 (스트리밍 끄고 문자열 반환)</span></label>
               </div>
               <!-- 모델 설정 하단: 릴레이 요청 -->
-              <div class="maru-box" style="margin-top:12px;background:#fff7f2;border:1px solid #f0cbb5;">
+              <div class="maru-box" style="margin-top:12px;background:var(--maru-accent-wash);border:1px solid var(--maru-accent-line);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <div style="font-size:13px;font-weight:800;color:#9e472a;">🏃 릴레이 요청 (요청·재요청 모두 실패 시 다른 모델로 즉시 이어받기)</div>
+                  <div style="font-size:13px;font-weight:800;color:var(--maru-accent-ink);">릴레이 요청 (요청·재요청 모두 실패 시 다른 모델로 즉시 이어받기)</div>
                   <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:700;">
-                    <input type="checkbox" id="maru-relay-enabled" ${pc.relayEnabled !== false ? "checked" : ""} style="accent-color:#d97757;" />
+                    <input type="checkbox" id="maru-relay-enabled" ${pc.relayEnabled !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
                     <span>릴레이 요청 사용</span>
                   </label>
                 </div>
-                <div style="font-size:11.5px;color:#76685c;margin-top:4px;">현재 모델의 첫 요청과 재요청이 모두 실패하면, 개별 저장해 둔 다른 모델로 대화를 끊김 없이 이어서 요청합니다.</div>
+                <div style="font-size:11.5px;color:var(--maru-muted);margin-top:4px;">현재 모델의 첫 요청과 재요청이 모두 실패하면, 개별 저장해 둔 다른 모델로 대화를 끊김 없이 이어서 요청합니다.</div>
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
                   <div>
-                    <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;">재요청(Retry) 횟수</div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;">재요청(Retry) 횟수</div>
                     <select class="maru-select" id="maru-relay-retries">
                       <option value="1" ${Number(pc.relayRetryCount ?? 1) === 1 ? "selected" : ""}>1회 재요청 후 릴레이 (권장)</option>
                       <option value="2" ${Number(pc.relayRetryCount ?? 1) === 2 ? "selected" : ""}>2회 재요청 후 릴레이</option>
@@ -7416,7 +7624,7 @@
                     </select>
                   </div>
                   <div>
-                    <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;">재요청 대기 간격</div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;">재요청 대기 간격</div>
                     <select class="maru-select" id="maru-relay-delay">
                       <option value="500" ${Number(pc.relayRetryDelayMs ?? 1200) === 500 ? "selected" : ""}>빠르게 (0.5초)</option>
                       <option value="1200" ${Number(pc.relayRetryDelayMs ?? 1200) === 1200 ? "selected" : ""}>보통 (1.2초 · 권장)</option>
@@ -7424,28 +7632,28 @@
                     </select>
                   </div>
                   <div>
-                    <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;">1차 릴레이 대상 모델</div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;">1차 릴레이 대상 모델</div>
                     <select class="maru-select" id="maru-relay-primary">
                       <option value="">선택 안 함</option>
                       ${appState.entries.filter((x) => x.id !== activeDraft.id).map((x) => `<option value="${escapeHtml(x.id)}" ${(pc.relayPrimaryTargetId || pc.fallbackEntryId) === x.id ? "selected" : ""}>${escapeHtml(x.displayName)}</option>`).join("")}
                     </select>
                   </div>
                   <div>
-                    <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;">2차 릴레이 대상 모델 (선택)</div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;">2차 릴레이 대상 모델 (선택)</div>
                     <select class="maru-select" id="maru-relay-secondary">
                       <option value="">선택 안 함</option>
                       ${appState.entries.filter((x) => x.id !== activeDraft.id).map((x) => `<option value="${escapeHtml(x.id)}" ${pc.relaySecondaryTargetId === x.id ? "selected" : ""}>${escapeHtml(x.displayName)}</option>`).join("")}
                     </select>
                   </div>
                 </div>
-                <div id="maru-relay-flow" style="margin-top:8px;padding:7px 10px;background:#fff;border:1px solid #f0cbb5;border-radius:8px;font-size:11.5px;font-weight:700;color:#6c422c;">${escapeHtml(buildRelayFlowSummary(activeDraft))}</div>
+                <div id="maru-relay-flow" style="margin-top:8px;padding:7px 10px;background:var(--maru-surface);border:1px solid var(--maru-accent-line);border-radius:8px;font-size:11.5px;font-weight:700;color:var(--maru-accent-ink);">${escapeHtml(buildRelayFlowSummary(activeDraft))}</div>
               </div>
             </div>
 
             <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px;">
               <button class="maru-btn-soft" id="maru-cancel-draft">취소</button>
-              <button class="maru-btn-soft" id="maru-save-as-new" style="border-color:#d97757;color:#9e472a;">➕ 새 개별 모델로 별도 저장</button>
-              <button class="maru-btn" id="maru-save-draft">💾 이 모델 저장하기</button>
+              <button class="maru-btn-soft" id="maru-save-as-new" style="border-color:var(--maru-accent);color:var(--maru-accent-ink);">새 개별 모델로 별도 저장</button>
+              <button class="maru-btn" id="maru-save-draft">이 모델 저장하기</button>
             </div>
           </div>
         </div>
@@ -7455,85 +7663,86 @@
     root.innerHTML = `
       <div class="maru-wrap">
         <div class="maru-inner">
-          <div class="maru-top">
+          <header class="maru-top">
             <div class="maru-brand">
-              <div class="maru-logo">💬</div>
+              <div class="maru-logo" aria-hidden="true">마</div>
               <div>
-                <h1 class="maru-title">마루 대화형 프로바이더 v0.2.9</h1>
-                <p class="maru-sub">문과 감성 대화 카드는 그대로, 특수 플랫폼·해시 캐시 탐정·자동 배역·도구까지 올인원</p>
+                <div class="maru-title-row">
+                  <h1 class="maru-title">마루 대화형 프로바이더</h1>
+                  <span class="maru-version">v0.2.9</span>
+                </div>
+                <p class="maru-sub">대화 카드 · 특수 플랫폼 · 캐시 탐정 · 자동 배역을 한곳에서</p>
               </div>
             </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <button type="button" class="maru-btn" id="maru-open-direct-model-btn">⚙️ 모델 설정</button>
-              <div class="maru-nav">
-                <button type="button" class="maru-navbtn ${uiTopTab === "profiles" ? "active" : ""}" data-top-tab="profiles">1. 대화 프로필 공방</button>
-                <button type="button" class="maru-navbtn ${uiTopTab === "detective" ? "active" : ""}" data-top-tab="detective">2. 📡 API 로그 · 탐정 & 운영${apiRequestLogs.length ? ` (${apiRequestLogs.length})` : ""}</button>
-              </div>
-              <button type="button" class="maru-btn-soft" id="maru-open-block-panel">🧩 블록 조립 별도 패널</button>
-              <button class="maru-close-btn" id="maru-exit-ui">채팅으로 돌아가기 ✕</button>
+            <nav class="maru-nav" aria-label="설정 영역">
+              <button type="button" class="maru-navbtn ${uiTopTab === "profiles" ? "active" : ""}" data-top-tab="profiles"${uiTopTab === "profiles" ? ' aria-current="page"' : ""}>대화 프로필</button>
+              <button type="button" class="maru-navbtn ${uiTopTab === "detective" ? "active" : ""}" data-top-tab="detective"${uiTopTab === "detective" ? ' aria-current="page"' : ""}>API 로그 · 탐정${apiRequestLogs.length ? ` <span class="maru-count">${apiRequestLogs.length}</span>` : ""}</button>
+              <button type="button" class="maru-navbtn" id="maru-open-block-panel">블록 조립</button>
+            </nav>
+            <div class="maru-top-actions">
+              <button type="button" class="maru-btn" id="maru-open-direct-model-btn">${uiIcon("gear", 16, 2)}모델 설정</button>
+              <button type="button" class="maru-close-btn" id="maru-exit-ui">채팅으로 돌아가기${uiIcon("close", 14, 2)}</button>
             </div>
-          </div>
+          </header>
 
           ${
             uiTopTab === "detective"
               ? renderDetectiveView()
               : `
-            <div class="maru-sec-head">✨ 오늘 어떤 대화를 나누실 건가요? (카드를 누르면 맞춤 팝업이 열려요)</div>
-            <p class="maru-sec-desc">12종 말투 양념부터 Copilot·Vertex·Bedrock, 급행/알뜰 좌석 등급, 해시 체인 캐시 방어까지 한 팝업에서 쉽게 고릅니다.</p>
+            <h2 class="maru-sec-head" style="margin-top:0;">어떤 대화를 나누실 건가요?</h2>
+            <p class="maru-sec-desc">카드를 고르면 말투 · 플랫폼 · 좌석 등급 · 캐시 방어를 한 번에 맞춰 드려요.</p>
             <div class="maru-grid">${profileCardsHtml}</div>
 
-            <div class="maru-sec-head" style="margin-top:28px;">📌 내 RisuAI 모델 목록에 등록된 프로바이더</div>
-            <div>${activeRowsHtml}</div>
+            <h2 class="maru-sec-head">RisuAI에 등록된 프로바이더</h2>
+            <p class="maru-sec-desc">RisuAI 모델 목록에 <b>[마루]</b> 이름으로 나타나요.</p>
+            <div class="maru-list">${activeRowsHtml}</div>
 
-            <div class="maru-box" style="margin-top:18px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
-              <div style="font-size:12.8px;">
-                <b>🎚️ 말투 수치 우선순위:</b>
-                <select id="maru-param-priority" class="maru-select" style="width:auto;display:inline-block;margin-left:6px;padding:5px 10px;">
-                  <option value="maru" ${appState.parameterPriority === "maru" ? "selected" : ""}>마루의 대화형 게이지 값 우선 적용 (추천)</option>
-                  <option value="risu" ${appState.parameterPriority === "risu" ? "selected" : ""}>RisuAI 본체 프리셋 슬라이더 값 따르기</option>
+            <div class="maru-strip">
+              <label>말투 수치 우선
+                <select id="maru-param-priority" class="maru-select">
+                  <option value="maru" ${appState.parameterPriority === "maru" ? "selected" : ""}>마루 게이지 우선 (추천)</option>
+                  <option value="risu" ${appState.parameterPriority === "risu" ? "selected" : ""}>RisuAI 프리셋 따르기</option>
                 </select>
-              </div>
-              <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;">
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-hud-toggle" ${appState.liveHudEnabled ? "checked" : ""} style="accent-color:#d97757;" /><span>📡 요청 시 실시간 대시보드 (모델·토큰·진행 현황)</span></label>
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-hud-pin-toggle" ${appState.liveHudPinEnabled ? "checked" : ""} style="accent-color:#d97757;" /><span>📌 대시보드 항상 켜두기 (자동 숨김 안 함)</span></label>
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-proxy-fallback" ${appState.useRisuProxyFallback ? "checked" : ""} style="accent-color:#d97757;" /><span>📱 iOS / Safari 호환 경로</span></label>
-              </div>
+              </label>
+              <label><input type="checkbox" id="maru-hud-toggle" ${appState.liveHudEnabled ? "checked" : ""} /><span>요청 시 실시간 대시보드</span></label>
+              <label><input type="checkbox" id="maru-hud-pin-toggle" ${appState.liveHudPinEnabled ? "checked" : ""} /><span>대시보드 항상 켜두기</span></label>
+              <label><input type="checkbox" id="maru-proxy-fallback" ${appState.useRisuProxyFallback ? "checked" : ""} /><span>iOS · Safari 호환 경로</span></label>
             </div>
 
-            <div class="maru-box" style="margin-top:18px;background:#f8f4ef;border:2px solid ${appState.globalPackaging.enabled ? "#d97757" : "#e7d9c6"};">
+            <div class="maru-box" style="margin-top:18px;background:var(--maru-wash);border:2px solid ${appState.globalPackaging.enabled ? "var(--maru-accent)" : "var(--maru-line)"};">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13.5px;font-weight:800;color:#2b2520;">
-                  <input type="checkbox" id="maru-global-packaging-enabled" ${appState.globalPackaging.enabled ? "checked" : ""} style="accent-color:#d97757;width:15px;height:15px;" />
-                  <span>🌍 전역 요청 포장 & 난독화 & 라이선스 (모든 모델에 일괄 적용)</span>
+                <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13.5px;font-weight:800;color:var(--maru-ink);">
+                  <input type="checkbox" id="maru-global-packaging-enabled" ${appState.globalPackaging.enabled ? "checked" : ""} style="accent-color:var(--maru-accent);width:15px;height:15px;" />
+                  <span>전역 요청 포장 & 난독화 & 라이선스 (모든 모델에 일괄 적용)</span>
                 </label>
-                <span id="maru-global-packaging-badge" style="font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px;background:${!appState.globalPackaging.enabled ? "#ece5dc" : appState.globalPackaging.promptPackaging === "base64" ? "#dbeafe" : "#dcfce7"};color:${!appState.globalPackaging.enabled ? "#6b5e53" : appState.globalPackaging.promptPackaging === "base64" ? "#1e40af" : "#15803d"};">
+                <span id="maru-global-packaging-badge" style="font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px;background:${!appState.globalPackaging.enabled ? "var(--maru-soft-2)" : appState.globalPackaging.promptPackaging === "base64" ? "var(--maru-info-soft)" : "var(--maru-ok-soft)"};color:${!appState.globalPackaging.enabled ? "var(--maru-muted)" : appState.globalPackaging.promptPackaging === "base64" ? "var(--maru-info)" : "var(--maru-ok)"};">
                   ${!appState.globalPackaging.enabled ? "꺼짐" : appState.globalPackaging.promptPackaging === "base64" ? "🔐 난독화 포장" : "🗂️ 구조화 포장"}
                 </span>
               </div>
-              <div style="font-size:11.3px;color:#76685c;margin-top:4px;">켜두면 모든 모델 요청에 패키징·난독화·라이선스 설정이 강제 적용됩니다. 모델 개별 설정보다 우선합니다.</div>
+              <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">켜두면 모든 모델 요청에 패키징·난독화·라이선스 설정이 강제 적용됩니다. 모델 개별 설정보다 우선합니다.</div>
 
               <div id="maru-global-packaging-body" style="display:${appState.globalPackaging.enabled ? "block" : "none"};margin-top:12px;">
                 <!-- 패키징 모드 -->
                 <div style="margin-bottom:12px;">
-                  <div style="font-size:11.5px;color:#76685c;margin-bottom:3px;">🗂️ 전역 패키징 모드</div>
+                  <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">전역 패키징 모드</div>
                   <select class="maru-select" id="maru-global-packaging-mode">
                     <option value="off" ${appState.globalPackaging.promptPackaging === "off" || !appState.globalPackaging.promptPackaging ? "selected" : ""}>원본 그대로 (패키징 없음)</option>
                     <option value="xml" ${appState.globalPackaging.promptPackaging === "xml" ? "selected" : ""}>XML 태그 구조화</option>
                     <option value="markdown" ${appState.globalPackaging.promptPackaging === "markdown" ? "selected" : ""}>Markdown 섹션 구조화</option>
-                    <option value="base64" ${appState.globalPackaging.promptPackaging === "base64" ? "selected" : ""}>🔐 Base64 난독화 포장 (해독법 동봉)</option>
+                    <option value="base64" ${appState.globalPackaging.promptPackaging === "base64" ? "selected" : ""}>Base64 난독화 포장 (해독법 동봉)</option>
                   </select>
                 </div>
                 <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;margin-bottom:10px;">
-                  <input type="checkbox" id="maru-global-packaging-hint" ${appState.globalPackaging.packagingFormatHint !== false ? "checked" : ""} style="accent-color:#d97757;" />
+                  <input type="checkbox" id="maru-global-packaging-hint" ${appState.globalPackaging.packagingFormatHint !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
                   <span>모델에게 구조화 형식 안내 1줄 함께 보내기</span>
                 </label>
 
                 <!-- 난독화 세부 설정 (base64 모드일 때만 표시) -->
-                <div id="maru-global-obfuscation-options" style="margin-top:10px;padding:10px;background:#fff8f3;border:1px solid #f0d9c4;border-radius:8px;${appState.globalPackaging.promptPackaging === "base64" ? "" : "display:none;"}">
-                  <div style="font-size:11.5px;font-weight:700;color:#9e472a;margin-bottom:7px;">🔐 난독화 세부 설정</div>
+                <div id="maru-global-obfuscation-options" style="margin-top:10px;padding:10px;background:var(--maru-accent-wash);border:1px solid var(--maru-accent-line);border-radius:8px;${appState.globalPackaging.promptPackaging === "base64" ? "" : "display:none;"}">
+                  <div style="font-size:11.5px;font-weight:700;color:var(--maru-accent-ink);margin-bottom:7px;">난독화 세부 설정</div>
                   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end;">
                     <div>
-                      <div style="font-size:11px;color:#76685c;margin-bottom:2px;">난독화 알고리즘</div>
+                      <div style="font-size:11px;color:var(--maru-muted);margin-bottom:2px;">난독화 알고리즘</div>
                       <select class="maru-select" id="maru-global-obfuscation-scheme">
                         <option value="b64rev" ${(appState.globalPackaging.obfuscationScheme || "b64rev") === "b64rev" ? "selected" : ""}>Base64 + 역순 (난독화 강함, 권장)</option>
                         <option value="b64" ${appState.globalPackaging.obfuscationScheme === "b64" ? "selected" : ""}>Base64만 (표준 인코딩)</option>
@@ -7541,7 +7750,7 @@
                       </select>
                     </div>
                     <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;">
-                      <input type="checkbox" id="maru-global-obfuscation-key" ${appState.globalPackaging.obfuscationIncludeKey !== false ? "checked" : ""} style="accent-color:#d97757;" />
+                      <input type="checkbox" id="maru-global-obfuscation-key" ${appState.globalPackaging.obfuscationIncludeKey !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
                       <span>해독법 설명을 요청에 함께 첨부 (권장)</span>
                     </label>
                   </div>
@@ -7549,8 +7758,8 @@
 
                 <!-- 전역 패키징 미리보기 -->
                 <div style="margin-top:10px;">
-                  <div style="font-size:11.2px;font-weight:700;color:#6e5f52;margin-bottom:4px;">👀 실제 전송되는 문구 미리보기</div>
-                  <pre id="maru-global-packaging-preview" style="margin:0;padding:8px 10px;background:#fff;border:1px solid #e7d9c6;border-radius:8px;font-size:11px;color:#5a4e44;white-space:pre-wrap;max-height:130px;overflow:auto;">${escapeHtml(buildPackagingPreviewText(appState.globalPackaging.promptPackaging || "off", appState.globalPackaging.packagingFormatHint !== false, appState.globalPackaging.obfuscationScheme || "b64rev", appState.globalPackaging.obfuscationIncludeKey !== false))}</pre>
+                  <div style="font-size:11.2px;font-weight:700;color:var(--maru-muted);margin-bottom:4px;">실제 전송되는 문구 미리보기</div>
+                  <pre id="maru-global-packaging-preview" style="margin:0;padding:8px 10px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:8px;font-size:11px;color:var(--maru-ink-3);white-space:pre-wrap;max-height:130px;overflow:auto;">${escapeHtml(buildPackagingPreviewText(appState.globalPackaging.promptPackaging || "off", appState.globalPackaging.packagingFormatHint !== false, appState.globalPackaging.obfuscationScheme || "b64rev", appState.globalPackaging.obfuscationIncludeKey !== false))}</pre>
                 </div>
               </div>
             </div>
@@ -7858,8 +8067,8 @@
       const badge = root.querySelector("#maru-global-packaging-badge");
       if (badge) {
         badge.textContent = !enabled ? "꺼짐" : mode === "base64" ? "🔐 난독화 포장" : "🗂️ 구조화 포장";
-        badge.style.background = !enabled ? "#ece5dc" : mode === "base64" ? "#dbeafe" : "#dcfce7";
-        badge.style.color = !enabled ? "#6b5e53" : mode === "base64" ? "#1e40af" : "#15803d";
+        badge.style.background = !enabled ? "var(--maru-soft-2)" : mode === "base64" ? "var(--maru-info-soft)" : "var(--maru-ok-soft)";
+        badge.style.color = !enabled ? "var(--maru-muted)" : mode === "base64" ? "var(--maru-info)" : "var(--maru-ok)";
       }
 
       const pv = root.querySelector("#maru-global-packaging-preview");
@@ -8019,8 +8228,8 @@
       const badge = root.querySelector("#maru-license-badge");
       if (badge) {
         badge.textContent = !pc.licenseEnabled ? "꺼짐" : pc.licenseGrantInRequest ? "✅ 보호 + 요청 내 허가 승인됨" : "🔒 기본 보호 작동 중";
-        badge.style.background = !pc.licenseEnabled ? "#ece5dc" : pc.licenseGrantInRequest ? "#dcfce7" : "#fdeadd";
-        badge.style.color = !pc.licenseEnabled ? "#6b5e53" : pc.licenseGrantInRequest ? "#15803d" : "#9e472a";
+        badge.style.background = !pc.licenseEnabled ? "var(--maru-soft-2)" : pc.licenseGrantInRequest ? "var(--maru-ok-soft)" : "var(--maru-accent-soft)";
+        badge.style.color = !pc.licenseEnabled ? "var(--maru-muted)" : pc.licenseGrantInRequest ? "var(--maru-ok)" : "var(--maru-accent-ink)";
       }
     };
     ["#maru-license-enabled", "#maru-license-grant"].forEach((sel) => {
