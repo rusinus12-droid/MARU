@@ -1,0 +1,10 @@
+# 줄바꿈을 LF로 고정 (Windows autocrlf와 무관하게 diff가 깨지지 않도록)
+* text=auto eol=lf
+*.js   text eol=lf diff=javascript
+*.mjs  text eol=lf diff=javascript
+*.md   text eol=lf diff=markdown
+*.html text eol=lf diff=html
+*.json text eol=lf
+*.png  binary
+*.jpg  binary
+*.webp binary

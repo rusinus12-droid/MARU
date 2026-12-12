@@ -1,0 +1,28 @@
+# Dependencies / build output
+node_modules/
+dist/
+coverage/
+
+# Logs & temp
+*.log
+npm-debug.log*
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# Secrets (API 키, 서비스 계정 JSON 등은 절대 커밋하지 않기)
+.env
+.env.*
+*.pem
+*service-account*.json
+secrets/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/

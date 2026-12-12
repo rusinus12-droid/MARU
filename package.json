@@ -1,0 +1,14 @@
+{
+  "name": "maru-conversational-provider",
+  "version": "0.2.9",
+  "private": true,
+  "description": "마루 대화형 프로바이더 — RisuAI 플러그인 (API 3.0 / 2.1)",
+  "type": "commonjs",
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "precommit": "node scripts/check.mjs --staged"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
