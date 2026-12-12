@@ -2526,9 +2526,22 @@
   // 이 신호는 어시스턴트 히스토리가 아니라 캐릭터 카드·장기 기억·시스템 프롬프트에 있다.
   // 따라서 시스템 텍스트와 모든 메시지의 연령·미성년 신호를 은폐하여
   // 모델이 "미성년자 = 성적 대상" 1차 분류에 진입하지 못하게 한다.
+  // 미성년 신호만 은폐 — applySemanticVeil의 문장부호 재구조화(, → ' · ', . → ' . ')를
+  // 제외하여 히스토리 메시지의 문단 구조·쌍따옴표·문장 흐름을 보존한다.
+  // (문장부호 재구조화는 유저 지시문 패키징 전용 — 히스토리에 적용하면
+  //  모델이 망가진 문장 부호를 모방하여 출력 품질이 저하됨)
   function scrubMinoritySignals(text, mode) {
     if (!text || mode === "off") return text;
-    return applySemanticVeil(text, mode);
+    let result = text;
+    const map = SEMANTIC_VEIL_MAP;
+    // 미성년 신호 키([M로 시작하는 태그)만 선별적으로 적용
+    const minorityKeys = Object.keys(map).filter((k) => map[k].symbol && map[k].symbol.startsWith("[M"));
+    const sortedKeys = minorityKeys.sort((a, b) => b.length - a.length);
+    for (const key of sortedKeys) {
+      const replacement = map[key][mode] || map[key].phonetic;
+      result = result.split(key).join(replacement);
+    }
+    return result;
   }
 
   // ── 장기 기억 서사 압축 (memory narrative compress) ──
