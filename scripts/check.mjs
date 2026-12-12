@@ -43,6 +43,15 @@ const fail = (msg) => { failed = true; console.error(`  ✖ ${msg}`); };
 const warn = (msg) => console.warn(`  ⚠ ${msg}`);
 const ok = (msg) => console.log(`  ✔ ${msg}`);
 
+// 직전까지 출력된 코드로 보아 이 위치의 `/`가 나눗셈이 아니라 정규식 시작인지 판정
+function isRegexStart(prev) {
+  const trimmed = prev.replace(/\s+$/, "");
+  if (!trimmed) return true;
+  const last = trimmed[trimmed.length - 1];
+  if ("([{,;:=!&|?+-*%<>~^".includes(last)) return true;
+  return /(?:^|[^\w$])(?:return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await)$/.test(trimmed);
+}
+
 function stripStringsAndComments(src) {
   // 정밀 파서가 아닌 휴리스틱: 주석과 문자열 리터럴을 공백으로 치환해 오탐을 줄인다.
   // 템플릿 리터럴 내부 ${...} 표현식은 유지한다.
@@ -74,6 +83,22 @@ function stripStringsAndComments(src) {
       continue;
     }
     if (c === "`") { tplStack.push(0); out += " "; i++; continue; }
+    if (c === "/" && isRegexStart(out)) {
+      // 정규식 리터럴: 문자 클래스 안의 / 와 이스케이프를 건너뛰며 끝 / 와 플래그까지 공백 처리
+      out += " "; i++;
+      let inClass = false;
+      while (i < n && src[i] !== "\n") {
+        const ch = src[i];
+        if (ch === "\\") { out += "  "; i += 2; continue; }
+        if (ch === "[") inClass = true;
+        else if (ch === "]") inClass = false;
+        else if (ch === "/" && !inClass) break;
+        out += " "; i++;
+      }
+      if (src[i] === "/") { out += " "; i++; }
+      while (i < n && /[a-z]/i.test(src[i])) { out += " "; i++; }
+      continue;
+    }
     if (tplStack.length && c === "{") { tplStack[tplStack.length - 1]++; out += c; i++; continue; }
     if (tplStack.length && c === "}") {
       const top = tplStack[tplStack.length - 1];

@@ -1,10 +1,10 @@
 #!/bin/sh
-# 커밋 전에 플러그인 문법·미정의 호출·중복 선언을 점검합니다.
+# 커밋 전에 플러그인 정적 점검(문법·미정의 호출·중복 선언)과 순수 함수 회귀 테스트를 돌립니다.
 # 급하게 우회해야 할 때만: git commit --no-verify
 if git diff --cached --name-only --diff-filter=ACM | grep -qE '\.(js|mjs)$'; then
-  node scripts/check.mjs || {
+  node scripts/check.mjs && node --test "tests/**/*.test.mjs" >/dev/null || {
     echo ""
-    echo "pre-commit: 점검 실패로 커밋을 중단했습니다."
+    echo "pre-commit: 점검 또는 테스트 실패로 커밋을 중단했습니다. (npm run verify 로 자세히 확인)"
     exit 1
   }
 fi

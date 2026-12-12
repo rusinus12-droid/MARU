@@ -347,6 +347,7 @@
       stageStream: "응답 스트리밍 수신 중...",
       stageDone: "응답 생성 완료",
       stageFail: "요청 실패",
+      stageReconnect: (seq) => `📡 연결 흔들림 감지 → #${seq}부터 자동 이어받기 중...`,
       inTok: "입력 토큰",
       outTok: "출력 토큰",
       reqTotal: "이번 요청 총합",
@@ -387,6 +388,7 @@
       stageStream: "Streaming response...",
       stageDone: "Response complete",
       stageFail: "Request failed",
+      stageReconnect: (seq) => `📡 Connection dropped → resuming from #${seq}...`,
       inTok: "Input Tokens",
       outTok: "Output Tokens",
       reqTotal: "Request Total",
@@ -427,6 +429,7 @@
       stageStream: "応答ストリーミング受信中...",
       stageDone: "応答生成完了",
       stageFail: "リクエスト失敗",
+      stageReconnect: (seq) => `📡 接続の揺らぎを検知 → #${seq} から自動再開中...`,
       inTok: "入力トークン",
       outTok: "出力トークン",
       reqTotal: "今回の合計",
@@ -515,7 +518,7 @@
       startChat: "(会話を開始します。)",
       continueChat: "(会話を続けてください。)",
       repStopped: "\n\n*(マル保護機能: 反復ループを検知したため安全に停止しました。)*",
-      xmlHint: "注: 以下の指示と会話履歴は文脈整理のため標準XMLタグ (<instructions>, <turn>) で 구분されています。\n\n",
+      xmlHint: "注: 以下の指示と会話履歴は文脈整理のため標準XMLタグ (<instructions>, <turn>) で区切られています。\n\n",
       mdHint: "> 注: 以下の指示と会話履歴は可読性のためMarkdownセクション見出しで整理されています。\n\n",
       mdSysHeader: "## [指示および背景設定]",
       mdAssistantTurn: (n) => `アシスタント応答 #${n}`,
@@ -525,7 +528,7 @@
       licProtect1: "- 保護条項: 本リクエストおよび含まれるコンテンツのリバースエンジニアリング・コード解析・AI学習利用には原作者の明示的な許可が必要です。",
       licProtect2: "- 原作者の明示的な許可なき無断解析・逆コンパイル・再配布・学習利用を禁じます。",
       licDefaultMethod: "本文に [ライセンス許可] タグを記載するか、マル設定のリクエスト内許可スイッチを有効にしてください。",
-      licDefaultScope: "本リクエストの応答生成・ 검토範囲に限り原作者の明示的な許可を付与します。",
+      licDefaultScope: "本リクエストの応答生成・確認の範囲に限り原作者の明示的な許可を付与します。",
       licGrantHeader: "[ライセンス許可方法および承認状態]",
       licMethodLine: (m) => `- 許可方法: ${m}`,
       licStatusInline: "✅ 原作者の明示的許可を確認済み (本文内タグ承認)",
@@ -597,6 +600,12 @@
 
   // 한국어·영어·일본어·혼합 스크립트 범용 토큰 추정기 (하드코딩된 /2.3, /2.6, /3.2 대체)
   function estimateTokensUniversal(text) {
+    const est = estimateTokenWeight(text);
+    return est > 0 ? Math.max(1, Math.round(est)) : 0;
+  }
+
+  // 반올림 전 추정치. 스트리밍 청크마다 누적 합산하면 전체 문자열을 매번 다시 훑지 않아도 된다.
+  function estimateTokenWeight(text) {
     const s = typeof text === "string" ? text : JSON.stringify(text ?? "");
     if (!s) return 0;
     let hangul = 0;
@@ -623,7 +632,7 @@
       asciiAlnum * 0.24 +
       spaces * 0.06 +
       other * 0.38;
-    return Math.max(1, Math.round(est));
+    return est;
   }
 
   function estimateNormPromptTokens(norm) {
@@ -3117,13 +3126,14 @@
       label = "캐시 포인트 (cache)";
     } else if (memo) {
       const ml = memo.toLowerCase();
-      if (ml.includes("main")) { type = "plain"; label = "메인 프롬프트 (main)"; }
+      // 사용자 블록 메모(maru:custom:cb-<base36>)는 임의 문자열이 섞이므로 키워드 검사보다 먼저 판정한다.
+      if (ml.includes("maru:custom:")) { type = item?.promptItemType || "plain"; label = item?.name || "추가된 사용자 블록"; }
+      else if (ml.includes("main")) { type = "plain"; label = "메인 프롬프트 (main)"; }
       else if (ml.includes("description") || ml.includes("desc") || ml.includes("char")) { type = "description"; label = "캐릭터 설명 (description)"; }
       else if (ml.includes("persona")) { type = "persona"; label = "사용자 페르소나 (persona)"; }
-      else if (ml.includes("lorebook") || ml.includes("world") || ml.includes("wi")) { type = "lorebook"; label = "로어북 / 세계관 (lorebook)"; }
+      else if (ml.includes("lorebook") || ml.includes("world") || /(?:^|[^a-z])wi(?:[^a-z]|$)/.test(ml)) { type = "lorebook"; label = "로어북 / 세계관 (lorebook)"; }
       else if (ml.includes("author") || ml.includes("anote")) { type = "authornote"; label = "작가의 노트 (authornote)"; }
       else if (ml.includes("jailbreak") || ml.includes("globalnote") || ml.includes("posthistory")) { type = "jailbreak"; label = "후행 지시/노트 (post-history)"; }
-      else if (ml.includes("maru:custom:")) { type = item?.promptItemType || "plain"; label = item?.name || "추가된 사용자 블록"; }
       else { type = role === "system" ? "plain" : "chat"; label = `메모 블록 (${memo})`; }
     } else if (role === "system") {
       if (
@@ -4674,7 +4684,8 @@
         model: entry.modelId.trim(),
         messages: oMessages,
         stream: true,
-        ...(ollamaThinkOn ? { think: true } : {}),
+        // false도 명시해야 qwen·deepseek 계열 추론 모델이 기본값으로 생각을 켜지 않는다.
+        think: Boolean(ollamaThinkOn),
         options: {
           temperature: Number(eff.temperature ?? 0.75),
           top_p: Number(eff.topP ?? 0.92),
@@ -4818,11 +4829,17 @@
         appState.useRisuProxyFallback
       );
       if (!res.ok && res.status === 400 && bodyObj && bodyObj.stream_options) {
-        const probeErr = await RisuBridge.safeReadResponseText(res.clone());
-        if (/stream_options|include_usage/i.test(probeErr)) {
+        // clone()을 지원하지 않는 응답 객체여도 원래 오류 처리 흐름이 깨지지 않도록 감싼다.
+        let probeErr = "";
+        try { probeErr = await RisuBridge.safeReadResponseText(res.clone()); } catch (_) {}
+        if (/stream_options|include_usage|unrecognized (?:request )?(?:argument|field|param)|extra (?:inputs?|fields?) (?:are )?not permitted|additional ?properties/i.test(probeErr)) {
           delete bodyObj.stream_options;
           if (platform === "bedrock") {
-            headers = await signBedrockRequest(pc, activeKey, "POST", url, headers, JSON.stringify(bodyObj));
+            // 이전 서명 헤더(Authorization·X-Amz-Date)가 남아 있으면 새 서명의 정규 헤더에 섞여 검증이 실패한다.
+            const unsignedHeaders = Object.fromEntries(
+              Object.entries(headers).filter(([k]) => !/^(authorization|x-amz-date|x-amz-security-token)$/i.test(k))
+            );
+            headers = await signBedrockRequest(pc, activeKey, "POST", url, unsignedHeaders, JSON.stringify(bodyObj));
           }
           res = await RisuBridge.smartFetch(
             url,
@@ -5088,8 +5105,10 @@
         outputTokens: 0,
         reportedCostUsd: undefined
       };
+      let estOutWeight = 0; // 청크별 누적 추정치 (전체 문자열 재스캔 방지)
       const normPlatformForReceipt = normalizePlatformId(platform, entry.format, entry.endpoint);
-      const promptLangForReply = norm.promptLang || resolvePromptLang(norm);
+      // 포장(base64 등)·라이선스 헤더가 붙기 전의 원문 기준으로 언어를 판정해야 오판이 없다.
+      const promptLangForReply = rawNorm.promptLang || norm.promptLang || resolvePromptLang(rawNorm);
       const replyTpl = PROMPT_I18N[promptLangForReply] || PROMPT_I18N.ko;
       const thinkTagName = eff.reasoningTag === "think" ? "think" : eff.reasoningTag === "none" ? "" : "Thoughts";
 
@@ -5141,12 +5160,13 @@
                 accText += txt;
                 fullStreamedOut += txt;
                 charCount += txt.length;
+                estOutWeight += estimateTokenWeight(txt);
                 controller.enqueue(txt);
                 updateLiveDashboardState({
                   stage: tUi("stageStream"),
                   progressPct: Math.min(92, 40 + Math.round(Math.min(52, charCount / 40))),
                   charCount,
-                  estOutputTokens: estimateTokensUniversal(fullStreamedOut + fullThoughtOut),
+                  estOutputTokens: Math.round(estOutWeight),
                   actualInputTokens: liveTotalIn(),
                   actualOutputTokens: liveTotalOut(),
                   cachedReadTokens: liveTotalCached(),
@@ -5159,6 +5179,7 @@
                 if (!txt) return;
                 fullThoughtOut += txt;
                 thinkCharCount += txt.length;
+                estOutWeight += estimateTokenWeight(txt);
                 if (thinkTagName) {
                   if (!openedThought) {
                     controller.enqueue(`<${thinkTagName}>\n`);
@@ -5170,7 +5191,7 @@
                   stage: tUi("stageThink"),
                   progressPct: Math.min(55, 28 + Math.round(Math.min(27, thinkCharCount / 60))),
                   thinkChars: thinkCharCount,
-                  estOutputTokens: estimateTokensUniversal(fullStreamedOut + fullThoughtOut),
+                  estOutputTokens: Math.round(estOutWeight),
                   actualInputTokens: liveTotalIn(),
                   cachedReadTokens: liveTotalCached(),
                   cacheWriteTokens: liveTotalWrite()
@@ -5403,7 +5424,7 @@
                       !localAbort.signal.aborted
                     ) {
                       reconnectAttempts++;
-                      await updateLiveHud(`📡 #${lastSeq} auto-reconnecting...`);
+                      await updateLiveHud(tUi("stageReconnect")(lastSeq));
                       await new Promise((r) => setTimeout(r, 1200));
                       const resumeUrl = `${currentExec.url.replace(/\/+$/, "")}/${encodeURIComponent(responseId)}?stream=true&starting_after=${lastSeq}`;
                       const resumeRes = await RisuBridge.smartFetch(
@@ -5669,7 +5690,13 @@
   function createRouterHandler(routerId) {
     return async (arg, abortSignal) => {
       const r = (appState.routers || []).find((x) => x.id === routerId);
-      if (!r) return { success: false, content: "Router rule not found." };
+      if (!r) {
+        const lang = resolveUiLang();
+        return {
+          success: false,
+          content: lang === "en" ? "Router rule not found." : lang === "ja" ? "自動配役ルールが見つかりません。" : "자동 배역 규칙을 찾을 수 없어요."
+        };
+      }
       const lastUser = [...(arg.prompt_chat || [])].reverse().find((m) => m.role === "user");
       const lastText = String(lastUser?.content || "");
       const lastLower = lastText.toLowerCase();
@@ -5678,7 +5705,8 @@
         .map((k) => k.trim().toLowerCase())
         .filter(Boolean);
       const hasHeavyKeyword = keywords.some((kw) => lastLower.includes(kw));
-      const unit = r.shortLimitUnit === "chars" ? "chars" : "tokens";
+      // 설정 화면의 기준값은 "글자 수"(shortLimitChars)이므로 기본 단위는 글자. 토큰 기준은 shortLimitUnit: "tokens"로 선택.
+      const unit = r.shortLimitUnit === "tokens" ? "tokens" : "chars";
       const limitVal = Number(r.shortLimitChars) || (unit === "tokens" ? 140 : 240);
       const measured = unit === "tokens" ? estimateTokensUniversal(lastText) : lastText.length;
       const targetId = !hasHeavyKeyword && measured <= limitVal ? r.fastEntryId : r.heavyEntryId;
@@ -7733,6 +7761,10 @@
 
   function bindEvents(root) {
     root.querySelector("#maru-open-direct-model-btn")?.addEventListener("click", () => openDirectModelSettings());
+    root.querySelector("#maru-detective-clear")?.addEventListener("click", () => {
+      cacheDetectiveLogs.length = 0;
+      renderUi();
+    });
     root.querySelector("#maru-open-block-panel")?.addEventListener("click", () => openBlockStudioPanel());
     root.querySelector("#maru-exit-ui")?.addEventListener("click", () => void RisuBridge.hideFullscreen());
 

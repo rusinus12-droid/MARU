@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>시안 A · 따뜻한 종이</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@700&amp;family=Noto+Sans+KR:wght@400;500;700&amp;family=IBM+Plex+Mono:wght@500;600&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#FAF7F2}
+a{color:#9A4527}a:hover{color:#7A3418}
+.rc{border-collapse:separate;border-spacing:0;overflow:clip;width:100%;font-size:12.5px}
+.rc th,.rc td{padding:7px 0;border-bottom:1px solid #EFE7DB}
+.rc tfoot td,.rc tfoot th{border-bottom:none;padding-top:10px}
+</style>
+</helmet>
+<div style="min-height:1200px;background:#FAF7F2;color:#231F1B;font-family:'Noto Sans KR',system-ui,sans-serif;padding:28px 24px 48px;box-sizing:border-box">
+<div style="max-width:1232px;margin:0 auto;display:flex;flex-direction:column;gap:24px">
+
+<header style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px;padding-bottom:20px;border-bottom:1px solid #E8E0D4">
+<div style="display:flex;align-items:center;gap:14px">
+<div style="width:44px;height:44px;border-radius:12px;background:{{accent}};color:#FFFFFF;display:flex;align-items:center;justify-content:center;font-family:'Gowun Batang',serif;font-size:22px;font-weight:700" aria-hidden="true">마</div>
+<div>
+<div style="display:flex;align-items:center;gap:8px">
+<h1 style="margin:0;font-family:'Gowun Batang',serif;font-size:22px;font-weight:700;letter-spacing:-0.01em">마루 대화형 프로바이더</h1>
+<span style="font-family:'IBM Plex Mono',monospace;font-size:11px;font-weight:600;color:#6B6158;border:1px solid #E1D7C9;border-radius:999px;padding:2px 8px">v0.2.9</span>
+</div>
+<p style="margin:3px 0 0;font-size:13px;color:#6B6158">대화 카드 · 특수 플랫폼 · 캐시 탐정 · 자동 배역을 한곳에서</p>
+</div>
+</div>
+<nav style="display:flex;gap:4px;background:#F1EADF;border-radius:12px;padding:4px" aria-label="설정 영역">
+<a href="#" style="text-decoration:none;background:#FFFFFF;color:#231F1B;font-size:13px;font-weight:700;padding:9px 16px;border-radius:9px;box-shadow:0 1px 2px rgba(60,40,20,0.08)">대화 프로필</a>
+<a href="#" style="text-decoration:none;color:#5A5047;font-size:13px;font-weight:500;padding:9px 16px;border-radius:9px">API 로그 · 탐정 <span style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:#6B6158">12</span></a>
+<a href="#" style="text-decoration:none;color:#5A5047;font-size:13px;font-weight:500;padding:9px 16px;border-radius:9px">블록 조립</a>
+</nav>
+<div style="display:flex;gap:8px;align-items:center">
+<button type="button" style="display:flex;align-items:center;gap:7px;min-height:44px;border:none;background:{{accent}};color:#FFFFFF;font:inherit;font-size:13px;font-weight:700;padding:0 16px;border-radius:10px;cursor:pointer"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"></path></svg>모델 설정</button>
+<button type="button" style="display:flex;align-items:center;gap:6px;min-height:44px;border:1px solid #E1D7C9;background:#FFFFFF;color:#3E3631;font:inherit;font-size:13px;font-weight:500;padding:0 14px;border-radius:10px;cursor:pointer">채팅으로 돌아가기<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+</div>
+</header>
+
+<div style="display:flex;flex-wrap:wrap;gap:28px;align-items:flex-start">
+<main style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:28px">
+
+<section style="display:flex;flex-direction:column;gap:14px">
+<div>
+<h2 style="margin:0;font-size:17px;font-weight:700">어떤 대화를 나누실 건가요?</h2>
+<p style="margin:4px 0 0;font-size:13px;color:#6B6158">카드를 고르면 말투 · 플랫폼 · 캐시 방어를 한 번에 맞춰 드려요.</p>
+</div>
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px">
+<button type="button" style="text-align:left;font:inherit;color:inherit;background:#FFFFFF;border:1px solid #E8E0D4;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px;cursor:pointer">
+<span style="width:36px;height:36px;border-radius:10px;background:#F6EDE3;color:#9A4527;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"></path><path d="M5 17a3 3 0 0 1 3-3h11"></path></svg></span>
+<span style="font-size:14.5px;font-weight:700">몰입형 롤플 · 소설</span>
+<span style="font-size:12.5px;color:#6B6158;line-height:1.5">해시 체인 캐시 방어로 요금은 아끼고 문체는 풍부하게</span>
+<span style="display:flex;gap:6px;flex-wrap:wrap"><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">캐시 방어</span><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">장문</span></span>
+</button>
+<button type="button" style="text-align:left;font:inherit;color:inherit;background:#FFFFFF;border:1px solid #E8E0D4;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px;cursor:pointer">
+<span style="width:36px;height:36px;border-radius:10px;background:#F6EDE3;color:#9A4527;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"></path></svg></span>
+<span style="font-size:14.5px;font-weight:700">일상 수다 · 연애 시뮬</span>
+<span style="font-size:12.5px;color:#6B6158;line-height:1.5">급행 좌석과 Flash 모델로 기다림 없는 티키타카</span>
+<span style="display:flex;gap:6px;flex-wrap:wrap"><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">빠른 응답</span><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">Flash</span></span>
+</button>
+<button type="button" style="text-align:left;font:inherit;color:inherit;background:#FFFFFF;border:1px solid #E8E0D4;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px;cursor:pointer">
+<span style="width:36px;height:36px;border-radius:10px;background:#F6EDE3;color:#9A4527;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"></rect><circle cx="9" cy="9" r="1"></circle><circle cx="15" cy="9" r="1"></circle><circle cx="9" cy="15" r="1"></circle><circle cx="15" cy="15" r="1"></circle></svg></span>
+<span style="font-size:14.5px;font-weight:700">세계관 · 추리 · TRPG</span>
+<span style="font-size:12.5px;color:#6B6158;line-height:1.5">주사위 판정과 깊은 추론으로 복선과 규칙을 계산</span>
+<span style="display:flex;gap:6px;flex-wrap:wrap"><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">주사위</span><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">추론</span></span>
+</button>
+<button type="button" style="text-align:left;font:inherit;color:inherit;background:#FFFFFF;border:1px solid #E8E0D4;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px;cursor:pointer">
+<span style="width:36px;height:36px;border-radius:10px;background:#F6EDE3;color:#9A4527;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"></rect><path d="M9 4h6v3H9zM9 12h6M9 16h4"></path></svg></span>
+<span style="font-size:14.5px;font-weight:700">비서 · 검색 · 요약</span>
+<span style="font-size:12.5px;color:#6B6158;line-height:1.5">끊김 복구와 실시간 웹 검색으로 정확한 팩트만</span>
+<span style="display:flex;gap:6px;flex-wrap:wrap"><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">Responses</span><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">웹 검색</span></span>
+</button>
+<button type="button" style="text-align:left;font:inherit;color:inherit;background:#FFFFFF;border:1px solid #E8E0D4;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px;cursor:pointer">
+<span style="width:36px;height:36px;border-radius:10px;background:#F6EDE3;color:#9A4527;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 2A3 3 0 0 0 7 18z"></path></svg></span>
+<span style="font-size:14.5px;font-weight:700">특수 플랫폼 직결</span>
+<span style="font-size:12.5px;color:#6B6158;line-height:1.5">Copilot · Bedrock · Vertex 인증과 좌석 등급까지</span>
+<span style="display:flex;gap:6px;flex-wrap:wrap"><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">SigV4</span><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">서비스 계정</span></span>
+</button>
+<button type="button" style="text-align:left;font:inherit;color:inherit;background:#FFFFFF;border:1px solid #E8E0D4;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px;cursor:pointer">
+<span style="width:36px;height:36px;border-radius:10px;background:#F6EDE3;color:#9A4527;display:flex;align-items:center;justify-content:center"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"></path></svg></span>
+<span style="font-size:14.5px;font-weight:700">로컬 공방 (Ollama)</span>
+<span style="font-size:12.5px;color:#6B6158;line-height:1.5">Min-P 필터와 반복 억제로 로컬 모델을 단단하게</span>
+<span style="display:flex;gap:6px;flex-wrap:wrap"><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">로컬 무료</span><span style="font-size:11px;color:#5A5047;background:#F4EEE6;border-radius:6px;padding:3px 7px">num_ctx</span></span>
+</button>
+</div>
+</section>
+
+<section style="display:flex;flex-direction:column;gap:10px">
+<h2 style="margin:0;font-size:17px;font-weight:700">RisuAI에 등록된 프로바이더</h2>
+<div style="background:#FFFFFF;border:1px solid #E8E0D4;border-radius:14px;padding:14px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+<div style="min-width:0">
+<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:14.5px;font-weight:700">롤플 메인</span><span style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#3E3631">claude-sonnet-5-5</span><span style="font-size:11px;color:#9A4527;background:#FBEEE6;border-radius:999px;padding:2px 8px">direct · 일반석</span></div>
+<div style="font-size:12.5px;color:#6B6158;margin-top:4px">말투 풍부 · 캐시 방어 advisor (5분) · 키 2개 로테이션</div>
+</div>
+<div style="display:flex;gap:6px"><button type="button" style="min-height:44px;font:inherit;font-size:12.5px;font-weight:700;color:#3E3631;background:#F4EEE6;border:1px solid #E8E0D4;border-radius:10px;padding:0 14px;cursor:pointer">조율</button><button type="button" style="min-height:44px;font:inherit;font-size:12.5px;font-weight:500;color:#A1301F;background:#FFFFFF;border:1px solid #F0D3CC;border-radius:10px;padding:0 14px;cursor:pointer">삭제</button></div>
+</div>
+<div style="background:#FFFFFF;border:1px solid #E8E0D4;border-radius:14px;padding:14px 16px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px">
+<div style="min-width:0">
+<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:14.5px;font-weight:700">빠른 수다</span><span style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#3E3631">gemini-4-neon</span><span style="font-size:11px;color:#9A4527;background:#FBEEE6;border-radius:999px;padding:2px 8px">gemini-express · 급행</span></div>
+<div style="font-size:12.5px;color:#6B6158;margin-top:4px">말투 경쾌 · Gemini 서버 캐시 켬 · 릴레이 → 롤플 메인</div>
+</div>
+<div style="display:flex;gap:6px"><button type="button" style="min-height:44px;font:inherit;font-size:12.5px;font-weight:700;color:#3E3631;background:#F4EEE6;border:1px solid #E8E0D4;border-radius:10px;padding:0 14px;cursor:pointer">조율</button><button type="button" style="min-height:44px;font:inherit;font-size:12.5px;font-weight:500;color:#A1301F;background:#FFFFFF;border:1px solid #F0D3CC;border-radius:10px;padding:0 14px;cursor:pointer">삭제</button></div>
+</div>
+</section>
+
+<section style="background:#F4EEE6;border-radius:14px;padding:14px 16px;display:flex;flex-wrap:wrap;gap:10px 24px;align-items:center;font-size:13px;color:#3E3631">
+<label style="display:flex;align-items:center;gap:8px">말투 수치 우선<select style="font:inherit;font-size:12.5px;min-height:36px;border:1px solid #E1D7C9;border-radius:8px;background:#FFFFFF;padding:0 8px;color:#231F1B"><option>마루 게이지 우선 (추천)</option><option>RisuAI 프리셋 따르기</option></select></label>
+<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" checked style="width:18px;height:18px;accent-color:#9A4527">요청 시 실시간 대시보드</label>
+<label style="display:flex;align-items:center;gap:8px"><input type="checkbox" style="width:18px;height:18px;accent-color:#9A4527">대시보드 고정</label>
+<label style="display:flex;align-items:center;gap:8px">언어<select style="font:inherit;font-size:12.5px;min-height:36px;border:1px solid #E1D7C9;border-radius:8px;background:#FFFFFF;padding:0 8px;color:#231F1B"><option>자동 (한 · 영 · 일)</option><option>한국어</option><option>English</option><option>日本語</option></select></label>
+</section>
+</main>
+
+<aside style="flex:1 1 340px;max-width:400px;display:flex;flex-direction:column;gap:16px">
+<div style="font-size:12px;font-weight:700;color:#6B6158;letter-spacing:0.04em">채팅 화면 위에 뜨는 실시간 대시보드</div>
+<div style="background:#2A2420;color:#FBF6EF;border-radius:16px;overflow:hidden;box-shadow:0 16px 36px rgba(42,36,32,0.28)">
+<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 14px;border-bottom:1px solid rgba(255,255,255,0.08)">
+<span style="font-size:12px;font-weight:700;color:#F1C9B0">실시간 요청</span>
+<div style="display:flex;gap:2px">
+<button type="button" aria-label="대시보드 고정" style="width:32px;height:32px;border:none;background:transparent;color:#D9CCBE;border-radius:8px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 3 3H7l3-3zM12 12v9"></path></svg></button>
+<button type="button" aria-label="로그 열기" style="width:32px;height:32px;border:none;background:transparent;color:#D9CCBE;border-radius:8px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"></path></svg></button>
+<button type="button" aria-label="닫기" style="width:32px;height:32px;border:none;background:transparent;color:#D9CCBE;border-radius:8px;display:flex;align-items:center;justify-content:center;cursor:pointer"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button>
+</div>
+</div>
+<div style="padding:12px 14px 14px;display:flex;flex-direction:column;gap:10px">
+<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+<div style="display:flex;align-items:center;gap:7px;min-width:0"><span style="width:8px;height:8px;border-radius:999px;background:#E8865F" aria-hidden="true"></span><span style="font-size:13px;font-weight:700">롤플 메인</span><span style="font-size:10.5px;font-weight:700;color:#D9CCBE;background:rgba(255,255,255,0.1);border-radius:999px;padding:1px 7px">DIRECT</span></div>
+<span style="font-size:11px;font-weight:700;color:#F6C3A6;background:rgba(232,134,95,0.2);border-radius:999px;padding:2px 8px">진행 중</span>
+</div>
+<div style="display:flex;justify-content:space-between;font-size:11.5px;color:#CDBFB1"><span style="font-family:'IBM Plex Mono',monospace">claude-sonnet-5-5</span><span>스트리밍</span></div>
+<div style="background:rgba(255,255,255,0.06);border-radius:10px;padding:9px 10px;display:flex;flex-direction:column;gap:7px">
+<div style="display:flex;justify-content:space-between;font-size:12px"><span style="font-weight:700">응답 스트리밍 수신 중…</span><span style="font-family:'IBM Plex Mono',monospace;color:#F1C9B0">6.2s · 48.3 tok/s</span></div>
+<div style="height:5px;border-radius:999px;background:rgba(255,255,255,0.12)"><div style="width:68%;height:5px;border-radius:999px;background:#E8865F"></div></div>
+</div>
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
+<div style="background:rgba(255,255,255,0.05);border-radius:9px;padding:7px 8px"><div style="font-size:10.5px;color:#BFB0A1">입력 토큰</div><div style="font-family:'IBM Plex Mono',monospace;font-size:13.5px;font-weight:600">18,432</div><div style="font-size:10.5px;color:#9FD8C4">캐시 91%</div></div>
+<div style="background:rgba(255,255,255,0.05);border-radius:9px;padding:7px 8px"><div style="font-size:10.5px;color:#BFB0A1">출력 토큰</div><div style="font-family:'IBM Plex Mono',monospace;font-size:13.5px;font-weight:600">~312</div><div style="font-size:10.5px;color:#BFB0A1">540자</div></div>
+<div style="background:rgba(232,134,95,0.14);border-radius:9px;padding:7px 8px"><div style="font-size:10.5px;color:#F1C9B0">이번 요청</div><div style="font-family:'IBM Plex Mono',monospace;font-size:13.5px;font-weight:600">18,744</div><div style="font-size:10.5px;color:#9FD8C4">−$0.0453</div></div>
+</div>
+<div style="display:flex;justify-content:space-between;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);font-size:11.5px;color:#CDBFB1"><span>세션 누적 7회</span><span style="font-family:'IBM Plex Mono',monospace;color:#FBF6EF">126,880 tok · 절약 $0.31</span></div>
+</div>
+</div>
+
+<div style="font-size:12px;font-weight:700;color:#6B6158;letter-spacing:0.04em;margin-top:6px">로그 탭의 요청별 영수증</div>
+<div style="background:#FFFFFF;border:1px solid #E8E0D4;border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:12px">
+<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+<div><div style="display:flex;align-items:center;gap:7px;font-size:14px;font-weight:700"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#9A4527" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"></path></svg>할인 영수증</div><div style="font-size:11.5px;color:#6B6158;margin-top:3px">Claude Sonnet 단가 · 캐시 읽기 −90%</div></div>
+<span style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:#6B6158">14:32:08</span>
+</div>
+<table class="rc">
+<thead><tr><th scope="col" style="width:34%;text-align:left;font-size:11px;font-weight:500;color:#6B6158">항목</th><th scope="col" style="width:22%;text-align:right;font-size:11px;font-weight:500;color:#6B6158">토큰</th><th scope="col" style="width:22%;text-align:right;font-size:11px;font-weight:500;color:#6B6158">단가/1M</th><th scope="col" style="width:22%;text-align:right;font-size:11px;font-weight:500;color:#6B6158">금액</th></tr></thead>
+<tbody>
+<tr><th scope="row" style="text-align:left;font-weight:500">일반 입력</th><td style="text-align:right;font-family:'IBM Plex Mono',monospace">1,659</td><td style="text-align:right;font-family:'IBM Plex Mono',monospace;color:#6B6158">$3.00</td><td style="text-align:right;font-family:'IBM Plex Mono',monospace">$0.0050</td></tr>
+<tr><th scope="row" style="text-align:left;font-weight:500;color:#1F6B55">캐시 읽기</th><td style="text-align:right;font-family:'IBM Plex Mono',monospace;color:#1F6B55">16,773</td><td style="text-align:right;font-family:'IBM Plex Mono',monospace;color:#6B6158">$0.30</td><td style="text-align:right;font-family:'IBM Plex Mono',monospace;color:#1F6B55">$0.0050</td></tr>
+<tr><th scope="row" style="text-align:left;font-weight:500">캐시 쓰기</th><td style="text-align:right;font-family:'IBM Plex Mono',monospace">0</td><td style="text-align:right;font-family:'IBM Plex Mono',monospace;color:#6B6158">$3.75</td><td style="text-align:right;font-family:'IBM Plex Mono',monospace">$0.0000</td></tr>
+<tr><th scope="row" style="text-align:left;font-weight:500">출력</th><td style="text-align:right;font-family:'IBM Plex Mono',monospace">312</td><td style="text-align:right;font-family:'IBM Plex Mono',monospace;color:#6B6158">$15.00</td><td style="text-align:right;font-family:'IBM Plex Mono',monospace">$0.0047</td></tr>
+</tbody>
+<tfoot><tr><th scope="row" style="text-align:left;font-weight:700">청구 합계</th><td style="text-align:right;font-family:'IBM Plex Mono',monospace;font-weight:600">18,744</td><td style="text-align:right"><br></td><td style="text-align:right;font-family:'IBM Plex Mono',monospace;font-weight:700">$0.0147</td></tr></tfoot>
+</table>
+<div style="display:flex;justify-content:space-between;align-items:center;background:#EEF6F2;border-radius:10px;padding:9px 11px;font-size:12.5px;color:#1F5C49"><span>정가 <s>$0.0600</s> → $0.0147</span><span style="font-weight:700">75.5% 절약</span></div>
+<div style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:#1F5C49"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"></path></svg>해시 체인 유지 · 앞부분 12/13 블록 그대로</div>
+</div>
+
+<div style="background:#FFFFFF;border:1px solid #F0D3CC;border-radius:16px;padding:14px 16px;display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span style="font-size:13px;font-weight:700;color:#8F2A1B">캐시 깨짐 · 시스템 프롬프트 3번째 줄</span><span style="font-size:11px;font-weight:700;color:#8F2A1B;background:#FBE9E5;border-radius:999px;padding:2px 8px">동적 시각 변화</span></div>
+<div style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;background:#FBF8F4;border-radius:8px;padding:7px 9px;line-height:1.6"><div style="color:#8F2A1B">− 현재 시각: 14:28</div><div style="color:#1F5C49">+ 현재 시각: 14:31</div></div>
+<div style="font-size:12px;color:#5A5047;line-height:1.5">매 턴 바뀌는 시각·날짜 변수를 마지막 유저 턴 근처로 옮기면 앞부분 캐시가 유지돼요.</div>
+</div>
+</aside>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#B4532F","options":["#B4532F","#9A4527","#7C5A3A","#3F6B5A"]},"$preview":{"width":1280,"height":1200}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { accent: this.props.accent ?? '#B4532F' };
+  }
+}
+</script>
+</body>
+</html>
