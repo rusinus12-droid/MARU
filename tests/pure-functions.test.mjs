@@ -1,5 +1,5 @@
 // 플러그인 본체(IIFE)에서 순수 함수만 떼어 내 vm 샌드박스에서 실행하는 회귀 테스트.
-// RisuAI 런타임 없이 돌릴 수 있는 부분(토큰 추정·언어 감지·영수증·캐시 탐정·블록 분류·라우터)을 검증한다.
+// RisuAI 런타임 없이 돌릴 수 있는 부분(토큰 추정·언어 감지·영수증·캐시 탐정·블록 분류·라우터·모델 등록)을 검증한다.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -22,7 +22,8 @@ const NAMES = [
   "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
   "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
   "lookupModelPricing", "computeDiscountReceipt", "formatUsd", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash",
-  "diagnoseBreakCause", "computeCacheBreakpoints", "classifyPromptBlockItem", "createRouterHandler", "fmtTok"
+  "diagnoseBreakCause", "computeCacheBreakpoints", "classifyPromptBlockItem", "createRouterHandler", "fmtTok",
+  "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler", "registerAllProviders"
 ];
 
 function load() {
@@ -30,6 +31,11 @@ function load() {
     appState: { uiLanguage: "auto", promptLanguage: "auto", routers: [], entries: [{ id: "e0" }] },
     navigator: { language: "ko-KR" },
     createProviderHandler: (id) => async () => ({ routedTo: id }),
+    // registerAllProviders용 최소 스텁
+    RisuBridge: { isAvailable: true, addProvider: async () => {} },
+    ensureEntryShape: (e) => ({ enabled: true, flags: [], ...e }),
+    MODEL_CATALOG: {},
+    TOKENIZERS: { o200k: 0 },
     console
   };
   vm.createContext(ctx);
@@ -128,4 +134,47 @@ test("자동 배역 라우터", async () => {
   assert.equal(await route("가".repeat(21)), "fast", "토큰 기준을 고르면 21자 ≈ 13토큰");
   const missing = await A.createRouterHandler("nope")({ prompt_chat: [] });
   assert.match(missing.content, /찾을 수 없어요/);
+});
+
+test("RisuAI 모델 목록 중복 등록 방지", async () => {
+  const { A, ctx } = load();
+  const added = [];
+  ctx.RisuBridge.addProvider = async (label) => { added.push(label); };
+  ctx.appState.entries = [
+    { id: "a", displayName: "DeepSeek V4.1 Flash" },
+    { id: "b", displayName: "DeepSeek V4.1 Flash" },
+    { id: "c", displayName: "꺼 둔 모델", enabled: false }
+  ];
+  ctx.appState.routers = [{ id: "r1", name: "일상·하이라이트", enabled: true }];
+
+  for (let i = 0; i < 20; i++) await A.registerAllProviders();
+  assert.deepEqual(
+    added,
+    ["[마루] DeepSeek V4.1 Flash", "[마루] DeepSeek V4.1 Flash (2)", "[마루 자동배역] 일상·하이라이트"],
+    "설정을 20번 저장해도 이름마다 한 번만 등록"
+  );
+
+  ctx.appState.entries.push({ id: "d", displayName: "새 모델" });
+  await Promise.all([A.registerAllProviders(), A.registerAllProviders(), A.registerAllProviders()]);
+  assert.equal(added.filter((l) => l === "[마루] 새 모델").length, 1, "저장이 겹쳐도 한 번만");
+
+  ctx.appState.entries[0].displayName = "롤플 메인";
+  const before = added.length;
+  await A.registerAllProviders();
+  assert.deepEqual(added.slice(before), ["[마루] 롤플 메인"], "이름을 바꾸면 새 이름만 한 번 추가");
+  await A.registerAllProviders();
+  assert.equal(added.length, before + 1, "b는 기존 (2) 이름을 그대로 써서 a의 옛 이름을 가져가지 않음");
+
+  ctx.RisuBridge.addProvider = async () => { throw new Error("host busy"); };
+  ctx.appState.entries.push({ id: "e", displayName: "실패 후 재시도" });
+  await A.registerAllProviders();
+  ctx.RisuBridge.addProvider = async (label) => { added.push(label); };
+  await A.registerAllProviders();
+  assert.equal(added.at(-1), "[마루] 실패 후 재시도", "등록이 실패한 이름은 다음 저장 때 다시 시도");
+
+  assert.equal((await A.createRegisteredEntryHandler("a")({})).routedTo, "a");
+  ctx.appState.entries = ctx.appState.entries.filter((e) => e.id !== "b");
+  const gone = await A.createRegisteredEntryHandler("b")({ prompt_chat: [] });
+  assert.equal(gone.success, false, "삭제한 모델의 옛 이름은 다른 모델로 보내지 않음");
+  assert.match(gone.content, /삭제했거나 꺼 둔/);
 });

@@ -5708,6 +5708,46 @@
     };
   }
 
+  // RisuAI의 addProvider는 같은 이름을 다시 넣으면 기존 항목을 바꾸지 않고 모델 목록에 한 줄을 더 붙인다.
+  // 그래서 이 플러그인 인스턴스에서 한 번 등록한 이름은 다시 등록하지 않는다.
+  // 요청 처리기는 호출될 때마다 appState에서 최신 설정을 읽으므로, 설정을 저장할 때마다 다시 등록할 필요가 없다.
+  // 등록한 이름 → 그 이름의 주인(모델 id 또는 "router:<id>"). 한 번 정한 주인은 세션 동안 바뀌지 않는다.
+  const providerLabelOwners = new Map();
+
+  // 이름이 같은 모델이 둘 이상이면 뒤의 모델에 번호를 붙인다. 이번 세션에 다른 모델이 이미 쓴 이름은
+  // 이름을 바꾼 뒤에도 그 모델 몫으로 남겨 두어, RisuAI에서 고른 이름이 엉뚱한 모델로 가지 않게 한다.
+  function pickProviderLabel(base, ownerId, takenThisRound) {
+    for (let n = 1; n < 1000; n++) {
+      const label = n === 1 ? base : `${base} (${n})`;
+      if (takenThisRound.has(label)) continue;
+      const owner = providerLabelOwners.get(label);
+      if (owner !== undefined && owner !== ownerId) continue;
+      return label;
+    }
+    return `${base} (${ownerId})`;
+  }
+
+  // 등록된 이름으로 들어온 요청을 처리한다. 이번 세션 중에 삭제했거나 꺼 둔 모델의 옛 이름이 선택되면
+  // 다른 모델로 몰래 보내지 않고 안내만 돌려준다.
+  function createRegisteredEntryHandler(entryId) {
+    return async (arg, abortSignal) => {
+      const live = (appState.entries || []).find((x) => x.id === entryId);
+      if (!live || live.enabled === false) {
+        const lang = resolveUiLang();
+        return {
+          success: false,
+          content:
+            lang === "en"
+              ? "This model was removed or turned off in Maru. Please pick another model."
+              : lang === "ja"
+                ? "このモデルはMaruで削除されたか、オフになっています。別のモデルを選んでください。"
+                : "이 모델은 마루에서 삭제했거나 꺼 둔 모델이에요. 다른 모델을 골라 주세요."
+        };
+      }
+      return await createProviderHandler(entryId)(arg, abortSignal);
+    };
+  }
+
   async function registerAllProviders() {
     if (!RisuBridge.isAvailable) return;
     const paramNames = [
@@ -5721,13 +5761,18 @@
       "repetition_penalty",
       "max_tokens"
     ];
+    const taken = new Set();
     for (const rawE of appState.entries) {
       const entry = ensureEntryShape(rawE);
       if (!entry.enabled) continue;
       const catalog = MODEL_CATALOG[entry.catalogKey];
-      const providerLabel = `[마루] ${entry.displayName}`;
+      const providerLabel = pickProviderLabel(`[마루] ${entry.displayName || entry.modelId || entry.id}`, entry.id, taken);
+      taken.add(providerLabel);
+      if (providerLabelOwners.has(providerLabel)) continue; // 이미 이 모델 이름으로 등록됨
+      // await 전에 먼저 기록해 두어, 저장이 연달아 일어나도 같은 이름을 두 번 등록하지 않게 한다.
+      providerLabelOwners.set(providerLabel, entry.id);
       try {
-        await RisuBridge.addProvider(providerLabel, createProviderHandler(entry.id), {
+        await RisuBridge.addProvider(providerLabel, createRegisteredEntryHandler(entry.id), {
           model: {
             id: entry.modelId,
             name: providerLabel,
@@ -5741,13 +5786,18 @@
           }
         });
       } catch (e) {
+        providerLabelOwners.delete(providerLabel);
         console.error("[마루] 모델 등록 실패:", entry.displayName, e);
       }
     }
 
     for (const rt of appState.routers || []) {
       if (!rt.enabled) continue;
-      const label = `[마루 자동배역] ${rt.name}`;
+      const ownerId = `router:${rt.id}`;
+      const label = pickProviderLabel(`[마루 자동배역] ${rt.name}`, ownerId, taken);
+      taken.add(label);
+      if (providerLabelOwners.has(label)) continue;
+      providerLabelOwners.set(label, ownerId);
       try {
         await RisuBridge.addProvider(label, createRouterHandler(rt.id), {
           model: {
@@ -5762,7 +5812,9 @@
             parameters: paramNames
           }
         });
-      } catch {}
+      } catch {
+        providerLabelOwners.delete(label);
+      }
     }
   }
 
