@@ -1,13 +1,18 @@
-//@name maru-conversational-provider
-//@display-name 마루 대화형 프로바이더 v0.2.11
+//@name maru-provider-hub
+//@display-name 마루 프로바이더 허브 v0.2.11
 //@version 0.2.11
 //@api 3.0 2.1
+//@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
+
+// Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
+// 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
+// 전문: https://github.com/rusinus12-droid/LIBRA-License/blob/main/LICENSE-1.0.txt
 
 (function () {
   "use strict";
 
-  const PLUGIN_ID = "maru-conversational-provider";
-  const DISPLAY_NAME = "마루 대화형 프로바이더";
+  const PLUGIN_ID = "maru-provider-hub";
+  const DISPLAY_NAME = "마루 프로바이더 허브";
   const STORAGE_KEY = "maru_provider_state_v2";
   const LEGACY_STORAGE_KEY = "maru_provider_state_v1";
 
@@ -53,6 +58,7 @@
     relayPrimaryTargetId: "", // 1차 릴레이 모델 ID
     relaySecondaryTargetId: "", // 2차 릴레이 모델 ID (선택)
     enableBuiltinTools: false, // 주사위/운명뽑기/시각 소품
+    enableMcpTools: true, // 외부 MCP 도구 허용
     enableWebSearch: false, // 제공사 공식 웹검색
     vertexProjectId: "",
     vertexRegion: "global",
@@ -149,11 +155,6 @@
     liveHudPinEnabled: false,
     parameterPriority: "maru",
     mcpServers: [],
-    promptBlockRules: {
-      enabled: true,
-      orderedKeys: [],
-      customBlocks: []
-    },
     globalPackaging: {
       enabled: false, // 전역 패키징/난독화 강제 적용 (모델 개별 설정보다 우선)
       promptPackaging: "off", // "off" | "xml" | "markdown" | "base64"
@@ -285,7 +286,10 @@
   let disposed = false;
 
   const MARU_ICON_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h.01"/><path d="M12 10h.01"/><path d="M16 10h.01"/></svg>';
+    '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8L20 7.4V16.6L12 21.2L4 16.6V7.4Z"/><path d="M7.8 15.8V9.2L12 12.8L16.2 9.2V15.8"/><circle cx="12" cy="2.8" r="1.45" fill="currentColor" stroke="none"/><circle cx="4" cy="16.6" r="1.45" fill="currentColor" stroke="none"/><circle cx="20" cy="16.6" r="1.45" fill="currentColor" stroke="none"/></svg>';
+
+  const MARU_LOGO_SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8L20 7.4V16.6L12 21.2L4 16.6V7.4Z" stroke="#FFFDF9" stroke-opacity="0.88" stroke-width="1.75"/><path d="M7.8 15.8V9.2L12 12.8L16.2 9.2V15.8" stroke="#FFFFFF" stroke-width="2.05"/><circle cx="12" cy="2.8" r="1.65" fill="#F8C9A8"/><circle cx="4" cy="16.6" r="1.65" fill="#F8C9A8"/><circle cx="20" cy="16.6" r="1.65" fill="#F8C9A8"/></svg>';
 
   function isDuplicateError(err) {
     const msg = String(err?.message || err || "").toLowerCase();
@@ -420,9 +424,8 @@
       savedLabel: "캐시 절약",
       subVal: "구독 환산",
       topModelBtn: "⚙️ 모델 설정",
-      topTab1: "1. 대화 프로필 공방",
+      topTab1: "1. 프로바이더 관리",
       topTab2: "2. 📡 API 로그 · 탐정 & 영수증",
-      topBlockBtn: "🧩 블록 조립 패널",
       topExitBtn: "채팅으로 돌아가기 ✕",
       sysBlockLabel: "시스템 프롬프트 (System)",
       turnUser: "유저",
@@ -461,9 +464,8 @@
       savedLabel: "Cache saved",
       subVal: "Sub value",
       topModelBtn: "⚙️ Model Setup",
-      topTab1: "1. Profile Studio",
+      topTab1: "1. Provider Manager",
       topTab2: "2. 📡 API Logs · Detective & Receipt",
-      topBlockBtn: "🧩 Block Studio",
       topExitBtn: "Back to Chat ✕",
       sysBlockLabel: "System Prompt (System)",
       turnUser: "User",
@@ -502,9 +504,8 @@
       savedLabel: "キャッシュ節約",
       subVal: "購読換算",
       topModelBtn: "⚙️ モデル設定",
-      topTab1: "1. プロフィール工房",
+      topTab1: "1. プロバイダー管理",
       topTab2: "2. 📡 APIログ · 探偵 & 領収書",
-      topBlockBtn: "🧩 ブロック組立パネル",
       topExitBtn: "チャットに戻る ✕",
       sysBlockLabel: "システム指示 (System)",
       turnUser: "ユーザー",
@@ -866,19 +867,28 @@
     return `${sign}$${abs.toFixed(2)}`;
   }
 
-  // 실시간 요청 대시보드 (요청 시 자동 표시: 모델 · 입력/출력/총 토큰 · 실시간 캐시 절약액 · 세션 누적 · 작업 현황)
+  // 실시간 요청 대시보드 (요청 시 자동 표시: 상단 초슬림 반투명 클릭통과 상태바 + 선택 펼침 상세 카드)
   let dashRootEl = null;
-  let dashBodyEl = null;
-  let dashTitleEl = null;
+  let dashPillEl = null;
+  let dashSummaryEl = null;
+  let dashDetailEl = null;
+  let dashExpandBtnEl = null;
   let dashLogBtnEl = null;
-  let dashHostRoot = null;
-  let dashHostBody = null;
   let dashPinBtnEl = null;
+  let dashHostRoot = null;
+  let dashHostPill = null;
+  let dashHostSummary = null;
+  let dashHostDetail = null;
+  let dashHostExpandBtnEl = null;
+  let dashHostLogBtnEl = null;
   let dashHostPinBtnEl = null;
   let dashPinned = false;
+  let dashExpanded = false;
   let dashTickTimer = null;
   let dashLastRenderAt = 0;
   let dashRenderQueued = false;
+  let dashRenderTimer = null;
+  let dashRenderSeq = 0;
   const sessionTokenTotals = {
     requests: 0,
     inputTokens: 0,
@@ -888,6 +898,7 @@
   };
   let liveDash = {
     visible: false,
+    dismissed: false,
     tone: "info", // info | ok | error
     profileName: "",
     platform: "",
@@ -903,6 +914,7 @@
     startedAt: 0,
     finishedAt: 0,
     estInputTokens: 0,
+    estOutputTokens: 0,
     actualInputTokens: 0,
     actualOutputTokens: 0,
     cachedReadTokens: 0,
@@ -924,53 +936,66 @@
     }
   }
 
-  function hideLiveDashboard() {
+  function hideLiveDashboard(userDismissed = false) {
     liveDash.visible = false;
+    if (userDismissed) liveDash.dismissed = true;
+    dashRenderSeq += 1;
     stopDashTicker();
     if (hudHideTimer) {
       clearTimeout(hudHideTimer);
       hudHideTimer = null;
     }
+    if (dashRenderTimer) {
+      clearTimeout(dashRenderTimer);
+      dashRenderTimer = null;
+    }
+    dashRenderQueued = false;
+    const hideCss = "display:none;visibility:hidden;pointer-events:none;";
     if (dashRootEl) {
       try {
-        if (typeof dashRootEl.setStyleAttribute === "function") {
-          void dashRootEl.setStyleAttribute("display:none;pointer-events:none;");
-        } else if (typeof dashRootEl.setStyle === "function") {
-          void dashRootEl.setStyle("display", "none").catch?.(() => {});
-        } else if (dashRootEl.style) {
+        void applySafeStyle(dashRootEl, hideCss, { display: "none", visibility: "hidden", pointerEvents: "none" })?.catch?.(() => {});
+        if (dashRootEl.style) {
           dashRootEl.style.display = "none";
+          dashRootEl.style.visibility = "hidden";
+          dashRootEl.style.pointerEvents = "none";
         }
       } catch {}
     }
     if (dashHostRoot) {
-      dashHostRoot.style.display = "none";
+      dashHostRoot.setAttribute("style", hideCss);
     }
   }
 
   async function updatePinBtnStyle() {
+    const base = "border-radius:999px;padding:2px 6px;font-size:11px;line-height:1.2;font-weight:700;cursor:pointer;";
     const css = dashPinned
-      ? "border:1px solid rgba(159,216,196,0.45);background:rgba(108,196,164,0.2);color:#9FD8C4;"
-      : "border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#FBF6EF;";
-    const base = "border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;";
-    const label = dashPinned ? tUi("pinned") : tUi("pin");
+      ? "border:1px solid rgba(159,216,196,0.55);background:rgba(108,196,164,0.28);color:#9FD8C4;"
+      : "border:1px solid transparent;background:rgba(255,255,255,0.08);color:#EAE0D5;";
+    const titleLabel = dashPinned ? tUi("pinned") : tUi("pin");
     if (dashPinBtnEl) {
       try {
         if (typeof dashPinBtnEl.setInnerHTML === "function") {
-          await dashPinBtnEl.setInnerHTML(escapeHtml(label));
+          await dashPinBtnEl.setInnerHTML("📌");
+        }
+        if (typeof dashPinBtnEl.setAttribute === "function") {
+          await dashPinBtnEl.setAttribute("title", titleLabel);
         }
         await applySafeStyle(dashPinBtnEl, base + css, {
-          borderRadius: "8px",
-          padding: "4px 9px",
+          borderRadius: "999px",
+          padding: "2px 6px",
           fontSize: "11px",
-          fontWeight: "600",
+          lineHeight: "1.2",
+          fontWeight: "700",
           cursor: "pointer",
-          background: dashPinned ? "rgba(108,196,164,0.2)" : "rgba(255,255,255,0.06)",
-          color: dashPinned ? "#9FD8C4" : "#FBF6EF"
+          background: dashPinned ? "rgba(108,196,164,0.28)" : "rgba(255,255,255,0.08)",
+          color: dashPinned ? "#9FD8C4" : "#EAE0D5"
         });
       } catch {}
     }
     if (dashHostPinBtnEl) {
-      dashHostPinBtnEl.textContent = label;
+      dashHostPinBtnEl.textContent = "📌";
+      dashHostPinBtnEl.setAttribute("title", titleLabel);
+      dashHostPinBtnEl.setAttribute("aria-label", titleLabel);
       dashHostPinBtnEl.setAttribute("style", base + css);
     }
   }
@@ -986,7 +1011,14 @@
     }
   }
 
-  function buildDashboardBodyHtml() {
+  function toggleDashExpand() {
+    dashExpanded = !dashExpanded;
+    if (liveDash.visible && !liveDash.dismissed) {
+      void renderLiveDashboardNow();
+    }
+  }
+
+  function computeLiveDashboardMetrics() {
     const now = liveDash.finishedAt || Date.now();
     const elapsedSec = liveDash.startedAt ? Math.max(0.1, (now - liveDash.startedAt) / 1000) : 0;
     const inTok = liveDash.actualInputTokens > 0 ? liveDash.actualInputTokens : liveDash.estInputTokens;
@@ -1018,7 +1050,12 @@
     });
 
     const accent = liveDash.tone === "ok" ? "#6CC4A4" : liveDash.tone === "error" ? "#E5705C" : "#E8865F";
-    const statusBadgeBg = liveDash.tone === "ok" ? "rgba(108,196,164,0.18)" : liveDash.tone === "error" ? "rgba(229,112,92,0.22)" : "rgba(232,134,95,0.2)";
+    const borderColor = liveDash.tone === "ok"
+      ? "rgba(108,196,164,0.45)"
+      : liveDash.tone === "error"
+        ? "rgba(229,112,92,0.58)"
+        : "rgba(232,134,95,0.4)";
+    const statusBadgeBg = liveDash.tone === "ok" ? "rgba(108,196,164,0.18)" : liveDash.tone === "error" ? "rgba(229,112,92,0.24)" : "rgba(232,134,95,0.2)";
     const statusBadgeText = liveDash.tone === "ok" ? "#9FD8C4" : liveDash.tone === "error" ? "#F4B4A8" : "#F6C3A6";
     const statusLabel = liveDash.tone === "ok" ? tUi("statusOk") : liveDash.tone === "error" ? tUi("statusErr") : tUi("statusRun");
     const pct = Math.max(4, Math.min(100, Number(liveDash.progressPct) || 12));
@@ -1029,190 +1066,278 @@
     const liveSessReqs = sessionTokenTotals.requests + (liveDash.tone === "info" ? 1 : 0);
     const liveSessSaved = sessionTokenTotals.savedUsd + (liveDash.tone === "info" ? Math.max(0, receipt.netSavedUsd) : 0);
 
+    return {
+      elapsedSec, inTok, inPrefix, outTok, outPrefix, reqTotalTok, totalPrefix,
+      tps, hitPct, receipt, accent, borderColor, statusBadgeBg, statusBadgeText,
+      statusLabel, pct, liveSessIn, liveSessOut, liveSessTotal, liveSessReqs, liveSessSaved
+    };
+  }
+
+  function buildDashboardSummaryHtml(m) {
+    const shortTitle = liveDash.profileName || liveDash.modelId || DISPLAY_NAME;
+    let rightBadgeHtml = "";
+    if (liveDash.tone === "error") {
+      rightBadgeHtml = `<span style="font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(229,112,92,0.26);color:#F4B4A8;flex-shrink:0;">${escapeHtml(m.statusLabel)}</span>`;
+    } else if (m.hitPct > 0) {
+      rightBadgeHtml = `<span style="font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(108,196,164,0.22);color:#9FD8C4;flex-shrink:0;">${escapeHtml(tUi("cacheHit"))} ${m.hitPct}%</span>`;
+    } else if (m.receipt.netSavedUsd > 0) {
+      rightBadgeHtml = `<span style="font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(108,196,164,0.22);color:#9FD8C4;flex-shrink:0;">−${escapeHtml(formatUsd(m.receipt.netSavedUsd))}</span>`;
+    } else if (m.receipt.actualUsd > 0 && !m.receipt.isFreeLocal) {
+      rightBadgeHtml = `<span style="font-size:10.5px;font-weight:600;color:#DFCFC0;flex-shrink:0;">${escapeHtml(formatUsd(m.receipt.actualUsd))}</span>`;
+    }
+
     return `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-        <div style="display:flex;align-items:center;gap:6px;min-width:0;">
-          <span style="display:inline-block;width:8px;height:8px;border-radius:999px;background:${accent};flex-shrink:0;"></span>
-          <span style="font-size:13px;font-weight:700;color:#FBF6EF;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.profileName || DISPLAY_NAME)}</span>
-          <span style="font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.1);color:#D9CCBE;flex-shrink:0;">${escapeHtml((liveDash.platform || "api").toUpperCase())}</span>
-        </div>
-        <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:${statusBadgeBg};color:${statusBadgeText};flex-shrink:0;">${escapeHtml(statusLabel)}</span>
+      <div style="display:inline-flex;align-items:center;gap:7px;min-width:0;pointer-events:none;">
+        <span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${m.accent};flex-shrink:0;"></span>
+        <span style="font-size:11.5px;font-weight:700;color:#FBF6EF;max-width:130px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(shortTitle)}</span>
+        <span style="font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;font-size:10.8px;color:#F1C9B0;flex-shrink:0;">${m.elapsedSec.toFixed(1)}s · ${m.tps} t/s</span>
+        <span style="font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;font-size:10.8px;color:#EAE0D5;flex-shrink:0;">↑${m.inPrefix}${fmtTok(m.inTok)} ↓${m.outPrefix}${fmtTok(m.outTok)}</span>
+        ${rightBadgeHtml}
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:10px;font-size:11.5px;color:#CDBFB1;">
-        <span style="font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.modelId || "-")}</span>
-        <span style="flex-shrink:0;color:#BFB0A1;">${escapeHtml(liveDash.modeLabel || tUi("modeStream"))}${liveDash.serviceTier && liveDash.serviceTier !== "auto" ? " · " + escapeHtml(liveDash.serviceTier.toUpperCase()) : ""}</span>
+      <div style="position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(255,255,255,0.1);pointer-events:none;">
+        <div style="height:100%;width:${m.pct}%;background:${m.accent};"></div>
       </div>
-      <div style="background:rgba(255,255,255,0.06);border-radius:10px;padding:9px 10px;margin-bottom:10px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:700;color:#FBF6EF;margin-bottom:7px;">
+    `;
+  }
+
+  function buildDashboardDetailHtml(m) {
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;font-size:11px;color:#D9CCBE;pointer-events:none;">
+        <span style="font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml((liveDash.platform || "api").toUpperCase())} · ${escapeHtml(liveDash.modelId || "-")}</span>
+        <span style="font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;background:${m.statusBadgeBg};color:${m.statusBadgeText};flex-shrink:0;">${escapeHtml(m.statusLabel)}</span>
+      </div>
+      <div style="background:rgba(255,255,255,0.06);border-radius:8px;padding:6px 8px;margin-bottom:7px;pointer-events:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.2px;font-weight:700;color:#FBF6EF;">
           <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.stage || tUi("stageSend"))}</span>
-          <span style="flex-shrink:0;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;font-size:11px;color:#F1C9B0;">${elapsedSec.toFixed(1)}s · ${tps} tok/s</span>
+          <span style="flex-shrink:0;font-size:10.5px;color:#BFB0A1;">${escapeHtml(liveDash.modeLabel || tUi("modeStream"))}${liveDash.serviceTier && liveDash.serviceTier !== "auto" ? " · " + escapeHtml(liveDash.serviceTier.toUpperCase()) : ""}</span>
         </div>
-        <div style="height:5px;border-radius:999px;background:rgba(255,255,255,0.12);overflow:hidden;">
-          <div style="height:100%;width:${pct}%;background:${accent};border-radius:999px;"></div>
-        </div>
-        ${liveDash.errorText ? `<div style="margin-top:6px;font-size:11px;color:#F4B4A8;line-height:1.35;word-break:break-word;">${escapeHtml(liveDash.errorText)}</div>` : ""}
+        ${liveDash.errorText ? `<div style="margin-top:4px;font-size:10.8px;color:#F4B4A8;line-height:1.35;word-break:break-word;">${escapeHtml(liveDash.errorText)}</div>` : ""}
       </div>
-      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-bottom:10px;">
-        <div style="background:rgba(255,255,255,0.05);border-radius:9px;padding:7px 8px;">
-          <div style="font-size:10.5px;color:#BFB0A1;">${escapeHtml(tUi("inTok"))}</div>
-          <div style="font-size:13.5px;font-weight:600;color:#FBF6EF;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;">${inPrefix}${fmtTok(inTok)}</div>
-          <div style="font-size:10.5px;color:${hitPct > 0 ? "#9FD8C4" : "#9C8C7D"};">${hitPct > 0 ? `${escapeHtml(tUi("cacheHit"))} ${hitPct}%` : escapeHtml(liveDash.actualInputTokens > 0 ? tUi("apiActual") : tUi("promptEst"))}</div>
+      <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-bottom:7px;pointer-events:none;">
+        <div style="background:rgba(255,255,255,0.05);border-radius:7px;padding:5px 7px;">
+          <div style="font-size:10px;color:#BFB0A1;">${escapeHtml(tUi("inTok"))}</div>
+          <div style="font-size:12px;font-weight:600;color:#FBF6EF;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;">${m.inPrefix}${fmtTok(m.inTok)}</div>
+          <div style="font-size:9.8px;color:${m.hitPct > 0 ? "#9FD8C4" : "#9C8C7D"};">${m.hitPct > 0 ? `${escapeHtml(tUi("cacheHit"))} ${m.hitPct}%` : escapeHtml(liveDash.actualInputTokens > 0 ? tUi("apiActual") : tUi("promptEst"))}</div>
         </div>
-        <div style="background:rgba(255,255,255,0.05);border-radius:9px;padding:7px 8px;">
-          <div style="font-size:10.5px;color:#BFB0A1;">${escapeHtml(tUi("outTok"))}</div>
-          <div style="font-size:13.5px;font-weight:600;color:#FBF6EF;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;">${outPrefix}${fmtTok(outTok)}</div>
-          <div style="font-size:10.5px;color:#9C8C7D;">${fmtTok(liveDash.charCount)}${escapeHtml(tUi("charsUnit"))}${liveDash.thinkChars > 0 ? escapeHtml(tUi("withThink")) : ""}</div>
+        <div style="background:rgba(255,255,255,0.05);border-radius:7px;padding:5px 7px;">
+          <div style="font-size:10px;color:#BFB0A1;">${escapeHtml(tUi("outTok"))}</div>
+          <div style="font-size:12px;font-weight:600;color:#FBF6EF;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;">${m.outPrefix}${fmtTok(m.outTok)}</div>
+          <div style="font-size:9.8px;color:#9C8C7D;">${fmtTok(liveDash.charCount)}${escapeHtml(tUi("charsUnit"))}${liveDash.thinkChars > 0 ? escapeHtml(tUi("withThink")) : ""}</div>
         </div>
-        <div style="background:rgba(232,134,95,0.14);border-radius:9px;padding:7px 8px;">
-          <div style="font-size:10.5px;color:#F1C9B0;">${escapeHtml(tUi("reqTotal"))}</div>
-          <div style="font-size:13.5px;font-weight:600;color:#FBF6EF;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;">${totalPrefix}${fmtTok(reqTotalTok)}</div>
-          <div style="font-size:10.5px;color:${receipt.netSavedUsd > 0 ? "#9FD8C4" : "#D9C2AE"};">${
-            receipt.isFreeLocal
+        <div style="background:rgba(232,134,95,0.14);border-radius:7px;padding:5px 7px;">
+          <div style="font-size:10px;color:#F1C9B0;">${escapeHtml(tUi("reqTotal"))}</div>
+          <div style="font-size:12px;font-weight:600;color:#FBF6EF;font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;">${m.totalPrefix}${fmtTok(m.reqTotalTok)}</div>
+          <div style="font-size:9.8px;color:${m.receipt.netSavedUsd > 0 ? "#9FD8C4" : "#D9C2AE"};">${
+            m.receipt.isFreeLocal
               ? "Local Free"
-              : receipt.netSavedUsd > 0
-                ? `−${formatUsd(receipt.netSavedUsd)}`
-                : `${receipt.isSubscription ? tUi("subVal") + " " : ""}${formatUsd(receipt.actualUsd)}`
+              : m.receipt.netSavedUsd > 0
+                ? `−${formatUsd(m.receipt.netSavedUsd)}`
+                : `${m.receipt.isSubscription ? tUi("subVal") + " " : ""}${formatUsd(m.receipt.actualUsd)}`
           }</div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.08);font-size:11.5px;color:#CDBFB1;">
-        <span>${escapeHtml(tUi("sessCum"))} (${liveSessReqs}${escapeHtml(tUi("reqsUnit"))})</span>
-        <span style="font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;color:#FBF6EF;font-weight:600;">${fmtTok(liveSessTotal)} tok${liveSessSaved > 0 ? ` <span style="color:#9FD8C4;">· 절약 ${formatUsd(liveSessSaved)}</span>` : ` <span style="color:#BFB0A1;font-weight:500;">(↑${fmtTok(liveSessIn)} ↓${fmtTok(liveSessOut)})</span>`}</span>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);font-size:10.8px;color:#CDBFB1;pointer-events:none;">
+        <span>${escapeHtml(tUi("sessCum"))} (${m.liveSessReqs}${escapeHtml(tUi("reqsUnit"))})</span>
+        <span style="font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;color:#FBF6EF;font-weight:600;">${fmtTok(m.liveSessTotal)} tok${m.liveSessSaved > 0 ? ` <span style="color:#9FD8C4;">· 절약 ${formatUsd(m.liveSessSaved)}</span>` : ` <span style="color:#BFB0A1;font-weight:500;">(↑${fmtTok(m.liveSessIn)} ↓${fmtTok(m.liveSessOut)})</span>`}</span>
       </div>
     `;
   }
 
   async function renderLiveDashboardNow() {
-    if (!appState.liveHudEnabled || !liveDash.visible) return;
+    if (!appState.liveHudEnabled || !liveDash.visible || liveDash.dismissed) return;
+    const seq = ++dashRenderSeq;
+    const isStale = () => seq !== dashRenderSeq || !appState.liveHudEnabled || !liveDash.visible || liveDash.dismissed;
     dashLastRenderAt = Date.now();
-    const borderColor = liveDash.tone === "ok"
-      ? "rgba(108,196,164,0.5)"
-      : liveDash.tone === "error"
-        ? "rgba(229,112,92,0.6)"
-        : "rgba(232,134,95,0.45)";
-    const rootCss = `position:fixed;top:14px;right:14px;z-index:99995;width:min(360px,calc(100vw - 24px));background:rgba(42,36,32,0.92);color:#FBF6EF;border:1px solid ${borderColor};border-radius:16px;box-shadow:0 16px 36px rgba(20,14,10,0.32);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);font-family:'Pretendard','Noto Sans KR',-apple-system,BlinkMacSystemFont,'Malgun Gothic','Hiragino Sans',sans-serif;overflow:hidden;display:block;pointer-events:none;`;
-    const bodyHtml = buildDashboardBodyHtml();
+
+    const m = computeLiveDashboardMetrics();
+    const summaryHtml = buildDashboardSummaryHtml(m);
+    const detailHtml = buildDashboardDetailHtml(m);
+
+    const rootCss = "position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:99995;max-width:calc(100vw - 16px);display:flex;flex-direction:column;align-items:center;gap:6px;font-family:'Pretendard','Noto Sans KR',-apple-system,BlinkMacSystemFont,'Malgun Gothic','Hiragino Sans',sans-serif;pointer-events:none;";
+    const pillCss = `position:relative;display:inline-flex;align-items:center;gap:7px;max-width:100%;height:30px;padding:0 6px 0 11px;border-radius:999px;background:rgba(24,21,19,0.56);color:#FBF6EF;border:1px solid ${m.borderColor};box-shadow:0 3px 12px rgba(15,10,6,0.14);overflow:hidden;pointer-events:none;`;
+    const btnWrapCss = "display:inline-flex;align-items:center;gap:2px;flex-shrink:0;pointer-events:auto;";
+    const miniBtnCss = "border:none;background:rgba(255,255,255,0.08);color:#EAE0D5;border-radius:999px;padding:2px 6px;font-size:11px;line-height:1.2;font-weight:600;cursor:pointer;";
+    const detailCss = `display:${dashExpanded ? "block" : "none"};width:min(320px,calc(100vw - 24px));background:rgba(24,21,19,0.72);color:#FBF6EF;border:1px solid ${m.borderColor};border-radius:12px;padding:9px 11px;box-shadow:0 8px 22px rgba(15,10,6,0.2);pointer-events:none;`;
 
     try {
       if (isApi3) {
         const ctx = await ensureRootDomBody();
-        if (!ctx) return;
+        if (!ctx || isStale()) return;
         const { rootDoc, body } = ctx;
-        if (!dashRootEl || !dashBodyEl) {
+        if (!dashRootEl || !dashSummaryEl || !dashDetailEl) {
           const existing = await rootDoc.querySelector('[x-maru-id="live-dashboard"]');
           if (existing) { try { await existing.remove(); } catch {} }
           const legacyHud = await rootDoc.querySelector('[x-maru-id="live-hud"]');
           if (legacyHud) { try { await legacyHud.remove(); } catch {} }
+          if (isStale()) return;
 
           dashRootEl = await rootDoc.createElement("div");
           if (typeof dashRootEl.setAttribute === "function") {
             await dashRootEl.setAttribute("x-maru-id", "live-dashboard");
           }
-          const topBar = await rootDoc.createElement("div");
-          await applySafeStyle(topBar, "display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 14px;background:transparent;border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;", {
-            display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 10px 8px 14px", pointerEvents: "auto"
+
+          dashPillEl = await rootDoc.createElement("div");
+          dashSummaryEl = await rootDoc.createElement("div");
+          await applySafeStyle(dashSummaryEl, "display:inline-flex;align-items:center;min-width:0;pointer-events:none;", {
+            display: "inline-flex", alignItems: "center", minWidth: "0", pointerEvents: "none"
           });
-          dashTitleEl = await rootDoc.createElement("div");
-          await dashTitleEl.setInnerHTML(escapeHtml(tUi("dashTitle")));
-          await applySafeStyle(dashTitleEl, "font-size:12px;font-weight:700;color:#F1C9B0;letter-spacing:0.01em;", {
-            fontSize: "12px", fontWeight: "700", color: "#F1C9B0"
-          });
+
           const btnWrap = await rootDoc.createElement("div");
-          await applySafeStyle(btnWrap, "display:flex;align-items:center;gap:5px;", {
-            display: "flex", alignItems: "center", gap: "5px"
+          await applySafeStyle(btnWrap, btnWrapCss, {
+            display: "inline-flex", alignItems: "center", gap: "2px", flexShrink: "0", pointerEvents: "auto"
           });
+
+          dashExpandBtnEl = await rootDoc.createElement("button");
+          await dashExpandBtnEl.setInnerHTML(dashExpanded ? "▴" : "▾");
+          await applySafeStyle(dashExpandBtnEl, miniBtnCss, {
+            border: "none", background: "rgba(255,255,255,0.08)", color: "#EAE0D5", borderRadius: "999px", padding: "2px 6px", fontSize: "11px", lineHeight: "1.2", fontWeight: "600", cursor: "pointer"
+          });
+          if (typeof dashExpandBtnEl.addEventListener === "function") {
+            await dashExpandBtnEl.addEventListener("click", (ev) => {
+              ev?.stopPropagation?.();
+              toggleDashExpand();
+            });
+          }
+
+          dashPinBtnEl = await rootDoc.createElement("button");
+          if (typeof dashPinBtnEl.addEventListener === "function") {
+            await dashPinBtnEl.addEventListener("click", (ev) => {
+              ev?.stopPropagation?.();
+              toggleDashPin();
+            });
+          }
+
           dashLogBtnEl = await rootDoc.createElement("button");
           await dashLogBtnEl.setInnerHTML(escapeHtml(tUi("logBtn")));
-          await applySafeStyle(dashLogBtnEl, "border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#FBF6EF;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;", {
-            border: "none", background: "rgba(255,255,255,0.1)", color: "#FBF6EF", borderRadius: "8px", padding: "4px 9px", fontSize: "11px", cursor: "pointer"
+          await applySafeStyle(dashLogBtnEl, miniBtnCss, {
+            border: "none", background: "rgba(255,255,255,0.08)", color: "#EAE0D5", borderRadius: "999px", padding: "2px 6px", fontSize: "11px", lineHeight: "1.2", fontWeight: "600", cursor: "pointer"
           });
           if (typeof dashLogBtnEl.addEventListener === "function") {
-            await dashLogBtnEl.addEventListener("click", () => {
+            await dashLogBtnEl.addEventListener("click", (ev) => {
+              ev?.stopPropagation?.();
               uiTopTab = "detective";
               void openMaruSettings();
             });
           }
-          const pinBtn = await rootDoc.createElement("button");
-          if (typeof pinBtn.addEventListener === "function") {
-            await pinBtn.addEventListener("click", () => toggleDashPin());
-          }
-          dashPinBtnEl = pinBtn;
 
           const closeBtn = await rootDoc.createElement("button");
           await closeBtn.setInnerHTML("✕");
-          await applySafeStyle(closeBtn, "border:none;background:rgba(255,255,255,0.06);color:#D9CCBE;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;", {
-            border: "none", background: "rgba(255,255,255,0.1)", color: "#D9CCBE", borderRadius: "8px", padding: "4px 9px", fontSize: "11px", cursor: "pointer"
+          await applySafeStyle(closeBtn, miniBtnCss, {
+            border: "none", background: "rgba(255,255,255,0.08)", color: "#EAE0D5", borderRadius: "999px", padding: "2px 6px", fontSize: "11px", lineHeight: "1.2", fontWeight: "600", cursor: "pointer"
           });
           if (typeof closeBtn.addEventListener === "function") {
-            await closeBtn.addEventListener("click", () => hideLiveDashboard());
+            await closeBtn.addEventListener("click", (ev) => {
+              ev?.stopPropagation?.();
+              hideLiveDashboard(true);
+            });
           }
-          await btnWrap.appendChild(pinBtn);
+
+          await btnWrap.appendChild(dashExpandBtnEl);
+          await btnWrap.appendChild(dashPinBtnEl);
           await btnWrap.appendChild(dashLogBtnEl);
           await btnWrap.appendChild(closeBtn);
-          await topBar.appendChild(dashTitleEl);
-          await topBar.appendChild(btnWrap);
+          await dashPillEl.appendChild(dashSummaryEl);
+          await dashPillEl.appendChild(btnWrap);
 
-          dashBodyEl = await rootDoc.createElement("div");
-          await applySafeStyle(dashBodyEl, "padding:12px 14px 14px;pointer-events:none;", { padding: "12px 14px 14px", pointerEvents: "none" });
-          await dashRootEl.appendChild(topBar);
-          await dashRootEl.appendChild(dashBodyEl);
+          dashDetailEl = await rootDoc.createElement("div");
+          await dashRootEl.appendChild(dashPillEl);
+          await dashRootEl.appendChild(dashDetailEl);
+          if (isStale()) return;
           await body.appendChild(dashRootEl);
-        } else {
-          if (dashTitleEl?.setInnerHTML) await dashTitleEl.setInnerHTML(escapeHtml(tUi("dashTitle")));
-          if (dashLogBtnEl?.setInnerHTML) await dashLogBtnEl.setInnerHTML(escapeHtml(tUi("logBtn")));
         }
+
+        if (isStale()) return;
         await applySafeStyle(dashRootEl, rootCss, {
-          position: "fixed", top: "14px", right: "14px", zIndex: "99995",
-          display: "block", background: "rgba(42,36,32,0.92)", color: "#FBF6EF",
-          borderRadius: "16px", boxShadow: "0 16px 36px rgba(20,14,10,0.32)",
-          pointerEvents: "none"
+          position: "fixed", top: "8px", left: "50%", transform: "translateX(-50%)", zIndex: "99995",
+          display: "flex", flexDirection: "column", alignItems: "center", gap: "6px", pointerEvents: "none"
         });
-        await dashBodyEl.setInnerHTML(bodyHtml);
+        if (isStale()) return;
+        await applySafeStyle(dashPillEl, pillCss, {
+          position: "relative", display: "inline-flex", alignItems: "center", gap: "7px", height: "30px",
+          padding: "0 6px 0 11px", borderRadius: "999px", background: "rgba(24,21,19,0.56)", color: "#FBF6EF",
+          overflow: "hidden", pointerEvents: "none"
+        });
+        await applySafeStyle(dashDetailEl, detailCss, {
+          display: dashExpanded ? "block" : "none", width: "min(320px,calc(100vw - 24px))",
+          background: "rgba(24,21,19,0.72)", color: "#FBF6EF", borderRadius: "12px",
+          padding: "9px 11px", pointerEvents: "none"
+        });
+        if (isStale()) return;
+        await dashSummaryEl.setInnerHTML(summaryHtml);
+        await dashDetailEl.setInnerHTML(detailHtml);
+        if (dashExpandBtnEl?.setInnerHTML) await dashExpandBtnEl.setInnerHTML(dashExpanded ? "▴" : "▾");
+        if (dashLogBtnEl?.setInnerHTML) await dashLogBtnEl.setInnerHTML(escapeHtml(tUi("logBtn")));
+        if (isStale()) return;
         await updatePinBtnStyle();
       } else if (hostDoc?.body) {
-        if (!dashHostRoot || !dashHostBody) {
+        if (!dashHostRoot || !dashHostSummary || !dashHostDetail) {
           const old = hostDoc.querySelector('[x-maru-id="live-dashboard"]');
           if (old) old.remove();
           dashHostRoot = hostDoc.createElement("div");
           dashHostRoot.setAttribute("x-maru-id", "live-dashboard");
-          const topBar = hostDoc.createElement("div");
-          topBar.setAttribute("style", "display:flex;align-items:center;justify-content:space-between;padding:8px 10px 8px 14px;background:transparent;border-bottom:1px solid rgba(255,255,255,0.08);pointer-events:auto;cursor:default;");
-          const titleSpan = hostDoc.createElement("span");
-          titleSpan.setAttribute("x-maru-role", "dash-title");
-          titleSpan.setAttribute("style", "font-size:12px;font-weight:700;color:#F1C9B0;");
-          titleSpan.textContent = tUi("dashTitle");
-          topBar.appendChild(titleSpan);
+
+          dashHostPill = hostDoc.createElement("div");
+          dashHostSummary = hostDoc.createElement("div");
+          dashHostSummary.setAttribute("style", "display:inline-flex;align-items:center;min-width:0;pointer-events:none;");
+
           const btnWrap = hostDoc.createElement("div");
-          btnWrap.setAttribute("style", "display:flex;align-items:center;gap:5px;");
-          const logBtn = hostDoc.createElement("button");
-          logBtn.setAttribute("x-maru-role", "dash-log");
-          logBtn.textContent = tUi("logBtn");
-          logBtn.setAttribute("style", "border:1px solid rgba(255,255,255,0.14);background:rgba(255,255,255,0.06);color:#FBF6EF;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;");
-          logBtn.addEventListener("click", () => { uiTopTab = "detective"; void openMaruSettings(); });
-          const pinBtn = hostDoc.createElement("button");
-          pinBtn.addEventListener("click", () => toggleDashPin());
-          dashHostPinBtnEl = pinBtn;
+          btnWrap.setAttribute("x-maru-role", "dash-actions");
+          btnWrap.setAttribute("style", btnWrapCss);
+
+          dashHostExpandBtnEl = hostDoc.createElement("button");
+          dashHostExpandBtnEl.textContent = dashExpanded ? "▴" : "▾";
+          dashHostExpandBtnEl.setAttribute("style", miniBtnCss);
+          dashHostExpandBtnEl.addEventListener("click", (ev) => {
+            ev?.stopPropagation?.();
+            toggleDashExpand();
+          });
+
+          dashHostPinBtnEl = hostDoc.createElement("button");
+          dashHostPinBtnEl.addEventListener("click", (ev) => {
+            ev?.stopPropagation?.();
+            toggleDashPin();
+          });
+
+          dashHostLogBtnEl = hostDoc.createElement("button");
+          dashHostLogBtnEl.setAttribute("x-maru-role", "dash-log");
+          dashHostLogBtnEl.textContent = tUi("logBtn");
+          dashHostLogBtnEl.setAttribute("style", miniBtnCss);
+          dashHostLogBtnEl.addEventListener("click", (ev) => {
+            ev?.stopPropagation?.();
+            uiTopTab = "detective";
+            void openMaruSettings();
+          });
+
           const closeBtn = hostDoc.createElement("button");
           closeBtn.textContent = "✕";
-          closeBtn.setAttribute("style", "border:none;background:rgba(255,255,255,0.06);color:#D9CCBE;border-radius:8px;padding:4px 9px;font-size:11px;font-weight:600;cursor:pointer;");
-          closeBtn.addEventListener("click", () => hideLiveDashboard());
-          btnWrap.appendChild(pinBtn);
-          btnWrap.appendChild(logBtn);
+          closeBtn.setAttribute("x-maru-role", "dash-close");
+          closeBtn.setAttribute("style", miniBtnCss);
+          closeBtn.addEventListener("click", (ev) => {
+            ev?.stopPropagation?.();
+            hideLiveDashboard(true);
+          });
+
+          btnWrap.appendChild(dashHostExpandBtnEl);
+          btnWrap.appendChild(dashHostPinBtnEl);
+          btnWrap.appendChild(dashHostLogBtnEl);
           btnWrap.appendChild(closeBtn);
-          topBar.appendChild(btnWrap);
-          dashHostBody = hostDoc.createElement("div");
-          dashHostBody.setAttribute("style", "padding:12px 14px 14px;pointer-events:none;");
-          dashHostRoot.appendChild(topBar);
-          dashHostRoot.appendChild(dashHostBody);
+          dashHostPill.appendChild(dashHostSummary);
+          dashHostPill.appendChild(btnWrap);
+
+          dashHostDetail = hostDoc.createElement("div");
+          dashHostRoot.appendChild(dashHostPill);
+          dashHostRoot.appendChild(dashHostDetail);
           hostDoc.body.appendChild(dashHostRoot);
         } else {
-          const ts = dashHostRoot.querySelector('[x-maru-role="dash-title"]');
-          if (ts) ts.textContent = tUi("dashTitle");
-          const lb = dashHostRoot.querySelector('[x-maru-role="dash-log"]');
-          if (lb) lb.textContent = tUi("logBtn");
+          if (dashHostExpandBtnEl) dashHostExpandBtnEl.textContent = dashExpanded ? "▴" : "▾";
+          if (dashHostLogBtnEl) dashHostLogBtnEl.textContent = tUi("logBtn");
         }
+        if (isStale()) return;
         dashHostRoot.setAttribute("style", rootCss);
-        dashHostBody.innerHTML = bodyHtml;
+        if (dashHostPill) dashHostPill.setAttribute("style", pillCss);
+        dashHostDetail.setAttribute("style", detailCss);
+        dashHostSummary.innerHTML = summaryHtml;
+        dashHostDetail.innerHTML = detailHtml;
         await updatePinBtnStyle();
       }
     } catch (e) {
@@ -1221,16 +1346,21 @@
   }
 
   function scheduleLiveDashboardRender(force = false) {
-    if (!appState.liveHudEnabled || !liveDash.visible) return;
+    if (!appState.liveHudEnabled || !liveDash.visible || liveDash.dismissed) return;
     const elapsed = Date.now() - dashLastRenderAt;
     if (force || elapsed >= 180) {
+      if (dashRenderTimer) {
+        clearTimeout(dashRenderTimer);
+        dashRenderTimer = null;
+      }
       dashRenderQueued = false;
       void renderLiveDashboardNow();
       return;
     }
     if (dashRenderQueued) return;
     dashRenderQueued = true;
-    setTimeout(() => {
+    dashRenderTimer = setTimeout(() => {
+      dashRenderTimer = null;
       dashRenderQueued = false;
       void renderLiveDashboardNow();
     }, Math.max(40, 180 - elapsed));
@@ -1242,9 +1372,15 @@
       clearTimeout(hudHideTimer);
       hudHideTimer = null;
     }
+    if (dashRenderTimer) {
+      clearTimeout(dashRenderTimer);
+      dashRenderTimer = null;
+    }
+    dashRenderQueued = false;
     stopDashTicker();
     liveDash = {
       visible: true,
+      dismissed: false,
       tone: "info",
       profileName: profileName || DISPLAY_NAME,
       platform: platform || "direct",
@@ -1273,7 +1409,7 @@
     scheduleLiveDashboardRender(true);
     void updatePinBtnStyle();
     dashTickTimer = setInterval(() => {
-      if (liveDash.visible && liveDash.tone === "info") {
+      if (liveDash.visible && !liveDash.dismissed && liveDash.tone === "info") {
         scheduleLiveDashboardRender(true);
       } else {
         stopDashTicker();
@@ -1282,9 +1418,8 @@
   }
 
   function updateLiveDashboardState(patch, force = false) {
-    if (!appState.liveHudEnabled) return;
     Object.assign(liveDash, patch || {});
-    liveDash.visible = true;
+    if (!appState.liveHudEnabled || !liveDash.visible || liveDash.dismissed) return;
     scheduleLiveDashboardRender(force);
   }
 
@@ -1325,6 +1460,7 @@
     if (Number(cacheWriteTokens) > 0) liveDash.cacheWriteTokens = Number(cacheWriteTokens);
     if (reportedCostUsd !== undefined) liveDash.reportedCostUsd = reportedCostUsd;
     if (typeof charCount === "number") liveDash.charCount = charCount;
+    if (liveDash.dismissed || !liveDash.visible) return;
     scheduleLiveDashboardRender(true);
 
     if (dashPinned) {
@@ -1345,6 +1481,7 @@
     liveDash.progressPct = 100;
     liveDash.stage = stage || tUi("stageFail");
     liveDash.errorText = String(errorText || "").slice(0, 140);
+    if (liveDash.dismissed || !liveDash.visible) return;
     scheduleLiveDashboardRender(true);
 
     if (dashPinned) {
@@ -2589,6 +2726,7 @@
     }
     for (const s of copy.mcpServers || []) {
       s.token = await encryptSecretWithPassphrase(s.token, passphrase);
+      s.customHeaders = await encryptSecretWithPassphrase(s.customHeaders, passphrase);
     }
     copy.vaultEnabled = true;
     return copy;
@@ -2606,6 +2744,7 @@
     }
     for (const s of appState.mcpServers || []) {
       s.token = await decryptSecretWithPassphrase(s.token, passphrase);
+      s.customHeaders = await decryptSecretWithPassphrase(s.customHeaders, passphrase);
     }
     vaultSessionPassphrase = passphrase;
   }
@@ -2629,6 +2768,7 @@
       }
       for (const s of copy.mcpServers || []) {
         if (s.token) s.token = "";
+        if (s.customHeaders) s.customHeaders = "";
       }
     }
     return JSON.stringify(copy, null, 2);
@@ -3405,309 +3545,173 @@
   }
 
   // ─────────────────────────────────────────────────────────────
-  // 6-E. 프롬프트 블록 수동 해석·재배치·RisuAI PromptItem 삽입 엔진 & 별도 DOM 패널
+  // 6-E. 자작 MCP 가이드 사이드 패널
   // ─────────────────────────────────────────────────────────────
-  const capturedRequests = [];
-  let blockPanelOpen = false;
-  let selectedRequestId = "";
-  let analyzedState = null; // { requestId, blocks: [...] } — 사용자가 '분석'을 눌러야만 생성됨
+  let mcpGuidePanelOpen = false;
 
-  const RISU_PROMPT_ITEM_TYPES = [
-    { type: "plain", label: "일반 프롬프트 (plain)", desc: "고정 텍스트 + 역할(system/user/bot) + 세부유형(normal/main/globalNote)" },
-    { type: "jailbreak", label: "후행 지시/탈옥 카드 (jailbreak)", desc: "대화 말미 지시문 블록 (PromptItemPlain)" },
-    { type: "authornote", label: "작가의 노트 (authornote)", desc: "장면별 지시문 (innerFormat {{slot}} / defaultText 지원)" },
-    { type: "description", label: "캐릭터 설명 래퍼 (description)", desc: "기존 캐릭터 설명 블록을 innerFormat({{slot}})으로 감싸거나 삽입" },
-    { type: "persona", label: "페르소나 래퍼 (persona)", desc: "사용자 페르소나 블록을 innerFormat({{slot}})으로 감싸거나 삽입" },
-    { type: "lorebook", label: "로어북 래퍼 (lorebook)", desc: "활성 로어북 블록을 innerFormat({{slot}})으로 감싸거나 삽입" },
-    { type: "chatML", label: "Raw ChatML 블록 (chatML)", desc: "<|im_start|>role ... <|im_end|> 다중 메시지 직접 삽입" },
-    { type: "cache", label: "캐시 포인트 마커 (cache)", desc: "프롬프트 캐시 브레이크포인트(cachePoint) 지정" }
+  const MCP_GUIDE_RECIPES = [
+    {
+      id: "memory-graph",
+      num: "1",
+      title: "장기 기억 그래프 MCP",
+      tags: ["기억 영구 저장", "인물 관계·호감도", "컨텍스트 절약"],
+      defaultName: "장기 기억 그래프",
+      defaultUrl: "http://127.0.0.1:8001/mcp",
+      description: "인물 관계, 사건 요약, 호감도, 떡밥을 엔티티·관계 그래프(JSON 파일)로 PC에 저장해 두고 필요할 때만 검색합니다. 긴 대화에서도 설정 붕괴를 막고 프롬프트 토큰을 크게 아낄 수 있습니다.",
+      toolsSummary: "remember_entity · link_characters · recall_memory · update_affection",
+      prompt: [
+        "Python 3.10+용 단일 파일 로컬 MCP 서버 `memory_graph_mcp.py`를 만들어줘.",
+        "",
+        "[요구사항]",
+        "1. 공식 `mcp` SDK의 `FastMCP`를 사용하고 `transport=\"streamable-http\"`, host `127.0.0.1`, port `8001`, 경로 `/mcp`로 실행되게 구성해.",
+        "2. 브라우저(RisuAI)에서 외부 프록시 없이 직접 연결할 수 있도록 CORS 미들웨어(Allow-Origin: *, Allow-Methods: GET, POST, DELETE, OPTIONS, Allow-Headers: *, Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version)를 반드시 포함해.",
+        "3. 데이터는 같은 폴더의 `memory_graph.json` 파일에 UTF-8로 영구 저장해.",
+        "4. 아래 MCP 도구 4개를 구현해:",
+        "   - `remember_entity(name, category, traits, summary)`: 캐릭터/장소/사건 엔티티 생성 또는 병합 갱신",
+        "   - `link_characters(source, relation, target, note)`: 두 엔티티 간 관계·호감도·떡밥 기록",
+        "   - `recall_memory(query, limit=10)`: 이름·카테고리·내용 부분 일치 검색 후 관련 엔티티와 연결 관계 반환",
+        "   - `delete_memory(name)`: 특정 엔티티 및 연관 엣지 정리",
+        "5. 각 도구 파라미터 타입과 docstring을 명확히 작성하고, 파일 상단 주석에 `pip install ...` 설치 명령과 `python memory_graph_mcp.py` 실행법을 적어줘."
+      ].join("\n")
+    },
+    {
+      id: "lorebook-fs",
+      num: "2",
+      title: "로컬 설정집 · 로어북 폴더 읽기 MCP",
+      tags: ["Obsidian · 마크다운", "읽기 전용 보안", "대용량 세계관"],
+      defaultName: "로컬 설정집 로어북",
+      defaultUrl: "http://127.0.0.1:8002/mcp",
+      description: "PC에 모아둔 방대한 세계관 마크다운(Obsidian 등) 파일을 프롬프트에 통째로 넣지 않고, 모델이 키워드·태그로 검색해 필요한 문서만 쏙 뽑아 읽게 합니다.",
+      toolsSummary: "list_lore_files · search_lore · read_lore_doc",
+      prompt: [
+        "Python 3.10+용 단일 파일 로컬 MCP 서버 `lorebook_fs_mcp.py`를 만들어줘.",
+        "",
+        "[요구사항]",
+        "1. `FastMCP` 기반 `streamable-http` 서버(`127.0.0.1:8002/mcp`)로 만들고, 브라우저 직접 연결용 CORS(Allow-Origin: *, Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version)를 내장해.",
+        "2. 환경변수 `LOREBOOK_DIR`(미지정 시 `./lorebook`) 아래의 `.md`, `.txt` 파일만 읽기 전용으로 접근하고, `..` 경로 탈출(Path Traversal)은 철저히 차단해.",
+        "3. 아래 MCP 도구 3개를 구현해:",
+        "   - `list_lore_files(subdir=\"\")`: 하위 폴더 포함 마크다운/텍스트 파일 목록과 크기·제목 반환",
+        "   - `search_lore(keyword, max_hits=10)`: 파일명·본문에서 키워드를 대소문자 무시 검색하고 앞뒤 2줄 스니펫 반환",
+        "   - `read_lore_doc(rel_path, max_chars=8000)`: 지정한 문서 본문을 최대 글자 수 제한과 함께 반환",
+        "4. 파일 수정/삭제 도구 없이 안전한 읽기 전용으로만 구현하고, 설치·실행 안내 주석을 포함해줘."
+      ].join("\n")
+    },
+    {
+      id: "trpg-sqlite",
+      num: "3",
+      title: "TRPG 상태창 · 인벤토리 · SQLite MCP",
+      tags: ["HP/MP · 소지품 DB", "퀘스트 추적", "수치 오류 방지"],
+      defaultName: "TRPG 상태창 DB",
+      defaultUrl: "http://127.0.0.1:8003/mcp",
+      description: "캐릭터의 HP·MP·스탯·소지품·소지금·퀘스트 진행 상태를 실제 SQLite DB에 읽고 기록합니다. 모델이 전투 중 체력이나 아이템 개수를 착각하는 문제를 원천 차단합니다.",
+      toolsSummary: "get_party_status · modify_stat · inventory_update · set_quest",
+      prompt: [
+        "Python 3.10+용 단일 파일 로컬 MCP 서버 `trpg_state_mcp.py`를 만들어줘.",
+        "",
+        "[요구사항]",
+        "1. `FastMCP` 기반 `streamable-http` 서버(`127.0.0.1:8003/mcp`)로 만들고, 브라우저 직접 연결용 CORS(Allow-Origin: *, Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version)를 포함해.",
+        "2. Python 기본 내장 `sqlite3`로 `trpg_state.db` 파일을 생성·관리해(캐릭터 테이블, 인벤토리 테이블, 퀘스트 테이블).",
+        "3. 아래 MCP 도구 4개를 구현해:",
+        "   - `get_party_status(session_id=\"default\")`: 모든 캐릭터 스탯·인벤토리·활성 퀘스트를 깔끔한 JSON으로 반환",
+        "   - `modify_stat(character, hp_delta=0, mp_delta=0, gold_delta=0, note=\"\")`: HP/MP는 0~최대치 범위 내 증감, 골드 증감 처리 후 변경 내역 반환",
+        "   - `inventory_update(character, item_name, delta_qty)`: 아이템 획득/소모(수량 0 이하 시 자동 삭제)",
+        "   - `set_quest(title, status, summary)`: 퀘스트 등록 또는 상태(`active`/`completed`/`failed`) 갱신",
+        "4. 동시 호출에도 안전하게 트랜잭션을 커밋하고, 설치·실행 명령 주석을 달아줘."
+      ].join("\n")
+    },
+    {
+      id: "web-fetch",
+      num: "4",
+      title: "웹 페이지 본문 읽기 MCP",
+      tags: ["URL 본문 추출", "위키 · 자료 참고", "로컬 모델 보강"],
+      defaultName: "웹 본문 읽기",
+      defaultUrl: "http://127.0.0.1:8004/mcp",
+      description: "대화 중 유저가 붙여넣은 URL(위키, 뉴스 기사, 설정 문서 등)의 광고·내비게이션을 걷어내고 핵심 본문만 마크다운으로 읽어옵니다. 자체 웹검색이 없는 모델에도 유용합니다.",
+      toolsSummary: "fetch_webpage_markdown · extract_page_links",
+      prompt: [
+        "Python 3.10+용 단일 파일 로컬 MCP 서버 `web_fetch_mcp.py`를 만들어줘.",
+        "",
+        "[요구사항]",
+        "1. `FastMCP` 기반 `streamable-http` 서버(`127.0.0.1:8004/mcp`)로 만들고, 브라우저 직접 연결용 CORS(Allow-Origin: *, Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version)를 포함해.",
+        "2. `httpx`와 `beautifulsoup4`(또는 `trafilatura`)를 사용해 URL의 HTML을 가져와 본문 텍스트를 마크다운으로 정제해.",
+        "3. 아래 MCP 도구 2개를 구현해:",
+        "   - `fetch_webpage_markdown(url, max_chars=8000)`: `http://`/`https://`만 허용(사설 IP/localhost 대역은 SSRF 차단), 제목과 정제된 본문 반환",
+        "   - `extract_page_links(url, limit=20)`: 페이지 내 주요 링크 제목과 URL 목록 추출",
+        "4. 타임아웃(12초)과 응답 크기 제한(2MB)을 적용하고, 설치·실행 방법을 상단에 적어줘."
+      ].join("\n")
+    },
+    {
+      id: "local-image",
+      num: "5",
+      title: "로컬 이미지 생성 브릿지 MCP (ComfyUI / Stable Diffusion)",
+      tags: ["일러스트 자동 생성", "ComfyUI · A1111", "장면 시각화"],
+      defaultName: "로컬 이미지 브릿지",
+      defaultUrl: "http://127.0.0.1:8005/mcp",
+      description: "장면 묘사 중 모델이 직접 이미지 프롬프트를 작성해 내 PC의 ComfyUI 또는 Automatic1111 WebUI API를 호출하고, 생성된 이미지 경로/URL 또는 메타데이터를 돌려받습니다.",
+      toolsSummary: "generate_scene_image · list_local_checkpoints",
+      prompt: [
+        "Python 3.10+용 단일 파일 로컬 MCP 서버 `local_image_mcp.py`를 만들어줘.",
+        "",
+        "[요구사항]",
+        "1. `FastMCP` 기반 `streamable-http` 서버(`127.0.0.1:8005/mcp`)로 만들고, 브라우저 직접 연결용 CORS(Allow-Origin: *, Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version)를 포함해.",
+        "2. 백엔드 설정은 환경변수 `IMAGE_BACKEND`(`a1111` 또는 `comfyui`, 기본 `a1111`)와 `BACKEND_URL`(기본 `http://127.0.0.1:7860` / ComfyUI `8188`)로 전환할 수 있게 해.",
+        "3. 생성된 이미지는 `./outputs/`에 PNG로 저장하고 파일 경로(또는 정적 URL)와 사용된 seed·크기 메타정보를 반환해(거대한 base64 통째 반환은 피해 컨텍스트 낭비 방지).",
+        "4. 아래 MCP 도구 2개를 구현해:",
+        "   - `generate_scene_image(prompt, negative_prompt=\"\", width=832, height=1216, steps=24)`: 장면 일러스트 생성 요청 후 결과 경로·seed 반환",
+        "   - `list_local_checkpoints()`: 연결된 백엔드에서 사용 가능한 체크포인트 모델 목록 조회",
+        "5. 타임아웃 및 백엔드 미실행 시 친절한 안내 메시지를 반환하고, 설치·실행 안내 주석을 포함해줘."
+      ].join("\n")
+    }
   ];
 
-  function recordCapturedRequest(entry, promptChat) {
-    const rawList = Array.isArray(promptChat)
-      ? promptChat.map((m) => ({
-          role: m?.role || "user",
-          content: sanitizeTextForLog(typeof m?.content === "string" ? m.content : JSON.stringify(m?.content || "")),
-          memo: m?.memo ? String(m.memo) : "",
-          name: m?.name ? String(m.name) : "",
-          cachePoint: Boolean(m?.cachePoint)
-        }))
-      : [];
-    const totalChars = rawList.reduce((acc, m) => acc + (m.content ? m.content.length : 0), 0);
-    const totalEstTokens = rawList.reduce((acc, m) => acc + (m.content ? estimateTokensUniversal(m.content) : 0), 0);
-    const reqObj = {
-      id: "req-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
-      time: formatNowTime(),
-      profileName: entry?.displayName || "Maru Profile",
-      modelId: entry?.modelId || "",
-      rawCount: rawList.length,
-      charCount: totalChars,
-      estTokens: totalEstTokens,
-      rawPromptChat: rawList
-    };
-    capturedRequests.unshift(reqObj);
-    if (capturedRequests.length > 20) capturedRequests.pop();
-    if (!selectedRequestId) selectedRequestId = reqObj.id;
-  }
-
-  function classifyPromptBlockItem(item, index, totalLen, seenCounts) {
-    const role = String(item?.role || "user").toLowerCase();
-    const memo = String(item?.memo || "").trim();
-    const content = typeof item?.content === "string" ? item.content : JSON.stringify(item?.content || "");
-    const lower = content.toLowerCase();
-    let type = "chat";
-    let label = role === "system" ? "시스템 지시 블록 (System)" : role === "assistant" || role === "bot" ? "어시스턴트 응답 턴 (Assistant)" : "사용자 발화 턴 (User)";
-
-    if (item?.cachePoint && !content.trim()) {
-      type = "cache";
-      label = "캐시 포인트 (cache)";
-    } else if (memo) {
-      const ml = memo.toLowerCase();
-      // 사용자 블록 메모(maru:custom:cb-<base36>)는 임의 문자열이 섞이므로 키워드 검사보다 먼저 판정한다.
-      if (ml.includes("maru:custom:")) { type = item?.promptItemType || "plain"; label = item?.name || "추가된 사용자 블록"; }
-      else if (ml.includes("main")) { type = "plain"; label = "메인 프롬프트 (main)"; }
-      else if (ml.includes("description") || ml.includes("desc") || ml.includes("char")) { type = "description"; label = "캐릭터 설명 (description)"; }
-      else if (ml.includes("persona")) { type = "persona"; label = "사용자 페르소나 (persona)"; }
-      else if (ml.includes("lorebook") || ml.includes("world") || /(?:^|[^a-z])wi(?:[^a-z]|$)/.test(ml)) { type = "lorebook"; label = "로어북 / 세계관 (lorebook)"; }
-      else if (ml.includes("author") || ml.includes("anote")) { type = "authornote"; label = "작가의 노트 (authornote)"; }
-      else if (ml.includes("jailbreak") || ml.includes("globalnote") || ml.includes("posthistory")) { type = "jailbreak"; label = "후행 지시/노트 (post-history)"; }
-      else { type = role === "system" ? "plain" : "chat"; label = `메모 블록 (${memo})`; }
-    } else if (role === "system") {
-      if (
-        lower.includes("author's note") ||
-        lower.includes("authors note") ||
-        lower.includes("[author") ||
-        lower.includes("작가의 노트") ||
-        lower.includes("作者ノート") ||
-        lower.includes("オーサーズノート")
-      ) {
-        type = "authornote";
-        label = "작가의 노트 / Author's Note (추정)";
-      } else if (
-        lower.includes("<lore") ||
-        lower.includes("world info") ||
-        lower.includes("lorebook") ||
-        lower.includes("세계관") ||
-        lower.includes("로어북") ||
-        lower.includes("世界観") ||
-        lower.includes("ロアブック")
-      ) {
-        type = "lorebook";
-        label = "로어북 / World Info (추정)";
-      } else if (
-        lower.includes("persona") ||
-        lower.includes("user profile") ||
-        lower.includes("페르소나") ||
-        lower.includes("ペルソナ")
-      ) {
-        type = "persona";
-        label = "페르소나 / Persona (추정)";
-      } else if (
-        lower.includes("character description") ||
-        lower.includes("<character") ||
-        lower.includes("캐릭터 설정") ||
-        lower.includes("キャラクター設定")
-      ) {
-        type = "description";
-        label = "캐릭터 설명 / Character (추정)";
-      } else if (index === 0) {
-        type = "plain";
-        label = "메인 시스템 프롬프트 (#1)";
-      } else {
-        type = "plain";
-        label = `시스템 프롬프트 (#${index + 1})`;
-      }
-    } else if (index === totalLen - 1 && role === "user") {
-      type = "chat";
-      label = "마지막 사용자 요청 (Last User)";
-    }
-
-    const baseKey = memo
-      ? `memo:${memo}`
-      : index === totalLen - 1 && role === "user"
-        ? "role:user#last"
-        : `${type}:${role}`;
-    seenCounts[baseKey] = (seenCounts[baseKey] || 0) + 1;
-    const blockKey = seenCounts[baseKey] === 1 ? baseKey : `${baseKey}#${seenCounts[baseKey]}`;
-
-    return {
-      blockKey,
-      index,
-      type,
-      role,
-      memo,
-      label,
-      charCount: content.length,
-      estTokens: content ? estimateTokensUniversal(content) : 0,
-      preview: content.replace(/\s+/g, " ").trim().slice(0, 110) || "(빈 내용 / 마커)",
-      content
-    };
-  }
-
-  function analyzePromptBlocks(rawPromptChat) {
-    const list = Array.isArray(rawPromptChat) ? rawPromptChat : [];
-    const seenCounts = {};
-    return list.map((item, idx) => classifyPromptBlockItem(item, idx, list.length, seenCounts));
-  }
-
-  function parseChatMLToMessages(rawText, memoTag) {
-    const out = [];
-    const re = /<\|im_start\|>\s*(system|user|assistant|bot)\s*\n?([\s\S]*?)(?:<\|im_end\|>|$)/gi;
-    let m;
-    while ((m = re.exec(String(rawText || ""))) !== null) {
-      const r = m[1].toLowerCase() === "bot" ? "assistant" : m[1].toLowerCase();
-      const body = (m[2] || "").trim();
-      if (body) out.push({ role: r, content: body, memo: memoTag });
-    }
-    if (out.length === 0 && String(rawText || "").trim()) {
-      out.push({ role: "system", content: String(rawText).trim(), memo: memoTag });
-    }
-    return out;
-  }
-
-  function buildMessagesFromRisuPromptItem(cb) {
-    const memoTag = `maru:custom:${cb.id}`;
-    const mappedRole = cb.role === "bot" ? "assistant" : (cb.role || "system");
-    if (cb.type === "chatML") {
-      return parseChatMLToMessages(cb.text || "", memoTag);
-    }
-    if (cb.type === "cache") {
-      return [{ role: mappedRole === "all" ? "system" : mappedRole, content: "", cachePoint: true, memo: memoTag, name: cb.name || "cache" }];
-    }
-    const textBody = cb.innerFormat && cb.innerFormat.includes("{{slot}}")
-      ? cb.innerFormat.replace(/\{\{slot\}\}/g, cb.text || cb.defaultText || "")
-      : (cb.text || cb.defaultText || "");
-    if (!textBody.trim()) return [];
-    return [{ role: mappedRole, content: textBody, memo: memoTag, name: cb.name || cb.type, promptItemType: cb.type }];
-  }
-
-  function applyPromptBlockAssembly(rawPromptChat, rules) {
-    if (!Array.isArray(rawPromptChat) || !rules || rules.enabled === false) return rawPromptChat;
-    const orderedKeys = Array.isArray(rules.orderedKeys) ? rules.orderedKeys : [];
-    const customBlocks = Array.isArray(rules.customBlocks) ? rules.customBlocks.filter((b) => b && b.enabled !== false) : [];
-    if (orderedKeys.length === 0 && customBlocks.length === 0) return rawPromptChat;
-
-    const seenCounts = {};
-    let items = rawPromptChat.map((msg, idx) => {
-      const meta = classifyPromptBlockItem(msg, idx, rawPromptChat.length, seenCounts);
-      return { key: meta.blockKey, type: meta.type, msg: { ...msg } };
-    });
-
-    // 1. innerFormat 래퍼형 RisuAI PromptItem (description / persona / lorebook / authornote) 적용
-    const remainingCustom = [];
-    for (const cb of customBlocks) {
-      if (["description", "persona", "lorebook", "authornote"].includes(cb.type) && cb.innerFormat && cb.innerFormat.includes("{{slot}}") && cb.wrapExisting) {
-        const target = items.find((it) => it.type === cb.type);
-        if (target && typeof target.msg.content === "string") {
-          target.msg.content = cb.innerFormat.replace(/\{\{slot\}\}/g, target.msg.content);
-          continue;
-        }
-      }
-      remainingCustom.push(cb);
-    }
-
-    // 2. 저장된 블록 순서(orderedKeys) 인식 및 재배치
-    if (orderedKeys.length > 0) {
-      const rankMap = new Map();
-      orderedKeys.forEach((k, i) => rankMap.set(k, i));
-      const matched = [];
-      const unmatched = [];
-      items.forEach((it, origIdx) => {
-        if (rankMap.has(it.key)) matched.push({ it, rank: rankMap.get(it.key), origIdx });
-        else unmatched.push({ it, origIdx });
-      });
-      matched.sort((a, b) => a.rank - b.rank || a.origIdx - b.origIdx);
-      // 원래 matched가 차지하던 슬롯에 새 순서로 재배치하여 미지정 블록들의 상대 위치 보존
-      const nextItems = [...items];
-      const matchedSlots = [];
-      items.forEach((it, idx) => {
-        if (rankMap.has(it.key)) matchedSlots.push(idx);
-      });
-      matchedSlots.forEach((slotIdx, i) => {
-        if (matched[i]) nextItems[slotIdx] = matched[i].it;
-      });
-      items = nextItems;
-    }
-
-    // 3. 원하는 위치(top / bottom / before:<key> / after:<key>)에 추가 블록 삽입
-    for (const cb of remainingCustom) {
-      const builtMsgs = buildMessagesFromRisuPromptItem(cb).map((m, idx) => ({
-        key: `custom:${cb.id}:${idx}`,
-        type: cb.type,
-        msg: m
-      }));
-      if (builtMsgs.length === 0) continue;
-      const anchor = String(cb.anchor || "bottom");
-      if (anchor === "top") {
-        items.unshift(...builtMsgs);
-      } else if (anchor === "bottom") {
-        items.push(...builtMsgs);
-      } else if (anchor.startsWith("before:")) {
-        const targetKey = anchor.slice(7);
-        const pos = items.findIndex((it) => it.key === targetKey);
-        if (pos >= 0) items.splice(pos, 0, ...builtMsgs);
-        else items.push(...builtMsgs);
-      } else if (anchor.startsWith("after:")) {
-        const targetKey = anchor.slice(6);
-        const pos = items.findIndex((it) => it.key === targetKey);
-        if (pos >= 0) items.splice(pos + 1, 0, ...builtMsgs);
-        else items.push(...builtMsgs);
-      } else {
-        items.push(...builtMsgs);
-      }
-    }
-
-    return items.map((it) => it.msg);
-  }
-
-  function ensureBlockPanelBackdrop() {
+  function ensureMcpGuideBackdrop() {
     const doc = RisuBridge.getDoc();
-    let backdrop = doc.getElementById("maru-block-studio-backdrop");
+    let backdrop = doc.getElementById("maru-mcp-guide-backdrop");
     if (!backdrop) {
       backdrop = doc.createElement("div");
-      backdrop.id = "maru-block-studio-backdrop";
-      backdrop.style.cssText = "position:fixed;inset:0;z-index:2147482999;background:rgba(28,21,16,0.42);backdrop-filter:blur(2px);display:none;";
-      backdrop.addEventListener("click", closeBlockStudioPanel);
+      backdrop.id = "maru-mcp-guide-backdrop";
+      backdrop.style.cssText = "position:fixed;inset:0;z-index:2147483001;background:rgba(28,21,16,0.42);backdrop-filter:blur(2px);display:none;";
+      backdrop.addEventListener("click", closeMcpGuidePanel);
       (doc.body || doc.documentElement).appendChild(backdrop);
     }
     return backdrop;
   }
 
-  function ensureBlockPanelRoot() {
+  function ensureMcpGuidePanelRoot() {
     const doc = RisuBridge.getDoc();
-    ensureBlockPanelBackdrop();
-    let host = doc.getElementById("maru-block-studio-panel");
+    ensureMcpGuideBackdrop();
+    let host = doc.getElementById("maru-mcp-guide-panel");
     if (!host) {
       host = doc.createElement("div");
-      host.id = "maru-block-studio-panel";
+      host.id = "maru-mcp-guide-panel";
       host.className = "maru-panel";
-      host.style.cssText = "position:fixed;top:0;right:0;bottom:0;width:min(680px,96vw);z-index:2147483000;background:var(--maru-bg);color:var(--maru-ink);border-left:1px solid var(--maru-line);box-shadow:-12px 0 40px rgba(38,24,14,.22);display:none;flex-direction:column;font-family:-apple-system,BlinkMacSystemFont,'Pretendard',sans-serif;";
+      host.style.cssText = "position:fixed;top:0;right:0;bottom:0;width:min(700px,96vw);z-index:2147483002;background:var(--maru-bg);color:var(--maru-ink);border-left:1px solid var(--maru-line);box-shadow:-12px 0 40px rgba(38,24,14,.22);display:none;flex-direction:column;font-family:-apple-system,BlinkMacSystemFont,'Pretendard',sans-serif;";
       (doc.body || doc.documentElement).appendChild(host);
     }
     return host;
   }
 
-  function openBlockStudioPanel() {
-    blockPanelOpen = true;
+  function openMcpGuidePanel() {
+    mcpGuidePanelOpen = true;
     if (isApi3) RisuBridge.showFullscreen();
-    renderBlockStudioPanel();
+    renderMcpGuidePanel();
   }
 
-  function closeBlockStudioPanel() {
-    blockPanelOpen = false;
+  function closeMcpGuidePanel() {
+    mcpGuidePanelOpen = false;
     const doc = RisuBridge.getDoc();
-    const host = doc.getElementById("maru-block-studio-panel");
+    const host = doc.getElementById("maru-mcp-guide-panel");
     if (host) host.style.display = "none";
-    const backdrop = doc.getElementById("maru-block-studio-backdrop");
+    const backdrop = doc.getElementById("maru-mcp-guide-backdrop");
     if (backdrop) backdrop.style.display = "none";
   }
 
-  function renderBlockStudioPanel() {
+  function renderMcpGuidePanel() {
     injectStyles();
     const doc = RisuBridge.getDoc();
-    const host = ensureBlockPanelRoot();
-    const backdrop = doc.getElementById("maru-block-studio-backdrop");
-    if (!blockPanelOpen) {
+    const host = ensureMcpGuidePanelRoot();
+    const backdrop = doc.getElementById("maru-mcp-guide-backdrop");
+    if (!mcpGuidePanelOpen) {
       host.style.display = "none";
       if (backdrop) backdrop.style.display = "none";
       return;
@@ -3715,191 +3719,74 @@
     if (backdrop) backdrop.style.display = "block";
     host.style.display = "flex";
 
-    const rules = appState.promptBlockRules || { enabled: true, orderedKeys: [], customBlocks: [] };
-    const reqOpts = capturedRequests.length === 0
-      ? `<option value="">수집된 요청이 아직 없어요 (채팅을 1회 이상 보내면 표시됩니다)</option>`
-      : capturedRequests.map((r) => `<option value="${escapeHtml(r.id)}" ${selectedRequestId === r.id ? "selected" : ""}>[${escapeHtml(r.time)}] ${escapeHtml(r.profileName)} · 메시지 ${r.rawCount}개 (${r.charCount.toLocaleString()}자)</option>`).join("");
-
-    const analyzedBlocks = analyzedState && analyzedState.requestId === selectedRequestId ? analyzedState.blocks : null;
-    const anchorOpts = [
-      `<option value="top">맨 앞 (Top)</option>`,
-      `<option value="bottom" selected>맨 뒤 (Bottom)</option>`,
-      ...(analyzedBlocks || []).flatMap((b) => [
-        `<option value="before:${escapeHtml(b.blockKey)}">[앞에 삽입] ${escapeHtml(b.label)} (${escapeHtml(b.blockKey)})</option>`,
-        `<option value="after:${escapeHtml(b.blockKey)}">[뒤에 삽입] ${escapeHtml(b.label)} (${escapeHtml(b.blockKey)})</option>`
-      ])
-    ].join("");
-
-    const blocksHtml = !analyzedBlocks
-      ? `<div style="padding:18px;text-align:center;background:var(--maru-surface);border:1px dashed var(--maru-line-strong);border-radius:12px;font-size:12.5px;color:var(--maru-muted);">자동 분석을 수행하지 않습니다. 위에서 원하는 요청을 선택한 뒤 <b>'🔍 선택한 요청 분석하기'</b> 버튼을 눌러 구조화된 블록을 확인하세요.</div>`
-      : analyzedBlocks.map((b, idx) => `
-          <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:5px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-              <div style="font-size:12.5px;font-weight:700;">#${idx + 1} ${escapeHtml(b.label)} <span style="font-family:monospace;font-size:11px;background:var(--maru-accent-soft);color:var(--maru-accent-ink);padding:2px 6px;border-radius:999px;">${escapeHtml(b.type)} · ${escapeHtml(b.role)}</span></div>
-              <div style="display:flex;gap:4px;">
-                <button type="button" data-blk-move="top:${idx}" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⏫</button>
-                <button type="button" data-blk-move="up:${idx}" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⬆️</button>
-                <button type="button" data-blk-move="down:${idx}" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⬇️</button>
-                <button type="button" data-blk-move="bottom:${idx}" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;">⏬</button>
-              </div>
-            </div>
-            <div style="font-size:11px;color:var(--maru-muted);font-family:monospace;">인식 키: ${escapeHtml(b.blockKey)} · 약 ${b.estTokens} tok (${b.charCount}자)</div>
-            <div style="font-size:11.8px;color:var(--maru-ink-2);background:var(--maru-wash);padding:6px 8px;border-radius:8px;">${escapeHtml(b.preview)}</div>
+    const cardsHtml = MCP_GUIDE_RECIPES.map((r) => `
+      <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+          <div>
+            <div style="font-size:14px;font-weight:800;color:var(--maru-ink);">${escapeHtml(r.num)}. ${escapeHtml(r.title)}</div>
+            <div style="font-size:11.2px;font-family:var(--maru-mono);color:var(--maru-accent-ink);margin-top:2px;">${escapeHtml(r.defaultUrl)} · ${escapeHtml(r.toolsSummary)}</div>
           </div>
-        `).join("");
-
-    const customListHtml = (rules.customBlocks || []).length === 0
-      ? `<div style="font-size:11.8px;color:var(--maru-muted);">추가된 RisuAI PromptItem 블록이 아직 없어요.</div>`
-      : rules.customBlocks.map((cb, idx) => `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:10px;padding:8px 10px;font-size:12px;">
-            <div>
-              <b>${escapeHtml(cb.name || cb.type)}</b> <span style="font-family:monospace;font-size:10.5px;background:var(--maru-ok-soft);color:var(--maru-ok);padding:1px 6px;border-radius:999px;">${escapeHtml(cb.type)} · ${escapeHtml(cb.role)}</span>
-              <div style="font-size:11px;color:var(--maru-muted);margin-top:2px;">위치: ${escapeHtml(cb.anchor || "bottom")}</div>
-            </div>
-            <button type="button" data-del-custom-blk="${idx}" style="border:none;background:var(--maru-danger-soft);color:var(--maru-danger);border-radius:7px;padding:4px 8px;font-size:11px;font-weight:700;cursor:pointer;">삭제</button>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;">
+            ${(r.tags || []).map((t) => `<span style="font-size:10.5px;background:var(--maru-soft);color:var(--maru-ink-3);padding:2px 7px;border-radius:999px;font-weight:700;">${escapeHtml(t)}</span>`).join("")}
           </div>
-        `).join("");
+        </div>
+        <div style="font-size:12.2px;color:var(--maru-ink-2);line-height:1.55;">${escapeHtml(r.description)}</div>
+        <pre style="margin:0;padding:10px 12px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:10px;font-size:11.2px;line-height:1.5;color:var(--maru-ink-2);white-space:pre-wrap;word-break:break-word;max-height:210px;overflow:auto;">${escapeHtml(r.prompt)}</pre>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+          <button type="button" class="maru-btn-soft" data-fill-mcp-guide-url="${escapeHtml(r.id)}">마루에 URL 채우기</button>
+          <button type="button" class="maru-btn" style="min-height:32px;padding:0 12px;font-size:12px;" data-copy-mcp-prompt="${escapeHtml(r.id)}">프롬프트 복사</button>
+        </div>
+      </div>
+    `).join("");
 
     host.innerHTML = `
       <div style="padding:14px 18px;border-bottom:1px solid var(--maru-line);background:var(--maru-surface);display:flex;justify-content:space-between;align-items:center;gap:10px;">
         <div>
-          <div style="font-size:15px;font-weight:800;">프롬프트 블록 해석·조립 별도 패널</div>
-          <div style="font-size:11.5px;color:var(--maru-muted);">특정 요청을 선택해 수동 분석하고, 조립 시 블록 위치 이동 및 RisuAI PromptItem 블록을 삽입합니다.</div>
+          <div style="font-size:15.5px;font-weight:800;">자작 MCP 가이드 (롤플 · 창작 · TRPG 전용)</div>
+          <div style="font-size:11.5px;color:var(--maru-muted);margin-top:2px;">외부 브릿지 터미널 없이 <b>Streamable HTTP + CORS 내장</b> 서버를 AI에게 바로 만들어 달라고 요청해 보세요.</div>
         </div>
-        <button type="button" id="maru-bp-close" style="border:1px solid var(--maru-line-strong);background:var(--maru-surface);border-radius:9px;padding:6px 11px;font-size:12px;font-weight:700;cursor:pointer;">닫기 ✕</button>
+        <button type="button" id="maru-mg-close" class="maru-btn-soft">닫기 ✕</button>
       </div>
-      <div style="padding:16px 18px;overflow:auto;flex:1;display:flex;flex-direction:column;gap:14px;">
-        <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:14px;padding:12px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer;">
-              <input type="checkbox" id="maru-bp-enabled" ${rules.enabled !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
-              <span>프롬프트 조립 시 블록 이동·삽입 규칙 적용</span>
-            </label>
-            <button type="button" id="maru-bp-reset-order" style="border:1px solid var(--maru-line-strong);background:var(--maru-wash);border-radius:8px;padding:4px 9px;font-size:11.5px;cursor:pointer;">순서 규칙 초기화</button>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <select id="maru-bp-req-select" style="flex:1 1 240px;padding:7px 10px;border:1px solid var(--maru-line-strong);border-radius:9px;font-size:12px;background:var(--maru-surface);">${reqOpts}</select>
-            <button type="button" id="maru-bp-analyze-btn" style="border:none;background:var(--maru-accent);color:#fff;border-radius:9px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">선택한 요청 분석하기</button>
-          </div>
+      <div style="padding:16px 18px;overflow:auto;flex:1;display:flex;flex-direction:column;gap:12px;">
+        <div style="background:var(--maru-accent-wash);border:1px solid var(--maru-accent-line);border-radius:12px;padding:11px 13px;font-size:12px;line-height:1.6;color:var(--maru-ink-2);">
+          <b>사용 순서:</b> ① 원하는 레시피의 <b>「프롬프트 복사」</b> 클릭 → ② AI에게 붙여넣어 Python 파일 생성 및 실행(<code>python xxx_mcp.py</code>) → ③ <b>「마루에 URL 채우기」</b> 후 <b>+ MCP 서버 추가</b> 클릭!
+          <div style="font-size:11.2px;color:var(--maru-muted);margin-top:3px;">※ 이미 기존 <code>stdio</code> 방식 MCP가 있다면 PC에서 <code>npx -y supergateway --stdio "..." --outputTransport streamableHttp --port 8000 --cors</code>로도 HTTP 변환이 가능합니다.</div>
         </div>
-
-        <div style="display:flex;flex-direction:column;gap:8px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <div style="font-size:13px;font-weight:800;">구조화된 프롬프트 블록</div>
-            ${analyzedBlocks ? `<button type="button" id="maru-bp-save-order" style="border:none;background:var(--maru-ink);color:#fff;border-radius:8px;padding:5px 11px;font-size:11.5px;font-weight:700;cursor:pointer;">현재 배치를 조립 규칙으로 저장</button>` : ""}
-          </div>
-          ${blocksHtml}
-        </div>
-
-        <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;">
-          <div style="font-size:13px;font-weight:800;">RisuAI 방식 프롬프트 블록 추가 (PromptItem)</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-            <select id="maru-bp-add-type" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;">
-              ${RISU_PROMPT_ITEM_TYPES.map((t) => `<option value="${t.type}">${escapeHtml(t.label)}</option>`).join("")}
-            </select>
-            <select id="maru-bp-add-role" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;">
-              <option value="system">role: system</option>
-              <option value="user">role: user</option>
-              <option value="bot">role: bot (assistant)</option>
-            </select>
-            <input id="maru-bp-add-name" placeholder="블록 이름 (예: 문체 강조 노트)" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;" />
-            <select id="maru-bp-add-type2" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;">
-              <option value="normal">type2: normal</option>
-              <option value="main">type2: main</option>
-              <option value="globalNote">type2: globalNote</option>
-            </select>
-          </div>
-          <select id="maru-bp-add-anchor" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;">${anchorOpts}</select>
-          <input id="maru-bp-add-inner" placeholder="선택 innerFormat (예: <note>{{slot}}</note> — description/persona/lorebook/authornote 래핑)" style="padding:7px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;" />
-          <textarea id="maru-bp-add-text" rows="3" placeholder="삽입할 프롬프트 본문 (chatML 선택 시 <|im_start|>system ... <|im_end|> 형식 지원)" style="padding:8px;border:1px solid var(--maru-line-strong);border-radius:8px;font-size:12px;font-family:monospace;"></textarea>
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <label style="display:flex;align-items:center;gap:5px;font-size:11.5px;cursor:pointer;">
-              <input type="checkbox" id="maru-bp-add-wrap" style="accent-color:var(--maru-accent);" />
-              <span>기존 동일 타입 블록을 innerFormat({{slot}})으로 감싸기</span>
-            </label>
-            <button type="button" id="maru-bp-add-btn" style="border:none;background:var(--maru-accent);color:#fff;border-radius:8px;padding:7px 14px;font-size:12px;font-weight:700;cursor:pointer;">+ 블록 삽입 규칙 추가</button>
-          </div>
-          <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">${customListHtml}</div>
-        </div>
+        ${cardsHtml}
       </div>
     `;
 
-    host.querySelector("#maru-bp-close")?.addEventListener("click", closeBlockStudioPanel);
-    host.querySelector("#maru-bp-req-select")?.addEventListener("change", (e) => {
-      selectedRequestId = e.currentTarget.value;
-      // 수동 분석 원칙: 요청을 바꾸기만 해서는 자동 분석하지 않음
-      if (analyzedState && analyzedState.requestId !== selectedRequestId) analyzedState = null;
-      renderBlockStudioPanel();
-    });
-    host.querySelector("#maru-bp-analyze-btn")?.addEventListener("click", () => {
-      const target = capturedRequests.find((r) => r.id === selectedRequestId) || capturedRequests[0];
-      if (!target) return;
-      selectedRequestId = target.id;
-      const assembled = applyPromptBlockAssembly(target.rawPromptChat, appState.promptBlockRules);
-      analyzedState = { requestId: target.id, blocks: analyzePromptBlocks(assembled) };
-      renderBlockStudioPanel();
-    });
-    host.querySelector("#maru-bp-enabled")?.addEventListener("change", async (e) => {
-      appState.promptBlockRules.enabled = e.currentTarget.checked;
-      await saveStateAndRegister();
-    });
-    host.querySelector("#maru-bp-reset-order")?.addEventListener("click", async () => {
-      appState.promptBlockRules.orderedKeys = [];
-      await saveStateAndRegister();
-      renderBlockStudioPanel();
-    });
-    host.querySelectorAll("[data-blk-move]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (!analyzedState) return;
-        const [dir, rawIdx] = btn.getAttribute("data-blk-move").split(":");
-        const idx = Number(rawIdx);
-        const arr = analyzedState.blocks;
-        if (idx < 0 || idx >= arr.length) return;
-        const [moved] = arr.splice(idx, 1);
-        if (dir === "top") arr.unshift(moved);
-        else if (dir === "bottom") arr.push(moved);
-        else if (dir === "up") arr.splice(Math.max(0, idx - 1), 0, moved);
-        else if (dir === "down") arr.splice(Math.min(arr.length, idx + 1), 0, moved);
-        renderBlockStudioPanel();
-      });
-    });
-    host.querySelector("#maru-bp-save-order")?.addEventListener("click", async () => {
-      if (!analyzedState) return;
-      appState.promptBlockRules.orderedKeys = analyzedState.blocks.map((b) => b.blockKey);
-      await saveStateAndRegister();
-      renderBlockStudioPanel();
-    });
-    host.querySelector("#maru-bp-add-btn")?.addEventListener("click", async () => {
-      const type = host.querySelector("#maru-bp-add-type")?.value || "plain";
-      const role = host.querySelector("#maru-bp-add-role")?.value || "system";
-      const type2 = host.querySelector("#maru-bp-add-type2")?.value || "normal";
-      const name = host.querySelector("#maru-bp-add-name")?.value?.trim() || `${type} 블록`;
-      const anchor = host.querySelector("#maru-bp-add-anchor")?.value || "bottom";
-      const innerFormat = host.querySelector("#maru-bp-add-inner")?.value?.trim() || "";
-      const text = host.querySelector("#maru-bp-add-text")?.value || "";
-      const wrapExisting = Boolean(host.querySelector("#maru-bp-add-wrap")?.checked);
-      if (type !== "cache" && !text.trim() && !innerFormat.trim()) return;
-      appState.promptBlockRules.customBlocks.push({
-        id: "cb-" + Date.now().toString(36),
-        enabled: true,
-        type,
-        type2,
-        role,
-        name,
-        anchor,
-        innerFormat,
-        text,
-        wrapExisting
-      });
-      await saveStateAndRegister();
-      renderBlockStudioPanel();
-    });
-    host.querySelectorAll("[data-del-custom-blk]").forEach((btn) => {
+    host.querySelector("#maru-mg-close")?.addEventListener("click", closeMcpGuidePanel);
+    host.querySelectorAll("[data-copy-mcp-prompt]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const idx = Number(btn.getAttribute("data-del-custom-blk"));
-        appState.promptBlockRules.customBlocks.splice(idx, 1);
-        await saveStateAndRegister();
-        renderBlockStudioPanel();
+        const id = btn.getAttribute("data-copy-mcp-prompt");
+        const recipe = MCP_GUIDE_RECIPES.find((x) => x.id === id);
+        if (!recipe) return;
+        try {
+          await copyTextSmart(recipe.prompt);
+          const prev = btn.textContent;
+          btn.textContent = "✔ 복사됨!";
+          setTimeout(() => { btn.textContent = prev; }, 1400);
+        } catch {}
+      });
+    });
+    host.querySelectorAll("[data-fill-mcp-guide-url]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-fill-mcp-guide-url");
+        const recipe = MCP_GUIDE_RECIPES.find((x) => x.id === id);
+        if (!recipe) return;
+        mcpSectionOpen = true;
+        uiTopTab = "profiles";
+        closeMcpGuidePanel();
+        renderUi();
+        const root = RisuBridge.getMountRoot();
+        const nameEl = root.querySelector("#maru-mcp-name");
+        const urlEl = root.querySelector("#maru-mcp-url");
+        if (nameEl) nameEl.value = recipe.defaultName;
+        if (urlEl) {
+          urlEl.value = recipe.defaultUrl;
+          urlEl.focus();
+        }
       });
     });
   }
@@ -4029,6 +3916,331 @@
   // 매 턴 discoverMcpTools를 호출하고, 마지막 성공 시각을 캐싱해 불필요한 왕복을 줄인다.
   const mcpDiscoveryCache = { at: 0, tools: [], failedServers: [] };
   const MCP_DISCOVERY_TTL_MS = 60000;
+  const MCP_SESSION_TTL_MS = 20 * 60 * 1000;
+  const mcpSessionCache = new Map();
+  const mcpServerStatus = new Map();
+  let mcpSectionOpen = false;
+
+  const MCP_QUICK_TEMPLATES = [
+    {
+      id: "deepwiki",
+      label: "DeepWiki (무료·무인증)",
+      name: "DeepWiki",
+      url: "https://mcp.deepwiki.com/mcp",
+      tokenPlaceholder: "인증 불필요 (비워두기)",
+      headersHint: ""
+    },
+    {
+      id: "context7",
+      label: "Context7 (공식 개발문서)",
+      name: "Context7",
+      url: "https://mcp.context7.com/mcp",
+      tokenPlaceholder: "선택 Bearer 또는 아래 커스텀 헤더",
+      headersHint: "CONTEXT7_API_KEY: "
+    },
+    {
+      id: "tavily",
+      label: "Tavily (실시간 웹검색)",
+      name: "Tavily 웹검색",
+      url: "https://mcp.tavily.com/mcp/?tavilyApiKey=YOUR_TAVILY_KEY",
+      tokenPlaceholder: "URL 쿼리에 키 입력",
+      headersHint: ""
+    },
+    {
+      id: "exa",
+      label: "Exa (시맨틱 검색)",
+      name: "Exa 검색",
+      url: "https://mcp.exa.ai/mcp",
+      tokenPlaceholder: "선택 API 키",
+      headersHint: ""
+    },
+    {
+      id: "github",
+      label: "GitHub MCP (PAT)",
+      name: "GitHub MCP",
+      url: "https://api.githubcopilot.com/mcp/",
+      tokenPlaceholder: "GitHub Personal Access Token",
+      headersHint: ""
+    },
+    {
+      id: "local-diy",
+      label: "로컬 자작 MCP (127.0.0.1)",
+      name: "내 자작 MCP",
+      url: "http://127.0.0.1:8001/mcp",
+      tokenPlaceholder: "선택 Bearer 토큰",
+      headersHint: ""
+    }
+  ];
+
+  function parseMcpCustomHeaders(raw) {
+    const out = {};
+    for (const line of String(raw || "").split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const sep = trimmed.indexOf(":");
+      if (sep <= 0) continue;
+      const key = trimmed.slice(0, sep).trim();
+      const val = trimmed.slice(sep + 1).trim();
+      if (!key || !val || !/^[A-Za-z0-9_-]+$/.test(key)) continue;
+      out[key] = val;
+    }
+    return out;
+  }
+
+  function readHeaderCaseInsensitive(headers, targetName) {
+    if (!headers || !targetName) return "";
+    if (typeof headers.get === "function") {
+      return headers.get(targetName) || headers.get(targetName.toLowerCase()) || "";
+    }
+    const needle = targetName.toLowerCase();
+    for (const [k, v] of Object.entries(headers)) {
+      if (String(k).toLowerCase() === needle) return String(v ?? "");
+    }
+    return "";
+  }
+
+  function parseMcpJsonRpcPayload(rawText, expectedId = null) {
+    const text = String(rawText || "").trim();
+    if (!text) return {};
+    if (text.startsWith("event:") || /(?:^|\n)data:\s*/.test(text)) {
+      const parsed = [];
+      for (const line of text.split(/\r?\n/)) {
+        if (!line.startsWith("data:")) continue;
+        const body = line.slice(5).trim();
+        if (!body || body === "[DONE]") continue;
+        try {
+          parsed.push(JSON.parse(body));
+        } catch {}
+      }
+      if (parsed.length > 0) {
+        if (expectedId !== null && expectedId !== undefined) {
+          const exact = parsed.find((item) => item && item.id === expectedId);
+          if (exact) return exact;
+        }
+        const withOutcome = [...parsed].reverse().find((item) => item && (item.result !== undefined || item.error !== undefined));
+        return withOutcome || parsed[parsed.length - 1];
+      }
+    }
+    return JSON.parse(text);
+  }
+
+  function mcpServerKey(srv) {
+    return `${String(srv?.url || "").trim()}||${String(srv?.token || "").trim()}||${String(srv?.customHeaders || "").trim()}`;
+  }
+
+  function buildMcpRequestHeaders(srv, session = null) {
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      ...parseMcpCustomHeaders(srv?.customHeaders)
+    };
+    const hasAuth = Object.keys(headers).some((k) => k.toLowerCase() === "authorization");
+    if (!hasAuth && srv?.token?.trim()) {
+      headers.Authorization = `Bearer ${srv.token.trim()}`;
+    }
+    if (session?.sessionId) {
+      headers["Mcp-Session-Id"] = session.sessionId;
+    }
+    if (session?.protocolVersion) {
+      headers["MCP-Protocol-Version"] = session.protocolVersion;
+    }
+    return headers;
+  }
+
+  async function mcpSmartFetch(url, init, signal) {
+    const preferProxy = Boolean(appState.useRisuProxyFallback);
+    try {
+      const res = await RisuBridge.smartFetch(url, { ...init, signal }, preferProxy);
+      return { res, usedProxy: preferProxy };
+    } catch (err) {
+      if (preferProxy || signal?.aborted) throw err;
+      // 브라우저 CORS 차단·네트워크 오류 시 외부 프록시 터미널 없이 RisuAI 내장 프록시 경로로 1회 자동 전환
+      const res = await RisuBridge.smartFetch(url, { ...init, signal }, true);
+      return { res, usedProxy: true };
+    }
+  }
+
+  async function initializeMcpSession(srv, signal, forceNew = false) {
+    const key = mcpServerKey(srv);
+    const cached = !forceNew ? mcpSessionCache.get(key) : null;
+    if (cached && Date.now() - cached.at < MCP_SESSION_TTL_MS) {
+      return { session: cached, usedProxy: Boolean(cached.usedProxy) };
+    }
+
+    const url = String(srv?.url || "").trim();
+    const { res, usedProxy } = await mcpSmartFetch(
+      url,
+      {
+        method: "POST",
+        headers: buildMcpRequestHeaders(srv, null),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "maru-init",
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "maru-provider-hub", version: "0.2.11" }
+          }
+        })
+      },
+      signal
+    );
+
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(`HTTP ${res.status} 인증 오류 (토큰 또는 커스텀 헤더를 확인하세요)`);
+    }
+
+    const raw = typeof res.text === "function" ? await res.text() : "";
+    let payload = null;
+    try {
+      payload = raw ? parseMcpJsonRpcPayload(raw, "maru-init") : {};
+    } catch {
+      payload = null;
+    }
+
+    if (res.status === 404 || res.status === 405 || payload?.error?.code === -32601) {
+      const statelessSession = { sessionId: "", protocolVersion: "", stateless: true, usedProxy, at: Date.now() };
+      mcpSessionCache.set(key, statelessSession);
+      return { session: statelessSession, usedProxy };
+    }
+
+    if (res.status >= 400 || payload?.error) {
+      const msg = payload?.error?.message || payload?.error?.code || `HTTP ${res.status}`;
+      throw new Error(String(msg));
+    }
+
+    const sessionId = readHeaderCaseInsensitive(res.headers, "mcp-session-id").trim();
+    const protocolVersion =
+      String(payload?.result?.protocolVersion || readHeaderCaseInsensitive(res.headers, "mcp-protocol-version") || "2025-03-26").trim();
+    const session = { sessionId, protocolVersion, stateless: !sessionId, usedProxy, at: Date.now() };
+    mcpSessionCache.set(key, session);
+
+    // Streamable HTTP 표준 핸드셰이크 완료 알림 (일부 서버가 미지원이어도 무시)
+    try {
+      await mcpSmartFetch(
+        url,
+        {
+          method: "POST",
+          headers: buildMcpRequestHeaders(srv, session),
+          body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })
+        },
+        signal
+      );
+    } catch {}
+
+    return { session, usedProxy };
+  }
+
+  async function fetchMcpServerTools(srv, signal, forceRefresh = false) {
+    const key = mcpServerKey(srv);
+    const prevTools = mcpServerStatus.get(key)?.tools || [];
+    const url = String(srv?.url || "").trim();
+    try {
+      let { session, usedProxy } = await initializeMcpSession(srv, signal, forceRefresh);
+      let listCall = await mcpSmartFetch(
+        url,
+        {
+          method: "POST",
+          headers: buildMcpRequestHeaders(srv, session),
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
+        },
+        signal
+      );
+
+      let raw = typeof listCall.res.text === "function" ? await listCall.res.text() : "";
+      let data = raw ? parseMcpJsonRpcPayload(raw, 1) : {};
+
+      if (session.sessionId && (listCall.res.status === 404 || /session/i.test(String(data?.error?.message || "")))) {
+        mcpSessionCache.delete(key);
+        const reinit = await initializeMcpSession(srv, signal, true);
+        session = reinit.session;
+        usedProxy = reinit.usedProxy;
+        listCall = await mcpSmartFetch(
+          url,
+          {
+            method: "POST",
+            headers: buildMcpRequestHeaders(srv, session),
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })
+          },
+          signal
+        );
+        raw = typeof listCall.res.text === "function" ? await listCall.res.text() : "";
+        data = raw ? parseMcpJsonRpcPayload(raw, 1) : {};
+      }
+
+      if (listCall.res.status === 401 || listCall.res.status === 403) {
+        throw new Error(`HTTP ${listCall.res.status} 인증 오류 (토큰/헤더 확인)`);
+      }
+      if (listCall.res.status >= 400 || data?.error) {
+        throw new Error(String(data?.error?.message || data?.error?.code || `HTTP ${listCall.res.status} 서버 오류`));
+      }
+
+      const tools = (data?.result?.tools || []).map((t) => ({
+        name: t.name,
+        description: t.description || "",
+        parameters: t.inputSchema || { type: "object", properties: {} }
+      }));
+      const transportNote = usedProxy || listCall.usedProxy
+        ? "RisuAI 프록시 경유"
+        : session.sessionId
+        ? "Streamable HTTP 세션"
+        : "Stateless HTTP";
+
+      mcpServerStatus.set(key, {
+        ok: true,
+        testing: false,
+        statusText: "연결됨",
+        detail: "",
+        tools,
+        transportNote,
+        checkedAt: Date.now()
+      });
+      return { ok: true, tools, transportNote };
+    } catch (err) {
+      const msg = String(err?.message || err || "연결 실패 또는 응답을 해석할 수 없음");
+      const statusText = /cors|failed to fetch|networkerror/i.test(msg)
+        ? "CORS 차단 또는 네트워크 연결 실패"
+        : msg;
+      mcpServerStatus.set(key, {
+        ok: false,
+        testing: false,
+        statusText,
+        detail: statusText,
+        tools: prevTools,
+        transportNote: "",
+        checkedAt: Date.now()
+      });
+      return { ok: false, error: statusText, tools: [] };
+    }
+  }
+
+  async function testMcpServer(idx) {
+    const srv = (appState.mcpServers || [])[idx];
+    if (!srv || !srv.url?.trim()) return;
+    const key = mcpServerKey(srv);
+    const prev = mcpServerStatus.get(key) || {};
+    mcpServerStatus.set(key, {
+      ok: prev.ok,
+      testing: true,
+      statusText: "연결 확인 중...",
+      detail: "",
+      tools: prev.tools || [],
+      transportNote: prev.transportNote || "",
+      checkedAt: Date.now()
+    });
+    renderUi();
+
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 15000);
+    try {
+      await fetchMcpServerTools(srv, ac.signal, true);
+      mcpDiscoveryCache.at = 0;
+    } finally {
+      clearTimeout(timer);
+      renderUi();
+    }
+  }
 
   async function discoverMcpTools(signal) {
     const servers = appState.mcpServers || [];
@@ -4047,39 +4259,24 @@
     const failed = [];
     for (const srv of servers) {
       if (srv.enabled === false || !srv.url?.trim()) continue;
-      try {
-        const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
-        if (srv.token?.trim()) headers.Authorization = `Bearer ${srv.token.trim()}`;
-        const res = await RisuBridge.smartFetch(
-          srv.url.trim(),
-          {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-            signal
-          },
-          appState.useRisuProxyFallback
-        );
-        const raw = await res.text();
-        const data = raw.startsWith("event:") || raw.includes("data: {")
-          ? JSON.parse(raw.split("\n").find((l) => l.startsWith("data:"))?.slice(5).trim() || "{}")
-          : JSON.parse(raw);
-        if (data?.error) {
-          failed.push({ url: srv.url, message: String(data.error.message || data.error.code || "서버 오류") });
-          continue;
-        }
-        const tools = data?.result?.tools || [];
-        for (const t of tools) {
-          discovered.push({
-            name: t.name,
-            description: t.description || "",
-            parameters: t.inputSchema || { type: "object", properties: {} },
-            mcpUrl: srv.url.trim(),
-            mcpToken: srv.token || ""
-          });
-        }
-      } catch {
-        failed.push({ url: srv.url, message: "연결 실패 또는 응답을 해석할 수 없음" });
+      const res = await fetchMcpServerTools(srv, signal, false);
+      if (!res.ok) {
+        failed.push({ url: srv.url, message: res.error || "연결 실패" });
+        continue;
+      }
+      const disabledSet = new Set(Array.isArray(srv.disabledTools) ? srv.disabledTools : []);
+      const srvKey = mcpServerKey(srv);
+      for (const t of res.tools) {
+        if (disabledSet.has(t.name)) continue;
+        discovered.push({
+          name: t.name,
+          description: t.description || "",
+          parameters: t.parameters || { type: "object", properties: {} },
+          mcpUrl: srv.url.trim(),
+          mcpToken: srv.token || "",
+          mcpCustomHeaders: srv.customHeaders || "",
+          mcpServerKey: srvKey
+        });
       }
     }
     mcpDiscoveryCache.at = now;
@@ -4126,27 +4323,51 @@
 
     const mcpMatch = mcpTools.find((t) => t.name === call.name);
     if (mcpMatch) {
-      const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
-      if (mcpMatch.mcpToken?.trim()) headers.Authorization = `Bearer ${mcpMatch.mcpToken.trim()}`;
-      const res = await RisuBridge.smartFetch(
-        mcpMatch.mcpUrl,
+      const srv = {
+        url: mcpMatch.mcpUrl,
+        token: mcpMatch.mcpToken || "",
+        customHeaders: mcpMatch.mcpCustomHeaders || ""
+      };
+      const callId = Date.now();
+      let { session } = await initializeMcpSession(srv, signal, false);
+      let callRes = await mcpSmartFetch(
+        srv.url,
         {
           method: "POST",
-          headers,
+          headers: buildMcpRequestHeaders(srv, session),
           body: JSON.stringify({
             jsonrpc: "2.0",
-            id: Date.now(),
+            id: callId,
             method: "tools/call",
             params: { name: call.name, arguments: args }
-          }),
-          signal
+          })
         },
-        appState.useRisuProxyFallback
+        signal
       );
-      const raw = await res.text();
-      const data = raw.startsWith("event:") || raw.includes("data: {")
-        ? JSON.parse(raw.split("\n").find((l) => l.startsWith("data:"))?.slice(5).trim() || "{}")
-        : JSON.parse(raw);
+      let raw = typeof callRes.res.text === "function" ? await callRes.res.text() : "";
+      let data = raw ? parseMcpJsonRpcPayload(raw, callId) : {};
+
+      if (session.sessionId && (callRes.res.status === 404 || /session/i.test(String(data?.error?.message || "")))) {
+        mcpSessionCache.delete(mcpServerKey(srv));
+        session = (await initializeMcpSession(srv, signal, true)).session;
+        callRes = await mcpSmartFetch(
+          srv.url,
+          {
+            method: "POST",
+            headers: buildMcpRequestHeaders(srv, session),
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: callId,
+              method: "tools/call",
+              params: { name: call.name, arguments: args }
+            })
+          },
+          signal
+        );
+        raw = typeof callRes.res.text === "function" ? await callRes.res.text() : "";
+        data = raw ? parseMcpJsonRpcPayload(raw, callId) : {};
+      }
+
       if (data?.error) {
         return JSON.stringify({
           error: `MCP 서버 오류: ${String(data.error.message || data.error.code || "알 수 없는 오류")}`,
@@ -4194,44 +4415,17 @@
     { code: 0, techName: "hasImageInput", friendlyName: "그림·사진 함께 보기 (Image Input)", summary: "첨부 이미지를 캐릭터가 직접 보고 반응합니다.", effect: "비전 멀티모달 입력을 활성화합니다." }
   ];
 
-  const FLAG_COMBO_CARDS = {
-    "first-script-cache": {
-      id: "first-script-cache",
-      icon: "📜",
-      title: "첫 페이지 대본 고정형",
-      badge: "Claude · Gemini · Bedrock 표준",
-      flags: [7, 5, 8, 0],
-      plainEffect: "맨 앞 설정집은 대본으로 고정해 해시 체인 캐시 할인을 극대화하고, 중간 지시는 대화에 녹여 에러를 막습니다.",
-      promptPreview: "[감독 대본 📌캐시] → [징검다리 캐시 보호 대화] → [이번 턴 유저 대사]"
-    },
-    "director-whisper": {
-      id: "director-whisper",
-      icon: "🎬",
-      title: "실시간 감독 귓속말형",
-      badge: "GPT · Responses · Copilot · 로컬",
-      flags: [6, 5, 8, 0],
-      plainEffect: "대화 도중 끼어드는 로어북·작가의 노트를 끝까지 '감독 지시문(System)'으로 구분해 지시 준수력을 높입니다.",
-      promptPreview: "[감독 대본] → [대화] → [감독 귓속말(System)] → [유저 대사]"
-    },
-    "script-lock-prefill": {
-      id: "script-lock-prefill",
-      icon: "✍️",
-      title: "첫 마디 운 띄우기 몰입형",
-      badge: "문체 고정 · 프리필 지원 모델용",
-      flags: [7, 4, 5, 8, 0],
-      plainEffect: "AI 대사의 첫 운을 띄워 문체와 몰입감을 잡아줍니다. (미지원 모델에선 자동 해제)",
-      promptPreview: "[감독 대본 📌캐시] → [대화] → [AI 첫 마디 운 띄우기 + 이어쓰기]"
-    },
-    "strict-pingpong": {
-      id: "strict-pingpong",
-      icon: "🏓",
-      title: "까다로운 서버 안전 핑퐁형",
-      badge: "중계 서버 · 호환성 최우선",
-      flags: [7, 8, 9, 10],
-      plainEffect: "유저 선공 → 캐릭터 → 유저 순서를 칼같이 맞춰 어떤 서버에서도 오류가 나지 않습니다.",
-      promptPreview: "[감독 대본] → [유저(선공 정렬)] → [캐릭터] → [유저(병합)]"
-    }
-  };
+  function getRecommendedFlagsForEntry(entry) {
+    const pc = entry?.platformConfig || {};
+    const platform = entry?.format === "ollama" ? "ollama" : pc.platform || "direct";
+    const effFormat = platform === "responses" ? "responses" : platform === "ollama" ? "ollama" : (entry?.format || "openai");
+    const base = effFormat === "anthropic"
+      ? [7, 5, 8, 0, 9, 10]
+      : effFormat === "gemini"
+        ? [7, 5, 8, 0, 9]
+        : [6, 5, 8, 0];
+    return computeEffectiveFlags({ ...entry, flags: base });
+  }
 
   const MODEL_CATALOG = {
     "claude-sonnet-4-6": {
@@ -4326,87 +4520,6 @@
       guideTip: "Min-P(0.06)와 반복 페널티(1.08)가 로컬 모델의 맥락 이탈과 앵무새 복창을 동시에 잡아줍니다."
     }
   };
-
-  const USAGE_PROFILES = [
-    {
-      id: "rp-story",
-      emoji: "📖",
-      title: "몰입형 캐릭터 롤플 · 소설",
-      subtitle: "해시 체인 캐시 방어로 요금은 아끼고 감정선과 문체는 풍부하게",
-      tags: ["징검다리 캐시 방어", "풍부한 묘사", "사칭 컷 사인"],
-      presetModelKey: "claude-sonnet-4-6",
-      flagCardId: "first-script-cache",
-      params: { ...BASE_PARAMS, temperature: 0.95, topP: 0.95, minP: 0.05, verbosity: "rich", maxTokens: 4096, stopSequences: "{{user}}:" },
-      platformConfig: { ...BASE_PLATFORM_CONFIG, cacheDefenseMode: "advisor", cacheTtl: "5m" },
-      autoCache: true,
-      repGuard: true
-    },
-    {
-      id: "daily-chat",
-      emoji: "💬",
-      title: "다정한 일상 수다 · 연애 시뮬",
-      subtitle: "급행 좌석이나 Flash 모델로 기다림 없이 척척 받아치는 티키타카",
-      tags: ["프리센스 화제 환기", "급행/빠른 응답", "말버릇 교정"],
-      presetModelKey: "gemini-3-5-flash",
-      flagCardId: "first-script-cache",
-      params: { ...BASE_PARAMS, temperature: 0.88, topP: 0.93, topK: 40, presencePenalty: 0.15, frequencyPenalty: 0.1, verbosity: "concise", maxTokens: 2048 },
-      platformConfig: { ...BASE_PLATFORM_CONFIG },
-      autoCache: true,
-      repGuard: true
-    },
-    {
-      id: "world-trpg",
-      emoji: "🧠",
-      title: "치밀한 세계관 · 추리 · TRPG",
-      subtitle: "주사위 판정 소품과 깊은 속마음 추론으로 복선과 규칙을 완벽 계산",
-      tags: ["🎲 주사위·운명 소품", "깊은 추론+서명 보존", "서버 캐시 추천"],
-      presetModelKey: "gemini-3-5-pro",
-      flagCardId: "first-script-cache",
-      params: { ...BASE_PARAMS, temperature: 0.72, topP: 0.9, minP: 0.05, topK: 40, verbosity: "balanced", maxTokens: 8192, thinking: "deep" },
-      platformConfig: { ...BASE_PLATFORM_CONFIG, enableBuiltinTools: true, geminiServerCache: true },
-      autoCache: true,
-      repGuard: true
-    },
-    {
-      id: "assistant-work",
-      emoji: "📋",
-      title: "칼같은 비서 · 실시간 검색 · 요약",
-      subtitle: "Responses 끊김 복구와 실시간 웹 검색으로 정확한 팩트만 깔끔히",
-      tags: ["🌐 공식 웹검색", "끊김 자동 이어받기", "지시만 따라요"],
-      presetModelKey: "gpt-5-main",
-      flagCardId: "director-whisper",
-      params: { ...BASE_PARAMS, temperature: 0.2, topP: 0.65, minP: 0.1, topK: 20, presencePenalty: -0.1, verbosity: "concise", maxTokens: 4096, thinking: "light" },
-      platformConfig: { ...BASE_PLATFORM_CONFIG, platform: "responses", enableWebSearch: true, cacheTtl: "24h" },
-      autoCache: true,
-      repGuard: false
-    },
-    {
-      id: "cloud-enterprise",
-      emoji: "☁️",
-      title: "특수 플랫폼 직결 (Copilot · Bedrock · Vertex)",
-      subtitle: "GitHub 8자리 로그인, AWS SigV4, 구글 서비스 계정 JSON, 좌석 등급까지",
-      tags: ["🐙 Copilot 로그인", "AWS Bedrock / Vertex", "🚀 급행 / 🪙 알뜰석"],
-      presetModelKey: "claude-sonnet-4-6",
-      flagCardId: "first-script-cache",
-      params: { ...BASE_PARAMS, temperature: 0.9, topP: 0.95, verbosity: "rich", maxTokens: 4096 },
-      platformConfig: { ...BASE_PLATFORM_CONFIG, platform: "copilot", serviceTier: "priority" },
-      autoCache: true,
-      repGuard: true
-    },
-    {
-      id: "local-ollama",
-      emoji: "🏠",
-      title: "내 컴퓨터 로컬 공방 (Ollama)",
-      subtitle: "Min-P 헛소리 필터와 앵무새 억제기로 로컬 모델을 대형 모델처럼!",
-      tags: ["Min-P 0.06 황금값", "앵무새 억제 1.08", "메모리 자동 맞춤"],
-      presetModelKey: "ollama-local",
-      flagCardId: "director-whisper",
-      params: { ...BASE_PARAMS, temperature: 0.8, topP: 0.92, minP: 0.06, topK: 40, presencePenalty: 0.1, frequencyPenalty: 0.05, repetitionPenalty: 1.08, maxTokens: 2048 },
-      platformConfig: { ...BASE_PLATFORM_CONFIG, platform: "ollama" },
-      autoCache: false,
-      repGuard: true
-    }
-  ];
 
   function describeTemperature(v) {
     if (v <= 0.3) return { pill: "지시만 따라요", tone: "시킨 내용에서 한 발짝도 벗어나지 않고 가장 확실한 답만 골라 말해요." };
@@ -4506,12 +4619,17 @@
       appState = { ...appState, ...saved };
     }
     appState.entries = appState.entries.map(ensureEntryShape);
-    appState.mcpServers = Array.isArray(appState.mcpServers) ? appState.mcpServers : [];
-    appState.promptBlockRules = {
-      enabled: appState.promptBlockRules?.enabled !== false,
-      orderedKeys: Array.isArray(appState.promptBlockRules?.orderedKeys) ? appState.promptBlockRules.orderedKeys : [],
-      customBlocks: Array.isArray(appState.promptBlockRules?.customBlocks) ? appState.promptBlockRules.customBlocks : []
-    };
+    appState.mcpServers = Array.isArray(appState.mcpServers)
+      ? appState.mcpServers.map((s) => ({
+          name: s?.name || "",
+          url: s?.url || "",
+          token: s?.token || "",
+          customHeaders: s?.customHeaders || "",
+          enabled: s?.enabled !== false,
+          disabledTools: Array.isArray(s?.disabledTools) ? s.disabledTools : []
+        }))
+      : [];
+    delete appState.promptBlockRules; // 구 설정에 남아 있을 수 있는 블록 조립 필드 정리
     delete appState.routers; // 구 설정에 남아 있을 수 있는 자동 배역 분배기 필드 제거
     appState.globalPackaging = { ...DEFAULT_STATE.globalPackaging, ...(appState.globalPackaging || {}) };
     // 마이그레이션: 구 필드 → 3단계 전역 탈옥 구조
@@ -5245,6 +5363,7 @@
 
     // 5) OPENAI CHAT COMPLETIONS (Direct / OpenRouter / Copilot / NovelAI / Bedrock Mantle)
     else {
+      const directSpec = typeof DIRECT_LLM_PROVIDERS !== "undefined" ? (DIRECT_LLM_PROVIDERS[platform] || null) : null;
       if (platform === "copilot") {
         const cp = await buildCopilotHeaders(pc, activeKey, hasImages, signal, isAgentTurn);
         url = `${cp.apiBase}/chat/completions`;
@@ -5260,8 +5379,15 @@
         url = `${buildVertexBaseUrl(projectId, pc.vertexRegion)}/endpoints/openapi/chat/completions`;
         headers.Authorization = `Bearer ${token}`;
       } else {
-        url = url || "https://api.openai.com/v1/chat/completions";
-        headers.Authorization = `Bearer ${activeKey}`;
+        const defaultDirectUrl = directSpec ? `${directSpec.baseUrl}${directSpec.chatPath}` : "https://api.openai.com/v1/chat/completions";
+        url = url || defaultDirectUrl;
+        if (directSpec?.hasPlaceholderUrl && /YOUR-RESOURCE|ACCOUNT_ID|GATEWAY_ID|your-endpoint\.example|\{[^}]+\}/i.test(url)) {
+          throw new Error(`[${directSpec.shortLabel}] 연결 주소의 플레이스홀더를 실제 엔드포인트로 먼저 바꿔 주세요.`);
+        }
+        if (activeKey) headers.Authorization = `Bearer ${activeKey}`;
+        if (directSpec?.headers) {
+          for (const [hk, hv] of Object.entries(directSpec.headers)) headers[hk] = hv;
+        }
       }
 
       const isStrictOpenAI = /api\.openai\.com/i.test(url);
@@ -5329,8 +5455,12 @@
       if (eff.seed !== undefined) bodyObj.seed = eff.seed;
       if (eff.stops.length > 0 && !isStrictOSeries) bodyObj.stop = eff.stops;
 
+      const isDeepSeekReasoner = platform === "deepseek" && /deepseek-reasoner|\br1\b/i.test(entry.modelId);
+      const isKimiK3 = platform === "kimi" && /kimi-k3/i.test(entry.modelId);
+      const useMaxCompletionTok = isReasoningOai || Boolean(directSpec?.useMaxCompletionTokens) || isKimiK3;
+      bodyObj[useMaxCompletionTok ? "max_completion_tokens" : "max_tokens"] = eff.maxTokens;
+
       if (isReasoningOai) {
-        bodyObj.max_completion_tokens = eff.maxTokens;
         const oaiEffort = eff.reasoningEffort && eff.reasoningEffort !== "none"
           ? (isStrictOpenAI && eff.reasoningEffort === "max" ? "high" : eff.reasoningEffort)
           : (eff.thinking !== "off" ? (eff.thinking === "deep" ? "high" : "low") : "none");
@@ -5339,8 +5469,9 @@
           bodyObj.temperature = Number(eff.temperature ?? 0.8);
           bodyObj.top_p = Number(eff.topP ?? 0.92);
         }
+      } else if (isDeepSeekReasoner) {
+        bodyObj.thinking = { type: "enabled" };
       } else {
-        bodyObj.max_tokens = eff.maxTokens;
         bodyObj.temperature = Number(eff.temperature ?? 0.8);
         bodyObj.top_p = Number(eff.topP ?? 0.92);
         if (Math.abs(eff.presencePenalty) > 0.001) bodyObj.presence_penalty = Number(eff.presencePenalty);
@@ -5351,7 +5482,36 @@
         if (platform === "ollama-cloud" && eff.reasoningEffort && eff.reasoningEffort !== "none") {
           bodyObj.reasoning_effort = eff.reasoningEffort;
         }
-        if (!isStrictOpenAI && platform !== "copilot") {
+        if (platform === "deepseek" && eff.reasoningEffort && eff.reasoningEffort !== "none" && eff.thinking !== "off") {
+          bodyObj.thinking = { type: "enabled" };
+        } else if (platform === "kimi") {
+          const wantKimiThink = eff.thinking !== "off" && eff.reasoningEffort && eff.reasoningEffort !== "none";
+          if (isKimiK3) {
+            bodyObj.thinking = { type: "enabled" };
+            bodyObj.reasoning_effort = (eff.reasoningEffort && eff.reasoningEffort !== "none") ? eff.reasoningEffort : "medium";
+          } else if (wantKimiThink) {
+            bodyObj.thinking = { type: "enabled" };
+          } else if (/kimi-k2\.[56]/i.test(entry.modelId)) {
+            bodyObj.thinking = { type: "disabled" };
+          }
+        } else if (platform === "z-ai" || platform === "z-ai-coding") {
+          const wantZaiThink = eff.thinking !== "off" && eff.reasoningEffort && eff.reasoningEffort !== "none";
+          const isGlmAlwaysThink = /glm-5\.[34]/i.test(entry.modelId);
+          if (wantZaiThink) {
+            bodyObj.thinking = { type: "enabled" };
+            bodyObj.reasoning_effort = eff.reasoningEffort;
+          } else if (!isGlmAlwaysThink && eff.reasoningEffort === "none") {
+            bodyObj.thinking = { type: "disabled" };
+          }
+        } else if (platform === "cerebras") {
+          if (eff.reasoningEffort && eff.reasoningEffort !== "none") {
+            bodyObj.reasoning_effort = eff.reasoningEffort;
+            bodyObj.reasoning_format = "parsed";
+          }
+        } else if (directSpec?.supportsReasoningEffort && eff.reasoningEffort && eff.reasoningEffort !== "none") {
+          bodyObj.reasoning_effort = eff.reasoningEffort;
+        }
+        if (!isStrictOpenAI && platform !== "copilot" && !directSpec?.omitExtendedSampling) {
           if (eff.minP > 0.001) bodyObj.min_p = Number(eff.minP);
           if (eff.topK > 0) bodyObj.top_k = Math.trunc(eff.topK);
           if (eff.topA > 0.001) bodyObj.top_a = Number(eff.topA);
@@ -5524,8 +5684,10 @@
       // 키 목록 준비 (다중 키 로테이션 지원)
       let candidateKeys = pickRotatedKeys(entry);
       if (candidateKeys.length === 0) {
+        const directSpec = typeof DIRECT_LLM_PROVIDERS !== "undefined" ? (DIRECT_LLM_PROVIDERS[platform] || null) : null;
         const keylessAllowed =
           platform === "ollama" ||
+          Boolean(directSpec?.keyless) ||
           (platform === "vertex" && pc.vertexServiceAccountJson?.trim()) ||
           (platform === "bedrock" && pc.bedrockAccessKeyId?.trim() && pc.bedrockSecretAccessKey?.trim()) ||
           (platform === "copilot" && pc.copilotGithubToken?.trim());
@@ -5541,14 +5703,12 @@
       if (isEncryptedSecret(entry.apiKey) || isEncryptedSecret(pc.vertexServiceAccountJson) || isEncryptedSecret(pc.bedrockSecretAccessKey) || isEncryptedSecret(pc.copilotGithubToken)) {
         return {
           success: false,
-          content: `[마루 프로바이더] 🔒 보안 금고가 잠겨 있어요! '${DISPLAY_NAME}' → '2. 캐시 탐정 & 운영 도구' 탭에서 금고 암호를 입력해 잠금을 풀어 주세요.`
+          content: `[마루 프로바이더 허브] 🔒 보안 금고가 잠겨 있어요! '${DISPLAY_NAME}' → '2. 캐시 탐정 & 운영 도구' 탭에서 금고 암호를 입력해 잠금을 풀어 주세요.`
         };
       }
-      recordCapturedRequest(entry, arg.prompt_chat);
-      const assembledPromptChat = applyPromptBlockAssembly(arg.prompt_chat, appState.promptBlockRules);
       const eff = resolveEffectiveParams(arg, entry);
       const entrySupportsPrefill = canUseAssistantPrefill(entry, eff);
-      const rawNorm = normalizePromptChat(assembledPromptChat, entry, eff);
+      const rawNorm = normalizePromptChat(arg.prompt_chat, entry, eff);
       const packagedNorm = applyPromptPackaging(rawNorm, pc, { supportsPrefill: entrySupportsPrefill });
       const norm = applyLicenseHeader(packagedNorm, pc);
       const cachePlan = computeCacheBreakpoints(
@@ -5565,7 +5725,7 @@
       }
 
       // 클라이언트 도구 준비 (내장 소품 + 외부 MCP)
-      const mcpTools = await discoverMcpTools(localAbort.signal);
+      const mcpTools = pc.enableMcpTools !== false ? await discoverMcpTools(localAbort.signal) : [];
       const clientTools = [...(pc.enableBuiltinTools ? BUILTIN_TOOLS : []), ...mcpTools];
 
       // 1단계: 현재 모델 첫 요청 + 실패 시 재시도(키 회전 활성화 & 추가 키 존재 시 추가 키로 순차 회전 재시도)
@@ -6523,14 +6683,20 @@
     const effFormat = platform === "responses" ? "responses" : platform === "ollama" ? "ollama" : (entry?.format || "openai");
 
     if (pc.disableStreaming) set.delete(LLM_FLAGS.hasStreaming);
+    else set.add(LLM_FLAGS.hasStreaming);
+
+    if (entry?.autoCache === false || pc.cacheDefenseMode === "off") set.delete(LLM_FLAGS.hasCache);
+    else set.add(LLM_FLAGS.hasCache);
+
     if (!canUseAssistantPrefill(entry, entry?.params || null)) set.delete(LLM_FLAGS.hasPrefill);
-    if (entry?.autoCache === false) set.delete(LLM_FLAGS.hasCache);
 
     if (effFormat === "anthropic" || effFormat === "gemini") {
       set.delete(LLM_FLAGS.hasFullSystemPrompt);
       set.add(LLM_FLAGS.hasFirstSystemPrompt);
       set.add(LLM_FLAGS.requiresAlternateRole);
       if (effFormat === "anthropic") set.add(LLM_FLAGS.mustStartWithUser);
+    } else if (!set.has(LLM_FLAGS.hasFullSystemPrompt) && !set.has(LLM_FLAGS.hasFirstSystemPrompt)) {
+      set.add(LLM_FLAGS.hasFullSystemPrompt);
     }
     return [...set];
   }
@@ -6675,20 +6841,20 @@
     return prefix + line;
   }
 
+  const DEFAULT_MODEL_PROFILE = {
+    id: "direct-custom",
+    emoji: "⚙️",
+    title: "새 모델 추가",
+    presetModelKey: "gpt-5-main",
+    flagCardId: "director-whisper",
+    params: { ...BASE_PARAMS },
+    platformConfig: { ...BASE_PLATFORM_CONFIG, platform: "openai" },
+    autoCache: true,
+    repGuard: false
+  };
+
   function openDirectModelSettings() {
-    const customProfile = {
-      id: "direct-custom",
-      emoji: "⚙️",
-      title: "직접 모델 설정",
-      subtitle: "카드 프리셋을 거치지 않고 플랫폼·모델 ID·파라미터를 자유롭게 직접 구성합니다.",
-      presetModelKey: "gpt-6.2-sol",
-      flagCardId: "director-whisper",
-      params: { ...BASE_PARAMS },
-      platformConfig: { ...BASE_PLATFORM_CONFIG, platform: "openai" },
-      autoCache: true,
-      repGuard: false
-    };
-    openProfileModal(customProfile, null);
+    openProfileModal(DEFAULT_MODEL_PROFILE, null);
     if (activeDraft) {
       activeDraft.displayName = "";
       activeDraft.modelId = "";
@@ -6700,27 +6866,35 @@
   }
 
   function openProfileModal(profile, existingEntry = null) {
-    const baseModelKey = existingEntry?.catalogKey || profile.presetModelKey;
+    const baseProfile = profile || DEFAULT_MODEL_PROFILE;
+    const baseModelKey = existingEntry?.catalogKey || baseProfile.presetModelKey;
     const cat = MODEL_CATALOG[baseModelKey] || MODEL_CATALOG["claude-sonnet-4-6"];
-    const flagCardId = existingEntry?.flagCardId || profile.flagCardId;
+    const flagCardId = existingEntry?.flagCardId || baseProfile.flagCardId;
     activeDraft = {
       id: existingEntry?.id || `maru-${Date.now()}`,
       isEdit: Boolean(existingEntry),
-      profileId: profile.id,
-      profileEmoji: profile.emoji,
-      profileTitle: profile.title,
-      displayName: existingEntry?.displayName || `${profile.title.split("·")[0].trim()} · ${cat.defaultModelId}`,
+      profileId: existingEntry?.profileId || baseProfile.id || "direct-custom",
+      profileEmoji: baseProfile.emoji || "⚙️",
+      profileTitle: existingEntry ? "모델 설정 수정" : (baseProfile.title || "새 모델 추가"),
+      displayName: existingEntry?.displayName || cat.defaultModelId,
       catalogKey: baseModelKey,
       format: existingEntry?.format || cat.format,
       modelId: existingEntry?.modelId || cat.defaultModelId,
       endpoint: existingEntry?.endpoint || cat.defaultEndpoint,
       apiKey: existingEntry?.apiKey || "",
       flagCardId,
-      flags: [...(existingEntry?.flags || FLAG_COMBO_CARDS[flagCardId].flags)],
-      params: { ...BASE_PARAMS, ...(profile.params || {}), ...(existingEntry?.params || {}) },
-      platformConfig: { ...BASE_PLATFORM_CONFIG, ...(profile.platformConfig || {}), ...(existingEntry?.platformConfig || {}) },
-      autoCache: existingEntry?.autoCache ?? profile.autoCache,
-      repGuard: existingEntry?.repGuard ?? profile.repGuard,
+      flags: Array.isArray(existingEntry?.flags)
+        ? [...existingEntry.flags]
+        : getRecommendedFlagsForEntry({
+            format: cat.format,
+            modelId: cat.defaultModelId,
+            autoCache: baseProfile.autoCache,
+            platformConfig: { ...BASE_PLATFORM_CONFIG, ...(baseProfile.platformConfig || {}) }
+          }),
+      params: { ...BASE_PARAMS, ...(baseProfile.params || {}), ...(existingEntry?.params || {}) },
+      platformConfig: { ...BASE_PLATFORM_CONFIG, ...(baseProfile.platformConfig || {}), ...(existingEntry?.platformConfig || {}) },
+      autoCache: existingEntry?.autoCache ?? baseProfile.autoCache,
+      repGuard: existingEntry?.repGuard ?? baseProfile.repGuard,
       routers: normalizeEntryRouters(existingEntry?.routers),
       enabled: existingEntry?.enabled ?? true
     };
@@ -6732,32 +6906,13 @@
 
   // 따뜻한 종이 테마용 선 아이콘 (stroke = currentColor)
   const MARU_UI_ICON_PATHS = {
-    book: '<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/>',
-    chat: '<path d="M4 5h16v11H9l-5 4z"/>',
-    dice: '<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="1"/><circle cx="15" cy="9" r="1"/><circle cx="9" cy="15" r="1"/><circle cx="15" cy="15" r="1"/>',
-    clipboard: '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9zM9 12h6M9 16h4"/>',
-    cloud: '<path d="M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 2A3 3 0 0 0 7 18z"/>',
-    chip: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
-    gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>',
     receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>',
     check: '<path d="M5 12l5 5 9-10"/>',
     spark: '<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',
     alert: '<path d="M12 4 2.5 20h19z"/><path d="M12 10v4M12 17.5v.01"/>'
   };
-  const PROFILE_ICON_KEYS = {
-    "rp-story": "book",
-    "daily-chat": "chat",
-    "world-trpg": "dice",
-    "assistant-work": "clipboard",
-    "cloud-enterprise": "cloud",
-    "local-ollama": "chip"
-  };
-
-  // 카드 태그처럼 데이터에 박힌 장식용 이모지를 걷어낸다 ("🚀 급행 / 🪙 알뜰석" → "급행 / 알뜰석")
-  function stripDecorEmoji(text) {
-    return String(text || "").replace(/\p{Extended_Pictographic}\uFE0F?(?:\u200D\p{Extended_Pictographic}\uFE0F?)*\s*/gu, "").trim();
-  }
 
   function uiIcon(name, size = 16, strokeWidth = 1.8) {
     const paths = MARU_UI_ICON_PATHS[name];
@@ -6819,7 +6974,7 @@
       /* 머리글 */
       .maru-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid var(--maru-line); }
       .maru-brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
-      .maru-logo { width: 44px; height: 44px; flex-shrink: 0; border-radius: 12px; background: var(--maru-accent); color: #FFFFFF; display: flex; align-items: center; justify-content: center; font-family: var(--maru-serif); font-size: 22px; font-weight: 700; }
+      .maru-logo { width: 44px; height: 44px; flex-shrink: 0; border-radius: 12px; background: linear-gradient(145deg, #C45E37, #963F20); color: #FFFFFF; box-shadow: 0 4px 12px rgba(150, 63, 32, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22); display: flex; align-items: center; justify-content: center; }
       .maru-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .maru-title { font-family: var(--maru-serif); font-size: 22px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }
       .maru-version { font-family: var(--maru-mono); font-size: 11px; font-weight: 600; color: var(--maru-muted); border: 1px solid var(--maru-line-strong); border-radius: 999px; padding: 2px 8px; }
@@ -6839,16 +6994,10 @@
       .maru-sec-desc { font-size: 13px; color: var(--maru-muted); margin: 0 0 14px; }
       .maru-caption { font-size: 12px; font-weight: 700; color: var(--maru-muted); letter-spacing: 0.04em; margin: 0 0 8px; }
 
-      /* 대화 프로필 카드 */
-      .maru-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
-      .maru-pcard { text-align: left; font: inherit; color: inherit; background: var(--maru-surface); border: 1px solid var(--maru-line); border-radius: 14px; padding: 16px; cursor: pointer; display: flex; flex-direction: column; gap: 10px; transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.14s ease; }
-      .maru-pcard:hover { border-color: var(--maru-accent-line); box-shadow: 0 6px 18px rgba(60, 40, 20, 0.08); transform: translateY(-1px); }
-      .maru-pcard-head { display: flex; align-items: center; gap: 10px; }
-      .maru-pcard-emoji { width: 36px; height: 36px; flex-shrink: 0; border-radius: 10px; background: var(--maru-icon-bg); color: var(--maru-accent-ink); display: flex; align-items: center; justify-content: center; font-size: 18px; }
-      .maru-pcard-title { display: block; font-size: 14.5px; font-weight: 700; margin: 0; }
-      .maru-pcard-desc { display: block; font-size: 12.5px; color: var(--maru-muted); line-height: 1.5; margin: 0; }
-      .maru-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
-      .maru-tag { font-size: 11px; background: var(--maru-soft); color: var(--maru-ink-3); padding: 3px 7px; border-radius: 6px; font-weight: 500; }
+      /* 구역 헤더 바 */
+      .maru-sec-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 14px; }
+      .maru-sec-bar .maru-sec-head { margin: 0 0 4px; }
+      .maru-sec-bar .maru-sec-desc { margin: 0; }
 
       /* 등록된 프로바이더 행 */
       .maru-list { display: flex; flex-direction: column; gap: 10px; }
@@ -6896,12 +7045,6 @@
       .maru-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
       .maru-chip { background: var(--maru-surface); border: 1px solid var(--maru-line-strong); color: var(--maru-ink-3); border-radius: 8px; padding: 4px 9px; font-size: 11.5px; font-weight: 500; cursor: pointer; }
       .maru-chip:hover { border-color: var(--maru-accent-line); color: var(--maru-accent-ink); }
-
-      /* 무대 연출 카드 */
-      .maru-fgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
-      .maru-fcard { border: 1px solid var(--maru-line); border-radius: 12px; padding: 12px 13px; background: var(--maru-surface); cursor: pointer; transition: border-color 0.14s ease; }
-      .maru-fcard:hover { border-color: var(--maru-accent-line); }
-      .maru-fcard.active { border-color: var(--maru-accent); background: var(--maru-accent-wash); box-shadow: inset 0 0 0 1px var(--maru-accent); }
 
       /* 입력 */
       .maru-input, .maru-select, .maru-textarea { width: 100%; min-height: 36px; padding: 7px 11px; border: 1px solid var(--maru-line-strong); border-radius: 9px; background: var(--maru-surface); font-size: 13px; color: var(--maru-ink); }
@@ -6952,10 +7095,6 @@
         .maru-modal { padding: 18px 16px; border-radius: 16px; }
         .maru-nav { width: 100%; }
         .maru-navbtn { flex: 1 1 auto; justify-content: center; }
-      }
-      @media (prefers-reduced-motion: reduce) {
-        .maru-pcard, .maru-fcard { transition: none; }
-        .maru-pcard:hover { transform: none; }
       }
     `;
     doc.head.appendChild(style);
@@ -7132,6 +7271,41 @@
         reasoningLabel: "reasoning.effort (NanoGPT 추론 강도)",
         reasoningTagSupported: true,
         reasoningTagLabel: "추론 태그 (<think> / <Thoughts>)",
+        maxContextSupported: false,
+        maxContextLabel: "",
+        maxContextDefault: 128000
+      };
+    }
+
+    // 7-A2. LIBRA 호환 직결·게이트웨이·로컬 OpenAI 호환 프로바이더 (30종)
+    const directReg = typeof DIRECT_LLM_PROVIDERS !== "undefined" ? (DIRECT_LLM_PROVIDERS[platform] || null) : null;
+    if (directReg) {
+      const isDeepSeekReasoner = platform === "deepseek" && (/deepseek-reasoner|\br1\b/i.test(modelId) || ep.includes("deepseek-reasoner"));
+      const isKimiK3 = platform === "kimi" && /kimi-k3/i.test(modelId);
+      const useMaxComp = Boolean(directReg.useMaxCompletionTokens) || isKimiK3 || (platform === "azure-openai" && isReasonOai);
+      const reasoningActive = Boolean(directReg.reasoningSpec || directReg.supportsReasoningEffort);
+      const reasoningLabelMap = {
+        deepseek: "thinking.type (DeepSeek 추론 모드)",
+        kimi: isKimiK3 ? "thinking + reasoning_effort (Kimi K3)" : "thinking.type (Kimi 추론 토글)",
+        "z-ai": "thinking + reasoning_effort (GLM 추론 제어)",
+        cerebras: "reasoning_effort + reasoning_format (Cerebras)"
+      };
+      return {
+        providerLabel: directReg.shortLabel || directReg.label,
+        supportedParams: isDeepSeekReasoner
+          ? ["stopSequences", "seed"]
+          : (directReg.omitExtendedSampling || directReg.useMaxCompletionTokens)
+            ? ["temperature", "topP", "presencePenalty", "frequencyPenalty", "stopSequences", "seed"]
+            : ["temperature", "topP", "minP", "topK", "topA", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"],
+        tempMax: 2.0,
+        verbositySupported: false,
+        autoDisabledNote: directReg.note || (isDeepSeekReasoner ? "deepseek-reasoner → sampling 파라미터 자동 생략" : ""),
+        maxTokensLabel: useMaxComp ? "max_completion_tokens (최대 출력 토큰)" : "max_tokens (최대 출력 토큰)",
+        maxTokensDefault: 8192,
+        reasoningMode: reasoningActive ? "effort" : "none",
+        reasoningLabel: reasoningLabelMap[directReg.reasoningSpec] || (directReg.supportsReasoningEffort ? "reasoning_effort (추론 강도)" : ""),
+        reasoningTagSupported: reasoningActive,
+        reasoningTagLabel: reasoningActive ? "추론 태그 (<think> / <Thoughts>)" : "",
         maxContextSupported: false,
         maxContextLabel: "",
         maxContextDefault: 128000
@@ -7384,22 +7558,81 @@
   const ollamaBalanceState = {
     loading: false,
     error: "",
-    summary: ""
+    summary: "",
+    data: null
   };
 
-  function formatOllamaBalanceSummary(data) {
+  function formatOllamaResetEta(isoStr, nowMs = Date.now()) {
+    const raw = String(isoStr || "").trim();
+    if (!raw) return "";
+    const ts = Date.parse(raw);
+    if (!Number.isFinite(ts)) {
+      return raw.slice(0, 16).replace("T", " ") + " UTC";
+    }
+    const diffMin = Math.max(0, Math.round((ts - nowMs) / 60000));
+    let rel = "곧 초기화";
+    if (diffMin >= 1440) {
+      const days = Math.floor(diffMin / 1440);
+      const hrs = Math.floor((diffMin % 1440) / 60);
+      rel = `${days}일${hrs ? ` ${hrs}시간` : ""} 후`;
+    } else if (diffMin >= 60) {
+      const hrs = Math.floor(diffMin / 60);
+      const mins = diffMin % 60;
+      rel = `${hrs}시간${mins ? ` ${mins}분` : ""} 후`;
+    } else if (diffMin >= 1) {
+      rel = `${diffMin}분 후`;
+    }
+    const d = new Date(ts);
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const clock = `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    return `${rel} · ${clock}`;
+  }
+
+  function extractOllamaWindowQuota(obj) {
+    if (!obj || typeof obj !== "object") {
+      return { remainingPercent: null, resetsAt: "", balanceUsd: null };
+    }
+    let remainingPercent = null;
+    if (typeof obj.remaining_percent === "number" && Number.isFinite(obj.remaining_percent)) {
+      remainingPercent = Math.max(0, Math.min(100, obj.remaining_percent));
+    } else if (typeof obj.used_percent === "number" && Number.isFinite(obj.used_percent)) {
+      remainingPercent = Math.max(0, Math.min(100, 100 - obj.used_percent));
+    } else if (
+      typeof obj.remaining === "number" && Number.isFinite(obj.remaining) &&
+      typeof obj.limit === "number" && Number.isFinite(obj.limit) && obj.limit > 0
+    ) {
+      remainingPercent = Math.max(0, Math.min(100, (obj.remaining / obj.limit) * 100));
+    }
+    const resetsAt = String(obj.resets_at || obj.reset_at || obj.period?.until || "").trim();
+    const balanceUsd = typeof obj.balance_usd === "number" && Number.isFinite(obj.balance_usd) ? obj.balance_usd : null;
+    return { remainingPercent, resetsAt, balanceUsd };
+  }
+
+  function formatOllamaBalanceSummary(data, nowMs = Date.now()) {
     const parts = [];
     const inc = data && data.included;
     if (inc && typeof inc.balance_usd === "number") {
       const rem = inc.balance_usd.toFixed(2);
+      const hasAllow = typeof inc.allowance_usd === "number" && inc.allowance_usd > 0;
       const allow = typeof inc.allowance_usd === "number" ? ` / $${inc.allowance_usd.toFixed(2)}` : "";
+      const pct = hasAllow ? ` (${Math.round(Math.max(0, Math.min(100, (inc.balance_usd / inc.allowance_usd) * 100)))}%)` : "";
       const until = inc.period && inc.period.until ? ` (갱신 ${String(inc.period.until).slice(0, 10)} UTC)` : "";
-      parts.push(`남은 월간 구독 크레딧 $${rem}${allow}${until}`);
+      parts.push(`남은 월간 구독 크레딧 $${rem}${allow}${pct}${until}`);
     } else if (inc && (inc.session || inc.weekly)) {
       const legacy = [];
-      if (inc.session) legacy.push(`세션 한도 적용 중`);
-      if (inc.weekly) legacy.push(`주간 한도 적용 중`);
-      parts.push(`구독 한도 (${legacy.join(" · ")})`);
+      for (const [label, win] of [["세션", inc.session], ["주간", inc.weekly]]) {
+        if (!win) continue;
+        const q = extractOllamaWindowQuota(win);
+        if (q.remainingPercent !== null) {
+          const eta = q.resetsAt ? ` (${formatOllamaResetEta(q.resetsAt, nowMs)} 초기화)` : "";
+          legacy.push(`${label} 잔여 ${Math.round(q.remainingPercent)}%${eta}`);
+        } else if (q.balanceUsd !== null) {
+          legacy.push(`${label} 잔액 $${q.balanceUsd.toFixed(2)}`);
+        } else {
+          legacy.push(`${label} 한도 적용 중`);
+        }
+      }
+      if (legacy.length > 0) parts.push(legacy.join(" · "));
     }
     const pur = data && data.purchased;
     if (pur && typeof pur.balance_usd === "number") {
@@ -7417,15 +7650,413 @@
       method: "GET",
       headers: { Authorization: `Bearer ${key}` }
     });
+    if (res.status === 429) {
+      const ra = readHeaderCaseInsensitive(res.headers, "retry-after").trim();
+      throw new Error(`Ollama Cloud 크레딧 조회 한도 초과 (1분당 10회 · ${ra ? `${ra}초 후 재시도` : "잠시 후 재시도"})`);
+    }
     if (!res.ok) throw new Error(`Ollama Cloud 크레딧 조회 실패 (HTTP ${res.status})`);
     const data = await res.json();
-    return formatOllamaBalanceSummary(data);
+    return { summary: formatOllamaBalanceSummary(data), data };
+  }
+
+  function buildOllamaBalanceBoxHtml() {
+    if (ollamaBalanceState.error) {
+      return `<div style="margin-top:6px;padding:7px 10px;border-radius:10px;background:var(--maru-surface);border:1px solid var(--maru-danger-line);font-size:11.5px;font-weight:700;color:var(--maru-danger);">⚠️ ${escapeHtml(ollamaBalanceState.error)}</div>`;
+    }
+    if (!ollamaBalanceState.summary && !ollamaBalanceState.data) return "";
+
+    const data = ollamaBalanceState.data;
+    const inc = data && data.included;
+    const pur = data && data.purchased;
+    const bars = [];
+    const pickBarColor = (pct) => (pct >= 40 ? "#15803d" : pct >= 15 ? "#d97706" : "#dc2626");
+
+    if (inc && typeof inc.balance_usd === "number") {
+      const hasAllow = typeof inc.allowance_usd === "number" && inc.allowance_usd > 0;
+      const pct = hasAllow ? Math.max(0, Math.min(100, (inc.balance_usd / inc.allowance_usd) * 100)) : null;
+      const rightTxt = inc.period && inc.period.until ? `갱신: ${formatOllamaResetEta(inc.period.until)}` : "";
+      bars.push({
+        label: `월간 구독 크레딧 $${inc.balance_usd.toFixed(2)}${hasAllow ? ` / $${inc.allowance_usd.toFixed(2)} (${Math.round(pct)}%)` : ""}`,
+        pct,
+        rightTxt
+      });
+    } else if (inc && (inc.session || inc.weekly)) {
+      for (const [label, win] of [["세션 한도 (단기)", inc.session], ["주간 한도", inc.weekly]]) {
+        if (!win) continue;
+        const q = extractOllamaWindowQuota(win);
+        const pct = q.remainingPercent;
+        const mainText = pct !== null
+          ? `${label} · 잔여 ${Math.round(pct)}%`
+          : q.balanceUsd !== null
+            ? `${label} · $${q.balanceUsd.toFixed(2)}`
+            : `${label} 적용 중`;
+        bars.push({
+          label: mainText,
+          pct,
+          rightTxt: q.resetsAt ? `초기화: ${formatOllamaResetEta(q.resetsAt)}` : ""
+        });
+      }
+    }
+
+    const extraLine = pur && typeof pur.balance_usd === "number"
+      ? `<div style="font-size:11.2px;color:var(--maru-ink-2);font-weight:700;">추가 충전 잔액: <span style="color:var(--maru-ok);">$${pur.balance_usd.toFixed(2)}</span></div>`
+      : "";
+
+    if (bars.length === 0) {
+      return `<div style="margin-top:6px;padding:7px 10px;border-radius:10px;background:var(--maru-surface);border:1px solid var(--maru-ok-line);font-size:11.5px;font-weight:700;color:var(--maru-ok);">💳 ${escapeHtml(ollamaBalanceState.summary)}</div>`;
+    }
+
+    const barsHtml = bars.map((b) => {
+      const color = b.pct === null ? "var(--maru-ok)" : pickBarColor(b.pct);
+      const pctWidth = b.pct === null ? 0 : Math.max(0, Math.min(100, b.pct));
+      return `
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;">
+            <b style="color:${color};">${escapeHtml(b.label)}</b>
+            ${b.rightTxt ? `<span style="font-size:10.8px;color:var(--maru-muted);">${escapeHtml(b.rightTxt)}</span>` : ""}
+          </div>
+          ${b.pct !== null ? `<div style="height:6px;border-radius:999px;background:var(--maru-soft-2);overflow:hidden;"><div style="height:100%;width:${pctWidth}%;background:${color};border-radius:999px;"></div></div>` : ""}
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div style="margin-top:6px;padding:9px 11px;border-radius:10px;background:var(--maru-surface);border:1px solid var(--maru-ok-line);display:flex;flex-direction:column;gap:7px;">
+        ${barsHtml}
+        ${extraLine}
+      </div>
+    `;
   }
 
 
   // ─────────────────────────────────────────────────────────────
   // 8-D. 플랫폼별 최신 AI 모델 사전 프리셋 (모델명 + 최적 파라미터 + 최적 플래그 원클릭 적용)
   // ─────────────────────────────────────────────────────────────
+  const DIRECT_LLM_PROVIDERS = {
+    // 1. 주요 직결 / 로컬 / 커스텀 (10종)
+    deepseek: {
+      id: "deepseek",
+      label: "🐋 DeepSeek 공식 API (api.deepseek.com)",
+      shortLabel: "DeepSeek",
+      baseUrl: "https://api.deepseek.com",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "deepseek.com",
+      reasoningSpec: "deepseek",
+      note: "deepseek-reasoner 또는 thinking 활성 시 sampling 파라미터를 자동 생략하고 thinking.type=\"enabled\" 규격을 적용합니다."
+    },
+    kimi: {
+      id: "kimi",
+      label: "🌙 Kimi / Moonshot 공식 API (api.moonshot.ai)",
+      shortLabel: "Kimi (Moonshot)",
+      baseUrl: "https://api.moonshot.ai/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "moonshot.ai",
+      reasoningSpec: "kimi",
+      note: "Kimi K3는 max_completion_tokens + reasoning_effort + thinking 규격을, K2.5/K2.6은 thinking.type=\"disabled\" 해제를 자동 적용합니다."
+    },
+    "z-ai": {
+      id: "z-ai",
+      label: "⚡ Z.ai 공식 API (GLM 일반 과금 · api.z.ai)",
+      shortLabel: "Z.ai (GLM)",
+      baseUrl: "https://api.z.ai/api/paas/v4",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "api.z.ai/api/paas",
+      headers: { "Accept-Language": "en-US,en" },
+      reasoningSpec: "z-ai",
+      note: "Accept-Language: en-US,en 헤더와 thinking/reasoning_effort를 자동 전송하며, glm-5.3/5.4는 thinking:\"disabled\" 오류를 방지합니다."
+    },
+    "z-ai-coding": {
+      id: "z-ai-coding",
+      label: "💻 Z.ai Coding Plan (GLM 코딩 정액제)",
+      shortLabel: "Z.ai Coding Plan",
+      baseUrl: "https://api.z.ai/api/coding/paas/v4",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "api.z.ai/api/coding",
+      headers: { "Accept-Language": "en-US,en" },
+      reasoningSpec: "z-ai",
+      note: "Z.ai Coding Plan 전용 /api/coding/paas/v4 엔드포인트 및 GLM thinking 규격을 자동 적용합니다."
+    },
+    together: {
+      id: "together",
+      label: "🤝 Together AI (api.together.xyz)",
+      shortLabel: "Together AI",
+      baseUrl: "https://api.together.xyz/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "api.together.xyz",
+      supportsReasoningEffort: true
+    },
+    fireworks: {
+      id: "fireworks",
+      label: "🎆 Fireworks AI (api.fireworks.ai)",
+      shortLabel: "Fireworks AI",
+      baseUrl: "https://api.fireworks.ai/inference/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "fireworks.ai",
+      supportsReasoningEffort: true
+    },
+    "azure-openai": {
+      id: "azure-openai",
+      label: "🔷 Azure OpenAI / Foundry v1 (직접 주소 입력)",
+      shortLabel: "Azure OpenAI",
+      baseUrl: "https://YOUR-RESOURCE.openai.azure.com/openai/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "openai.azure.com",
+      hasPlaceholderUrl: true,
+      useMaxCompletionTokens: true,
+      supportsReasoningEffort: true,
+      note: "리소스 주소의 YOUR-RESOURCE를 본인 Azure 리소스 이름으로 변경해 주세요."
+    },
+    lmstudio: {
+      id: "lmstudio",
+      label: "🖥️ LM Studio 로컬 서버 (127.0.0.1:1234)",
+      shortLabel: "LM Studio",
+      baseUrl: "http://127.0.0.1:1234/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "127.0.0.1:1234",
+      keyless: true,
+      supportsReasoningEffort: true
+    },
+    "openai-compatible": {
+      id: "openai-compatible",
+      label: "🧩 OpenAI 호환 서버 (vLLM · llama.cpp · 프록시)",
+      shortLabel: "OpenAI Compatible",
+      baseUrl: "http://127.0.0.1:8000/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      keyless: true,
+      supportsReasoningEffort: true
+    },
+    custom: {
+      id: "custom",
+      label: "🛠️ 사용자 정의 엔드포인트 (직접 URL 지정)",
+      shortLabel: "Custom Endpoint",
+      baseUrl: "https://your-endpoint.example/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      keyless: true,
+      hasPlaceholderUrl: true,
+      supportsReasoningEffort: true,
+      note: "연결 주소 칸에 실제 서버의 /v1/chat/completions 주소를 입력해 주세요."
+    },
+
+    // 2. 롤플레잉·게이트웨이 호스팅 (10종)
+    featherless: {
+      id: "featherless",
+      label: "🪶 Featherless AI (api.featherless.ai)",
+      shortLabel: "Featherless AI",
+      baseUrl: "https://api.featherless.ai/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "featherless.ai",
+      headers: { "HTTP-Referer": "https://risuai.xyz", "X-Title": "MARU Provider" }
+    },
+    chutes: {
+      id: "chutes",
+      label: "🪂 Chutes AI (llm.chutes.ai)",
+      shortLabel: "Chutes AI",
+      baseUrl: "https://llm.chutes.ai/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "chutes.ai",
+      supportsReasoningEffort: true
+    },
+    arliai: {
+      id: "arliai",
+      label: "🎭 Arli AI (api.arliai.com)",
+      shortLabel: "Arli AI",
+      baseUrl: "https://api.arliai.com/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "arliai.com"
+    },
+    targon: {
+      id: "targon",
+      label: "🚀 Targon (Manifold · api.targon.com)",
+      shortLabel: "Targon",
+      baseUrl: "https://api.targon.com/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "targon.com"
+    },
+    crofai: {
+      id: "crofai",
+      label: "🌾 CrofAI (crof.ai/v1 · 서비스 전환 확인 필요)",
+      shortLabel: "CrofAI",
+      baseUrl: "https://crof.ai/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "crof.ai",
+      note: "공식 호환 엔드포인트는 https://crof.ai/v1 입니다. 계정 상태에 따라 연결 주소 확인이 필요할 수 있습니다."
+    },
+    naga: {
+      id: "naga",
+      label: "🐍 NagaAI (api.naga.ac)",
+      shortLabel: "NagaAI",
+      baseUrl: "https://api.naga.ac/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "api.naga.ac",
+      supportsReasoningEffort: true
+    },
+    zenmux: {
+      id: "zenmux",
+      label: "🎛️ ZenMux (zenmux.ai)",
+      shortLabel: "ZenMux",
+      baseUrl: "https://zenmux.ai/api/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "zenmux.ai",
+      supportsReasoningEffort: true
+    },
+    "opencode-zen": {
+      id: "opencode-zen",
+      label: "🧘 OpenCode Zen (opencode.ai/zen)",
+      shortLabel: "OpenCode Zen",
+      baseUrl: "https://opencode.ai/zen/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "opencode.ai/zen",
+      supportsReasoningEffort: true
+    },
+    "vercel-ai-gateway": {
+      id: "vercel-ai-gateway",
+      label: "▲ Vercel AI Gateway (ai-gateway.vercel.sh)",
+      shortLabel: "Vercel AI Gateway",
+      baseUrl: "https://ai-gateway.vercel.sh/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "ai-gateway.vercel.sh",
+      supportsReasoningEffort: true
+    },
+    "cloudflare-ai-gateway": {
+      id: "cloudflare-ai-gateway",
+      label: "☁️ Cloudflare AI Gateway (Account 경로 입력)",
+      shortLabel: "Cloudflare AI Gateway",
+      baseUrl: "https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/v1",
+      chatPath: "/chat/completions",
+      responsesPath: "/responses",
+      modelsPath: "/models",
+      urlHint: "api.cloudflare.com/client/v4/accounts",
+      hasPlaceholderUrl: true,
+      supportsReasoningEffort: true,
+      note: "연결 주소의 ACCOUNT_ID(또는 compat/{ACCOUNT_ID}/{GATEWAY_ID})를 본인 Cloudflare ID로 바꿔 주세요."
+    },
+
+    // 3. 클라우드 / 고속 추론 / 신흥 (10종)
+    cerebras: {
+      id: "cerebras",
+      label: "🧠 Cerebras Inference (초고속 · api.cerebras.ai)",
+      shortLabel: "Cerebras",
+      baseUrl: "https://api.cerebras.ai/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "api.cerebras.ai",
+      useMaxCompletionTokens: true,
+      omitExtendedSampling: true,
+      reasoningSpec: "cerebras",
+      note: "공식 규격에 따라 max_completion_tokens를 사용하며 min_p·top_k·top_a·repetition_penalty는 전송하지 않습니다."
+    },
+    novita: {
+      id: "novita",
+      label: "🌟 Novita AI (api.novita.ai/openai)",
+      shortLabel: "Novita AI",
+      baseUrl: "https://api.novita.ai/openai",
+      chatPath: "/v1/chat/completions",
+      modelsPath: "/v1/models",
+      urlHint: "api.novita.ai",
+      supportsReasoningEffort: true
+    },
+    siliconflow: {
+      id: "siliconflow",
+      label: "💧 SiliconFlow 국제판 (api.siliconflow.com)",
+      shortLabel: "SiliconFlow",
+      baseUrl: "https://api.siliconflow.com/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "api.siliconflow.com",
+      supportsReasoningEffort: true
+    },
+    "venice-ai": {
+      id: "venice-ai",
+      label: "🏛️ Venice AI (api.venice.ai)",
+      shortLabel: "Venice AI",
+      baseUrl: "https://api.venice.ai/api/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "api.venice.ai",
+      supportsReasoningEffort: true
+    },
+    "xiaomi-mimo": {
+      id: "xiaomi-mimo",
+      label: "📱 Xiaomi MiMo 공식 API (api.xiaomimimo.com)",
+      shortLabel: "Xiaomi MiMo",
+      baseUrl: "https://api.xiaomimimo.com/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "api.xiaomimimo.com",
+      useMaxCompletionTokens: true,
+      supportsReasoningEffort: true,
+      note: "공식 OpenAI 호환 규격에 따라 max_completion_tokens를 사용합니다."
+    },
+    synthetic: {
+      id: "synthetic",
+      label: "🧬 Synthetic API (api.synthetic.new/openai/v1)",
+      shortLabel: "Synthetic",
+      baseUrl: "https://api.synthetic.new/openai/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "api.synthetic.new",
+      supportsReasoningEffort: true
+    },
+    "nano-gpt": {
+      id: "nano-gpt",
+      label: "💎 NanoGPT 표준 종량제 (nano-gpt.com/api/v1)",
+      shortLabel: "NanoGPT 종량제",
+      baseUrl: "https://nano-gpt.com/api/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "nano-gpt.com/api/v1",
+      supportsReasoningEffort: true
+    },
+    neuralwatt: {
+      id: "neuralwatt",
+      label: "🔋 Neuralwatt (api.neuralwatt.com)",
+      shortLabel: "Neuralwatt",
+      baseUrl: "https://api.neuralwatt.com/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "neuralwatt.com"
+    },
+    heroku: {
+      id: "heroku",
+      label: "🟣 Heroku Managed Inference (US · us.inference.heroku.com)",
+      shortLabel: "Heroku US",
+      baseUrl: "https://us.inference.heroku.com/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "us.inference.heroku.com",
+      useMaxCompletionTokens: true
+    },
+    "heroku-eu": {
+      id: "heroku-eu",
+      label: "🟣 Heroku Managed Inference (EU · eu.inference.heroku.com)",
+      shortLabel: "Heroku EU",
+      baseUrl: "https://eu.inference.heroku.com/v1",
+      chatPath: "/chat/completions",
+      modelsPath: "/models",
+      urlHint: "eu.inference.heroku.com",
+      useMaxCompletionTokens: true
+    }
+  };
+
   const PLATFORM_OPTIONS = [
     { id: "anthropic", label: "🟠 Anthropic 공식 직결 API (Claude)" },
     { id: "openai", label: "🟢 OpenAI 공식 직결 API (Chat Completions)" },
@@ -7439,7 +8070,8 @@
     { id: "bedrock", label: "🟠 AWS Bedrock (IAM SigV4 / EventStream)" },
     { id: "gemini-express", label: "⚡ Gemini Express Mode" },
     { id: "novelai", label: "✒️ NovelAI 호환" },
-    { id: "ollama", label: "🏠 로컬 Ollama Native (/api/chat)" }
+    { id: "ollama", label: "🏠 로컬 Ollama Native (/api/chat)" },
+    ...Object.values(DIRECT_LLM_PROVIDERS).map((p) => ({ id: p.id, label: p.label }))
   ];
 
   const PLATFORM_MODEL_PRESETS = {
@@ -7529,6 +8161,55 @@
       { id: "qwen4", name: "Qwen 4 35B MoE (로컬)", owner: "로컬 Ollama", badge: "3B활성·초고속 한국어", context: "1M", format: "ollama", flagCardId: "director-whisper", flags: [6, 4, 8], params: { temperature: 0.8, topP: 0.92, minP: 0.06, topK: 40, repetitionPenalty: 1.06, maxTokens: 8192, maxContext: 65536, thinkingBudget: 0, reasoningTag: "think" } },
       { id: "gemma4:26b", name: "Gemma 4 26B (로컬)", owner: "로컬 Ollama", badge: "고품질 문체·비전", context: "256K", format: "ollama", flagCardId: "director-whisper", flags: [6, 4, 8, 0], params: { temperature: 0.88, topP: 0.94, minP: 0.05, topK: 64, repetitionPenalty: 1.07, maxTokens: 8192, maxContext: 32768, thinkingBudget: 0, reasoningTag: "think" } },
       { id: "gemma4:12b", name: "Gemma 4 12B (로컬)", owner: "로컬 Ollama", badge: "가벼운 균형형", context: "256K", format: "ollama", flagCardId: "director-whisper", flags: [6, 4, 8, 0], params: { temperature: 0.85, topP: 0.92, minP: 0.06, topK: 50, repetitionPenalty: 1.08, maxTokens: 4096, maxContext: 32768, thinkingBudget: 0, reasoningTag: "think" } }
+    ],
+    deepseek: [
+      { id: "deepseek-chat", name: "DeepSeek V3.2 Chat", owner: "DeepSeek", badge: "일상·서사 주력", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, maxTokens: 8192, reasoningEffort: "none", reasoningTag: "think" } },
+      { id: "deepseek-reasoner", name: "DeepSeek R1 / Reasoner", owner: "DeepSeek", badge: "추론 전용 · sampling 생략", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { maxTokens: 16384, reasoningEffort: "high", reasoningTag: "think" } }
+    ],
+    kimi: [
+      { id: "kimi-k2.5", name: "Kimi K2.5", owner: "Moonshot AI", badge: "균형 · thinking 토글 가능", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "kimi-k2.6", name: "Kimi K2.6", owner: "Moonshot AI", badge: "장문 서사 · 256K", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "kimi-k3", name: "Kimi K3", owner: "Moonshot AI", badge: "플래그십 추론 · max_completion_tokens", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { maxTokens: 16384, reasoningEffort: "high", reasoningTag: "think" } }
+    ],
+    "z-ai": [
+      { id: "glm-5.3", name: "GLM-5.3", owner: "Z.ai", badge: "RP·서사 추천", context: "200K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "glm-5.4", name: "GLM-5.4", owner: "Z.ai", badge: "Z.ai 최신 플래그십", context: "200K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } }
+    ],
+    "z-ai-coding": [
+      { id: "glm-5.3", name: "GLM-5.3 (Coding Plan)", owner: "Z.ai Coding", badge: "정액제 코딩·서사", context: "200K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "glm-5.4", name: "GLM-5.4 (Coding Plan)", owner: "Z.ai Coding", badge: "플래그십 코딩 플랜", context: "200K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, maxTokens: 16384, reasoningEffort: "high", reasoningTag: "think" } }
+    ],
+    together: [
+      { id: "deepseek-ai/DeepSeek-V3.1", name: "DeepSeek V3.1 (Together)", owner: "Together AI", badge: "오픈 플래그십", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384 } },
+      { id: "Qwen/Qwen3-235B-A22B-Instruct-2507-tput", name: "Qwen3 235B Instruct", owner: "Together AI", badge: "고속 MoE", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.92, maxTokens: 8192 } }
+    ],
+    fireworks: [
+      { id: "accounts/fireworks/models/deepseek-v3p1", name: "DeepSeek V3.1 (Fireworks)", owner: "Fireworks AI", badge: "초저지연 추론", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, maxTokens: 16384 } }
+    ],
+    cerebras: [
+      { id: "gpt-oss-120b", name: "GPT-OSS 120B (Cerebras)", owner: "Cerebras", badge: "초고속 · reasoning_format", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "qwen-3-235b-a22b-instruct-2507", name: "Qwen3 235B (Cerebras)", owner: "Cerebras", badge: "Wafer-Scale 초고속", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.92, maxTokens: 8192 } }
+    ],
+    siliconflow: [
+      { id: "deepseek-ai/DeepSeek-V3.2", name: "DeepSeek V3.2 (SiliconFlow)", owner: "SiliconFlow", badge: "국제 API · 고속", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, maxTokens: 16384 } }
+    ],
+    featherless: [
+      { id: "featherless-ai/MN-12B-Starcannon-v3", name: "MN-12B Starcannon v3", owner: "Featherless AI", badge: "RP 정액제 인기", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 0.9, topP: 0.92, minP: 0.05, repetitionPenalty: 1.06, maxTokens: 4096 } }
+    ],
+    "venice-ai": [
+      { id: "venice-uncensored", name: "Venice Uncensored", owner: "Venice AI", badge: "프라이버시 · 무검열", context: "32K", format: "openai", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 0.9, topP: 0.94, minP: 0.05, maxTokens: 8192 } }
+    ],
+    novita: [
+      { id: "deepseek/deepseek-v3-0324", name: "DeepSeek V3 0324 (Novita)", owner: "Novita AI", badge: "안정적 서사", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 8192 } }
+    ],
+    "xiaomi-mimo": [
+      { id: "mimo-v2-flash", name: "MiMo V2 Flash", owner: "Xiaomi MiMo", badge: "초고속 직결", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } }
+    ],
+    lmstudio: [
+      { id: "local-model", name: "LM Studio 로드된 모델", owner: "LM Studio (로컬)", badge: "127.0.0.1:1234", context: "로컬", format: "openai", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 0.85, topP: 0.92, minP: 0.05, repetitionPenalty: 1.06, maxTokens: 4096 } }
+    ],
+    custom: [
+      { id: "gpt-4o-mini", name: "사용자 정의 모델 (직접 입력)", owner: "Custom Endpoint", badge: "주소 직접 입력", context: "-", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.94, maxTokens: 8192 } }
     ]
   };
 
@@ -7610,6 +8291,15 @@
     const ep = String(endpoint || "").toLowerCase();
     if (ep.includes("openrouter.ai")) return "openrouter";
     if (ep.includes("ollama.com")) return "ollama-cloud";
+    if (ep.includes("api.nano-gpt.com")) return "nanogpt";
+    if (typeof DIRECT_LLM_PROVIDERS !== "undefined") {
+      const sorted = Object.values(DIRECT_LLM_PROVIDERS)
+        .filter((p) => p.urlHint)
+        .sort((a, b) => b.urlHint.length - a.urlHint.length);
+      for (const spec of sorted) {
+        if (ep.includes(spec.urlHint.toLowerCase())) return spec.id;
+      }
+    }
     if (ep.includes("nano-gpt.com")) return "nanogpt";
     if (format === "anthropic" || ep.includes("anthropic.com")) return "anthropic";
     if (format === "gemini" || ep.includes("generativelanguage.googleapis.com")) return "gemini";
@@ -7618,7 +8308,11 @@
   }
 
   function getMergedPresetsForPlatform(platform) {
-    const builtIn = PLATFORM_MODEL_PRESETS[platform] || PLATFORM_MODEL_PRESETS.openai;
+    const hasCustomBuiltIn = Object.prototype.hasOwnProperty.call(PLATFORM_MODEL_PRESETS, platform);
+    const isDirectReg = typeof DIRECT_LLM_PROVIDERS !== "undefined" && Object.prototype.hasOwnProperty.call(DIRECT_LLM_PROVIDERS, platform);
+    const builtIn = hasCustomBuiltIn
+      ? PLATFORM_MODEL_PRESETS[platform]
+      : (isDirectReg ? [] : PLATFORM_MODEL_PRESETS.openai);
     const isLiveSame = remoteModelCatalogState.platform === platform && remoteModelCatalogState.models.length > 0;
     if (!isLiveSame) return builtIn;
     const seen = new Set(builtIn.map((x) => x.id));
@@ -7666,16 +8360,56 @@
       return { endpoint: `https://bedrock-runtime.${reg}.amazonaws.com`, format: "anthropic" };
     }
     if (platform === "novelai") return { endpoint: "https://text.novelai.net/oa/v1/chat/completions", format: "openai" };
+    const directSpec = typeof DIRECT_LLM_PROVIDERS !== "undefined" ? (DIRECT_LLM_PROVIDERS[platform] || null) : null;
+    if (directSpec) {
+      return {
+        endpoint: `${directSpec.baseUrl}${directSpec.chatPath}`,
+        format: "openai"
+      };
+    }
     return {
       endpoint: cat?.endpoint || "https://api.openai.com/v1/chat/completions",
       format: cat?.format || "openai"
     };
   }
 
-  async function fetchRemoteModelsByApiKey(platform, apiKey) {
+  function resolveModelsUrlForPlatform(platform, customEndpoint = "") {
+    const cleanCustom = String(customEndpoint || "").trim().replace(/\/+$/, "");
+    if (platform === "openai" || platform === "responses") return "https://api.openai.com/v1/models";
+    if (platform === "openrouter") return "https://openrouter.ai/api/v1/models";
+    if (platform === "anthropic") return "https://api.anthropic.com/v1/models?limit=100";
+    if (platform === "gemini") return "https://generativelanguage.googleapis.com/v1beta/models";
+    if (platform === "ollama-cloud") return "https://ollama.com/api/tags";
+    if (platform === "nanogpt") return "https://api.nano-gpt.com/api/subscription/v1/models?detailed=true";
+    if (platform === "ollama") {
+      if (cleanCustom) return cleanCustom.replace(/\/(?:api\/chat|api\/generate|v1\/chat\/completions)$/i, "").replace(/\/+$/, "") + "/api/tags";
+      return "http://127.0.0.1:11434/api/tags";
+    }
+    const directSpec = typeof DIRECT_LLM_PROVIDERS !== "undefined" ? (DIRECT_LLM_PROVIDERS[platform] || null) : null;
+    if (directSpec) {
+      if (!directSpec.modelsPath) return "";
+      if (cleanCustom) {
+        if (cleanCustom === directSpec.baseUrl) return `${directSpec.baseUrl}${directSpec.modelsPath}`;
+        const base = cleanCustom.replace(/\/(?:chat\/completions|responses|models)$/i, "").replace(/\/+$/, "");
+        return `${base}/models`;
+      }
+      return `${directSpec.baseUrl}${directSpec.modelsPath}`;
+    }
+    return "";
+  }
+
+  async function fetchRemoteModelsByApiKey(platform, apiKey, customEndpoint = "") {
+    const directSpec = typeof DIRECT_LLM_PROVIDERS !== "undefined" ? (DIRECT_LLM_PROVIDERS[platform] || null) : null;
     const key = parseKeyList(apiKey)[0] || "";
-    if (!key) {
+    const keylessOk = platform === "ollama" || Boolean(directSpec?.keyless);
+    if (!key && !keylessOk) {
       throw new Error("먼저 API 키를 입력해 주세요! 입력된 API 키로 사용 가능한 모델 목록을 불러옵니다.");
+    }
+    if (directSpec?.hasPlaceholderUrl) {
+      const checkUrl = String(customEndpoint || "").trim() || directSpec.baseUrl;
+      if (/YOUR-RESOURCE|ACCOUNT_ID|GATEWAY_ID|your-endpoint\.example|\{[^}]+\}/i.test(checkUrl)) {
+        throw new Error(`[${directSpec.shortLabel}] 연결 주소의 플레이스홀더를 실제 엔드포인트로 먼저 바꿔 주세요.`);
+      }
     }
     if (platform === "ollama-cloud") {
       // Ollama Cloud 공식 모델 목록: GET https://ollama.com/api/tags (Bearer) -> fallback /v1/models
@@ -7735,7 +8469,99 @@
           };
         });
     }
-    return [];
+
+    if (platform === "ollama") {
+      const tagsUrl = resolveModelsUrlForPlatform("ollama", customEndpoint);
+      const res = await RisuBridge.fetch(tagsUrl, { method: "GET" });
+      if (!res.ok) throw new Error(`로컬 Ollama 모델 조회 실패 (HTTP ${res.status})`);
+      const data = await res.json();
+      const list = Array.isArray(data?.models) ? data.models : [];
+      return list.map((m) => ({
+        id: m.model || m.name || "",
+        name: m.name || m.model || "",
+        owner: m.details?.family || "로컬 Ollama",
+        context: m.details?.parameter_size || "",
+        badge: m.details?.quantization_level || "로컬",
+        desc: m.details?.parameter_size ? `${m.details?.family || "LLM"} · ${m.details.parameter_size}` : "로컬 Ollama 설치 모델"
+      })).filter((x) => x.id);
+    }
+
+    if (platform === "anthropic") {
+      const res = await RisuBridge.fetch(resolveModelsUrlForPlatform("anthropic", customEndpoint), {
+        method: "GET",
+        headers: {
+          "x-api-key": key,
+          "anthropic-version": "2023-06-01",
+          "anthropic-dangerous-direct-browser-access": "true"
+        }
+      });
+      if (!res.ok) throw new Error(`Anthropic 모델 조회 실패 (HTTP ${res.status})`);
+      const data = await res.json();
+      const list = Array.isArray(data?.data) ? data.data : [];
+      return list.map((m) => ({
+        id: m.id || "",
+        name: m.display_name || m.id || "",
+        owner: "Anthropic",
+        context: "",
+        badge: "공식 API",
+        desc: m.display_name || m.id || "Claude 모델"
+      })).filter((x) => x.id);
+    }
+
+    if (platform === "gemini") {
+      const res = await RisuBridge.fetch(`${resolveModelsUrlForPlatform("gemini", customEndpoint)}?key=${encodeURIComponent(key)}`, {
+        method: "GET"
+      });
+      if (!res.ok) throw new Error(`Google Gemini 모델 조회 실패 (HTTP ${res.status})`);
+      const data = await res.json();
+      const list = Array.isArray(data?.models) ? data.models : [];
+      return list
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
+        .map((m) => {
+          const cleanId = String(m.name || "").replace(/^models\//i, "");
+          const ctx = m.inputTokenLimit ? `${Math.round(m.inputTokenLimit / 1000)}K ctx` : "";
+          return {
+            id: cleanId,
+            name: m.displayName || cleanId,
+            owner: "Google Gemini",
+            context: ctx,
+            badge: "공식 API",
+            desc: (m.description || "").slice(0, 72) || "Google Gemini 모델"
+          };
+        })
+        .filter((x) => x.id);
+    }
+
+    const modelsUrl = resolveModelsUrlForPlatform(platform, customEndpoint);
+    if (!modelsUrl) return [];
+    const reqHeaders = { ...(directSpec?.headers || {}) };
+    if (key) reqHeaders.Authorization = `Bearer ${key}`;
+    const res = await RisuBridge.fetch(modelsUrl, {
+      method: "GET",
+      headers: reqHeaders
+    });
+    if (!res.ok) {
+      throw new Error(`${directSpec?.shortLabel || platform} 모델 조회 실패 (HTTP ${res.status})`);
+    }
+    const data = await res.json();
+    const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : (Array.isArray(data) ? data : []));
+    return list
+      .map((m) => {
+        if (typeof m === "string") {
+          return { id: m, name: m, owner: directSpec?.shortLabel || platform, context: "", badge: "API 조회", desc: "" };
+        }
+        const id = m?.id || m?.model || m?.name || "";
+        const ctxNum = Number(m?.context_length || m?.max_model_len || m?.context_window || 0);
+        return {
+          id,
+          name: m?.name || m?.display_name || id,
+          owner: m?.owned_by || directSpec?.shortLabel || platform,
+          context: ctxNum > 0 ? `${Math.round(ctxNum / 1000)}K ctx` : "",
+          badge: directSpec?.shortLabel || (platform === "openrouter" ? "OpenRouter" : "API 조회"),
+          desc: (m?.description || "").slice(0, 72) || `${m?.owned_by || directSpec?.shortLabel || platform} 모델`
+        };
+      })
+      .filter((x) => x.id);
   }
 
   function buildRemoteModelPickerHtml(pc, activeModelId) {
@@ -8050,29 +8876,6 @@
       <p class="maru-sec-desc">매 턴 캐시 할인이 몇 % 들어갔는지, 만약 캐시가 깨졌다면 어느 블록 몇 번째 줄 때문에 깨졌는지 바로 찾아줍니다.</p>
       ${logsHtml}
 
-      <div class="maru-sec-head" style="margin-top:26px;">외부 MCP 도구 서버 연결 (JSON-RPC)</div>
-      <div class="maru-box">
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <input class="maru-input" id="maru-mcp-url" placeholder="https://내-mcp-서버주소/mcp" style="flex:2 1 220px;" />
-          <input class="maru-input" id="maru-mcp-token" placeholder="선택 Bearer 토큰" style="flex:1 1 140px;" />
-          <button type="button" class="maru-btn" id="maru-mcp-add">+ MCP 서버 추가</button>
-        </div>
-        <div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;">
-          ${(appState.mcpServers || [])
-            .map(
-              (s, idx) => `
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--maru-wash);padding:8px 11px;border-radius:10px;font-size:12.5px;">
-                <label style="display:flex;align-items:center;gap:7px;cursor:pointer;min-width:0;">
-                  <input type="checkbox" data-toggle-mcp="${idx}" ${s.enabled !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
-                  <b style="word-break:break-all;">${escapeHtml(s.url)}</b>
-                </label>
-                <button type="button" class="maru-btn-danger" data-del-mcp="${idx}">제거</button>
-              </div>`
-            )
-            .join("")}
-        </div>
-      </div>
-
       <div class="maru-sec-head" style="margin-top:26px;">API 키 보안 금고 (AES-GCM) & 안전한 설정 백업</div>
       <div class="maru-box">
         <div style="font-size:12.5px;color:var(--maru-muted);margin-bottom:10px;">
@@ -8283,6 +9086,130 @@
   }
 
 
+  function buildMcpSectionHtml() {
+    const servers = appState.mcpServers || [];
+    const enabledCount = servers.filter((s) => s.enabled !== false && s.url?.trim()).length;
+    const totalActiveTools = servers.reduce((acc, s) => {
+      if (s.enabled === false || !s.url?.trim()) return acc;
+      const st = mcpServerStatus.get(mcpServerKey(s));
+      if (!st?.tools?.length) return acc;
+      const disabledSet = new Set(Array.isArray(s.disabledTools) ? s.disabledTools : []);
+      return acc + st.tools.filter((t) => !disabledSet.has(t.name)).length;
+    }, 0);
+
+    const templateButtonsHtml = MCP_QUICK_TEMPLATES.map(
+      (tpl) => `<button type="button" class="maru-btn-soft" data-mcp-template="${escapeHtml(tpl.id)}" style="min-height:28px;padding:3px 9px;font-size:11.2px;">${escapeHtml(tpl.label)}</button>`
+    ).join("");
+
+    const rowsHtml = servers.length === 0
+      ? `<div style="font-size:12px;color:var(--maru-muted);padding:10px;background:var(--maru-surface);border:1px dashed var(--maru-line-strong);border-radius:10px;text-align:center;">등록된 외부 MCP 서버가 없습니다. 위 프리셋이나 <b>자작 MCP 가이드</b>로 바로 시작해 보세요.</div>`
+      : servers.map((s, idx) => {
+          const st = mcpServerStatus.get(mcpServerKey(s));
+          const disabledSet = new Set(Array.isArray(s.disabledTools) ? s.disabledTools : []);
+          const allTools = st?.tools || [];
+          const activeToolCount = allTools.filter((t) => !disabledSet.has(t.name)).length;
+          let badgeText = "미확인 (연결 테스트 권장)";
+          let badgeBg = "var(--maru-soft-2)";
+          let badgeColor = "var(--maru-muted)";
+          if (st?.testing) {
+            badgeText = "⏳ 연결 확인 중...";
+            badgeBg = "var(--maru-accent-soft)";
+            badgeColor = "var(--maru-accent-ink)";
+          } else if (st?.ok === true) {
+            badgeText = `✔ 연결됨 · 도구 ${activeToolCount}/${allTools.length}개`;
+            badgeBg = "var(--maru-ok-soft)";
+            badgeColor = "var(--maru-ok)";
+          } else if (st?.ok === false) {
+            badgeText = `⚠ ${st.statusText || "연결 오류"}`;
+            badgeBg = "var(--maru-danger-soft)";
+            badgeColor = "var(--maru-danger)";
+          }
+          const toolsListHtml = allTools.length === 0
+            ? ""
+            : `
+              <details style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--maru-line);">
+                <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-ink-2);">불러온 도구 ${allTools.length}개 개별 ON/OFF (${activeToolCount}개 활성)</summary>
+                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;margin-top:7px;">
+                  ${allTools.map((t) => {
+                    const checked = !disabledSet.has(t.name);
+                    return `
+                      <label style="display:flex;align-items:flex-start;gap:6px;padding:6px 8px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:8px;cursor:pointer;font-size:11.5px;">
+                        <input type="checkbox" data-toggle-mcp-tool="${idx}" data-tool-name="${escapeHtml(t.name)}" ${checked ? "checked" : ""} style="accent-color:var(--maru-accent);margin-top:2px;" />
+                        <span style="min-width:0;">
+                          <b style="display:block;font-family:var(--maru-mono);font-size:11.2px;word-break:break-word;">${escapeHtml(t.name)}</b>
+                          ${t.description ? `<span style="display:block;color:var(--maru-muted);font-size:10.8px;line-height:1.35;">${escapeHtml(t.description.slice(0, 90))}${t.description.length > 90 ? "…" : ""}</span>` : ""}
+                        </span>
+                      </label>`;
+                  }).join("")}
+                </div>
+              </details>
+            `;
+          return `
+            <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:12px;padding:10px 12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;min-width:0;flex:1 1 240px;">
+                  <input type="checkbox" data-toggle-mcp="${idx}" ${s.enabled !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
+                  <span style="min-width:0;">
+                    <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      ${s.name ? `<b style="font-size:13px;color:var(--maru-ink);">${escapeHtml(s.name)}</b>` : ""}
+                      <span style="font-family:var(--maru-mono);font-size:11.8px;color:var(--maru-ink-2);word-break:break-all;">${escapeHtml(s.url)}</span>
+                    </span>
+                    <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                      <span style="font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:${badgeBg};color:${badgeColor};">${escapeHtml(badgeText)}</span>
+                      ${st?.transportNote ? `<span style="font-size:10.8px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--maru-soft);color:var(--maru-ink-3);">${escapeHtml(st.transportNote)}</span>` : ""}
+                      ${s.customHeaders?.trim() ? `<span style="font-size:10.8px;padding:2px 7px;border-radius:999px;background:var(--maru-soft);color:var(--maru-ink-3);">커스텀 헤더</span>` : ""}
+                    </span>
+                  </span>
+                </label>
+                <div style="display:flex;gap:6px;flex-shrink:0;">
+                  <button type="button" class="maru-btn-soft" data-test-mcp="${idx}" ${st?.testing ? "disabled" : ""}>${st?.testing ? "확인 중..." : "연결 테스트"}</button>
+                  <button type="button" class="maru-btn-danger" data-del-mcp="${idx}">제거</button>
+                </div>
+              </div>
+              ${toolsListHtml}
+            </div>
+          `;
+        }).join("");
+
+    return `
+      <div class="maru-box" style="margin-top:14px;background:var(--maru-wash);border:1px solid var(--maru-line-strong);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:13.5px;font-weight:800;color:var(--maru-ink);">외부 MCP 도구 서버 연결 (Streamable HTTP)</span>
+            <span style="font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px;background:${enabledCount > 0 ? "var(--maru-ok-soft)" : "var(--maru-soft-2)"};color:${enabledCount > 0 ? "var(--maru-ok)" : "var(--maru-muted)"};">
+              ${enabledCount > 0 ? `${enabledCount}개 활성${totalActiveTools > 0 ? ` · 도구 ${totalActiveTools}개` : ""}` : "등록 없음"}
+            </span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="maru-btn secondary" id="maru-open-mcp-guide-btn" style="min-height:32px;padding:0 12px;font-size:12px;">자작 MCP 가이드</button>
+            <button type="button" class="maru-btn-soft" id="maru-mcp-section-toggle">${mcpSectionOpen ? "접기 ▲" : "펼치기 ▼"}</button>
+          </div>
+        </div>
+        <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">Streamable HTTP 세션(<code>initialize</code> + <code>Mcp-Session-Id</code>) · 브라우저 CORS 차단 시 RisuAI 내장 프록시 자동 우회를 지원합니다.</div>
+
+        <div id="maru-mcp-body" style="display:${mcpSectionOpen ? "block" : "none"};margin-top:12px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:9px;">
+            <span style="font-size:11.2px;font-weight:700;color:var(--maru-muted);">빠른 템플릿:</span>
+            ${templateButtonsHtml}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input class="maru-input" id="maru-mcp-name" placeholder="별칭 (선택, 예: DeepWiki)" style="flex:1 1 140px;" />
+            <input class="maru-input" id="maru-mcp-url" placeholder="https://내-mcp-서버주소/mcp" style="flex:2 1 230px;" />
+            <input type="password" class="maru-input" id="maru-mcp-token" placeholder="선택 Bearer 토큰" style="flex:1 1 150px;" />
+            <button type="button" class="maru-btn" id="maru-mcp-add">+ MCP 서버 추가</button>
+          </div>
+          <details id="maru-mcp-headers-details" style="margin-top:8px;padding:7px 10px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:10px;">
+            <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-ink-2);">추가 HTTP 헤더 설정 (X-API-Key, CONTEXT7_API_KEY 등 · 선택)</summary>
+            <textarea class="maru-input" id="maru-mcp-headers" rows="2" placeholder="X-API-Key: your-key&#10;CONTEXT7_API_KEY: your-key" style="margin-top:6px;font-family:var(--maru-mono);font-size:11.5px;"></textarea>
+          </details>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:7px;">
+            ${rowsHtml}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   function renderUi() {
     injectStyles();
     const root = RisuBridge.getMountRoot();
@@ -8316,18 +9243,12 @@
       })
       .join("");
 
-    const profileCardsHtml = USAGE_PROFILES.map((p) => {
-      const iconKey = PROFILE_ICON_KEYS[p.id];
-      const iconHtml = iconKey ? uiIcon(iconKey, 18) : escapeHtml(p.emoji || "");
-      return `
-      <button type="button" class="maru-pcard" data-open-profile="${escapeHtml(p.id)}">
-        <span class="maru-pcard-emoji" aria-hidden="true">${iconHtml}</span>
-        <span class="maru-pcard-title">${escapeHtml(p.title)}</span>
-        <span class="maru-pcard-desc">${escapeHtml(p.subtitle)}</span>
-        <span class="maru-tags">${p.tags.map((t) => `<span class="maru-tag">${escapeHtml(stripDecorEmoji(t))}</span>`).join("")}</span>
-      </button>
+    const emptyProvidersHtml = `
+      <div class="maru-empty">
+        <div>등록된 프로바이더가 없습니다. 새 모델을 추가해 시작하세요.</div>
+        <button type="button" class="maru-btn" id="maru-empty-add-model-btn" style="margin-top:10px;">${uiIcon("plus", 16, 2.2)}첫 모델 추가하기</button>
+      </div>
     `;
-    }).join("");
 
     let modalHtml = "";
     if (activeDraft) {
@@ -8414,18 +9335,14 @@
                   </div>
                   ${(() => {
                     const normPlat = normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint);
-                    if (!["ollama-cloud", "nanogpt"].includes(normPlat)) return "";
+                    if (!resolveModelsUrlForPlatform(normPlat, activeDraft.endpoint)) return "";
                     const balBtn = normPlat === "ollama-cloud"
                       ? `<button type="button" class="maru-btn secondary" id="maru-check-ollama-balance-btn" style="padding:5px 11px;font-size:11.5px;">${ollamaBalanceState.loading ? "⏳ 크레딧 조회 중..." : "💳 남은 구독 크레딧 확인"}</button>`
                       : "";
                     return `<div style="display:flex;gap:6px;flex-wrap:wrap;">${balBtn}<button type="button" class="maru-btn" id="maru-fetch-models-btn" style="padding:5px 11px;font-size:11.5px;">${remoteModelCatalogState.loading ? "⏳ 동기화 중..." : "🔄 API 키로 프리셋 추가 불러오기"}</button></div>`;
                   })()}
                 </div>
-                ${
-                  normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) === "ollama-cloud" && (ollamaBalanceState.summary || ollamaBalanceState.error)
-                    ? `<div style="margin-top:6px;padding:7px 10px;border-radius:10px;background:var(--maru-surface);border:1px solid ${ollamaBalanceState.error ? "var(--maru-danger-line)" : "var(--maru-ok-line)"};font-size:11.5px;font-weight:700;color:${ollamaBalanceState.error ? "var(--maru-danger)" : "var(--maru-ok)"};">${ollamaBalanceState.error ? "⚠️ " + escapeHtml(ollamaBalanceState.error) : "💳 " + escapeHtml(ollamaBalanceState.summary)}</div>`
-                    : ""
-                }
+                ${normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) === "ollama-cloud" ? buildOllamaBalanceBoxHtml() : ""}
                 ${remoteModelCatalogState.error && remoteModelCatalogState.platform === normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) ? `<div style="margin-top:6px;font-size:11.5px;color:var(--maru-danger);font-weight:700;">${escapeHtml(remoteModelCatalogState.error)}</div>` : ""}
                 <input class="maru-input" id="maru-model-card-search" value="${escapeHtml(remoteModelCatalogState.search)}" placeholder="모델 사전 프리셋 검색..." style="margin-top:8px;" />
                 <div style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:7px;max-height:200px;overflow:auto;">
@@ -8476,34 +9393,66 @@
             </div>
 
             <div class="maru-box">
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:9px;">
-                <span style="font-weight:700;font-size:14px;">3. 대본 무대 연출 카드 (LLM 플래그 조합)</span>
-                <button class="maru-btn-soft" id="maru-toggle-flag-dict">${showFlagDict ? "사전 접기 ▲" : "개별 플래그 보기 ▼"}</button>
-              </div>
-              <div class="maru-fgrid">
-                ${Object.values(FLAG_COMBO_CARDS)
-                  .map(
-                    (fc) => `
-                  <div class="maru-fcard ${fc.id === activeDraft.flagCardId ? "active" : ""}" data-flag-card="${escapeHtml(fc.id)}">
-                    <div style="font-weight:700;font-size:13.5px;">${fc.icon} ${escapeHtml(fc.title)}</div>
-                    <div style="font-size:11px;color:var(--maru-accent-ink);font-weight:700;margin:2px 0 5px;">${escapeHtml(fc.badge)}</div>
-                    <div style="font-size:12px;color:var(--maru-ink-3);">${escapeHtml(fc.plainEffect)}</div>
-                  </div>`
-                  )
-                  .join("")}
-              </div>
-              ${
-                showFlagDict
-                  ? `<div style="margin-top:10px;display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-                      ${FLAG_DICTIONARY.map(
-                        (fd) => `<label style="font-size:12px;background:var(--maru-wash);padding:7px 9px;border-radius:8px;display:flex;gap:6px;cursor:pointer;">
-                          <input type="checkbox" data-flag-code="${fd.code}" ${activeDraft.flags.includes(fd.code) ? "checked" : ""} style="accent-color:var(--maru-accent);" />
-                          <span><b>${escapeHtml(fd.friendlyName)}</b></span>
-                        </label>`
-                      ).join("")}
-                    </div>`
-                  : ""
-              }
+              ${(() => {
+                const effFlags = computeEffectiveFlags(activeDraft);
+                const draftPlatform = activeDraft.format === "ollama" ? "ollama" : pc.platform || "direct";
+                const draftEffFormat = draftPlatform === "responses" ? "responses" : draftPlatform === "ollama" ? "ollama" : (activeDraft.format || "openai");
+                const isStrictSysFormat = draftEffFormat === "anthropic" || draftEffFormat === "gemini";
+                const draftSupportsPrefill = canUseAssistantPrefill(activeDraft, activeDraft.params);
+                const effBadgesHtml = FLAG_DICTIONARY
+                  .filter((fd) => effFlags.includes(fd.code))
+                  .map((fd) => `<span class="maru-pill" style="background:var(--maru-accent-soft);color:var(--maru-accent-ink);">${escapeHtml(fd.friendlyName.split("(")[0].trim())} (${fd.code})</span>`)
+                  .join("");
+                const strictChecked = effFlags.includes(LLM_FLAGS.requiresAlternateRole) && effFlags.includes(LLM_FLAGS.mustStartWithUser);
+                return `
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+                    <div>
+                      <span style="font-weight:700;font-size:14px;">3. LLM 플래그 (모델별 자동 세팅)</span>
+                      <span style="font-size:11.5px;color:var(--maru-muted);margin-left:6px;">제공사·모델 규격에 맞춰 자동 계산됩니다</span>
+                    </div>
+                    <button type="button" class="maru-btn-soft" id="maru-toggle-flag-dict">${showFlagDict ? "고급 플래그 접기 ▲" : "고급 개별 플래그 ▼"}</button>
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;padding:8px 10px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:10px;">
+                    ${effBadgesHtml || `<span style="font-size:11.5px;color:var(--maru-muted);">활성 플래그 없음</span>`}
+                  </div>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:7px;font-size:12.2px;">
+                    <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 8px;border-radius:8px;background:var(--maru-surface);border:1px solid var(--maru-line);">
+                      <input type="checkbox" data-flag-quick="image" ${effFlags.includes(LLM_FLAGS.hasImageInput) ? "checked" : ""} style="accent-color:var(--maru-accent);" />
+                      <span>이미지 입력 허용 (Vision)</span>
+                    </label>
+                    <label style="display:flex;align-items:center;gap:6px;cursor:${isStrictSysFormat ? "not-allowed" : "pointer"};padding:6px 8px;border-radius:8px;background:var(--maru-surface);border:1px solid var(--maru-line);opacity:${isStrictSysFormat ? "0.72" : "1"};">
+                      <input type="checkbox" data-flag-quick="fullsys" ${effFlags.includes(LLM_FLAGS.hasFullSystemPrompt) ? "checked" : ""} ${isStrictSysFormat ? "disabled" : ""} style="accent-color:var(--maru-accent);" />
+                      <span>중간 감독 지시(Full System) 허용${isStrictSysFormat ? " <span style='color:var(--maru-muted);font-size:11px;'>(첫 장 고정 자동 적용)</span>" : ""}</span>
+                    </label>
+                    <label style="display:flex;align-items:center;gap:6px;cursor:${draftSupportsPrefill ? "pointer" : "not-allowed"};padding:6px 8px;border-radius:8px;background:var(--maru-surface);border:1px solid var(--maru-line);opacity:${draftSupportsPrefill ? "1" : "0.72"};">
+                      <input type="checkbox" data-flag-quick="prefill" ${effFlags.includes(LLM_FLAGS.hasPrefill) ? "checked" : ""} ${draftSupportsPrefill ? "" : "disabled"} style="accent-color:var(--maru-accent);" />
+                      <span>첫 마디 운 띄우기 (Prefill)${draftSupportsPrefill ? "" : " <span style='color:var(--maru-muted);font-size:11px;'>(미지원 · 자동 해제)</span>"}</span>
+                    </label>
+                    <label style="display:flex;align-items:center;gap:6px;cursor:${draftEffFormat === "anthropic" ? "not-allowed" : "pointer"};padding:6px 8px;border-radius:8px;background:var(--maru-surface);border:1px solid var(--maru-line);opacity:${draftEffFormat === "anthropic" ? "0.72" : "1"};">
+                      <input type="checkbox" data-flag-quick="strict" ${strictChecked ? "checked" : ""} ${draftEffFormat === "anthropic" ? "disabled" : ""} style="accent-color:var(--maru-accent);" />
+                      <span>엄격한 역할 교대 · 유저 선공${draftEffFormat === "anthropic" ? " <span style='color:var(--maru-muted);font-size:11px;'>(Anthropic 자동 필수)</span>" : " <span style='color:var(--maru-muted);font-size:11px;'>(중계 호환)</span>"}</span>
+                    </label>
+                  </div>
+                  ${
+                    showFlagDict
+                      ? `<div style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px;">
+                          ${FLAG_DICTIONARY.map((fd) => {
+                            const locked =
+                              (fd.code === LLM_FLAGS.hasPrefill && !draftSupportsPrefill) ||
+                              (isStrictSysFormat && (fd.code === LLM_FLAGS.hasFullSystemPrompt || fd.code === LLM_FLAGS.hasFirstSystemPrompt || fd.code === LLM_FLAGS.requiresAlternateRole)) ||
+                              (draftEffFormat === "anthropic" && fd.code === LLM_FLAGS.mustStartWithUser);
+                            const lockReason = fd.code === LLM_FLAGS.hasPrefill && !draftSupportsPrefill ? "(미지원)" : locked ? "(자동 고정)" : "";
+                            return `<label style="font-size:11.8px;background:var(--maru-wash);padding:7px 9px;border-radius:8px;display:flex;align-items:flex-start;gap:7px;cursor:${locked ? "not-allowed" : "pointer"};opacity:${locked ? "0.72" : "1"};">
+                              <input type="checkbox" data-flag-code="${fd.code}" ${effFlags.includes(fd.code) ? "checked" : ""} ${locked ? "disabled" : ""} style="accent-color:var(--maru-accent);margin-top:2px;" />
+                              <span><b>${escapeHtml(fd.friendlyName)}</b>${lockReason ? ` <span style="color:var(--maru-accent-ink);font-size:10.8px;">${lockReason}</span>` : ""}<br><span style="color:var(--maru-muted);font-size:11px;line-height:1.35;">${escapeHtml(fd.summary)}</span></span>
+                            </label>`;
+                          }).join("")}
+                        </div>`
+                      : ""
+                  }
+                  <div style="margin-top:8px;font-size:11px;color:var(--maru-muted);">※ 플래그 변경은 마루 요청에 즉시 반영되며, RisuAI 모델 목록 메타데이터(이미지 버튼 등)는 새로고침 후 갱신됩니다.</div>
+                `;
+              })()}
             </div>
 
             <div class="maru-box">
@@ -8574,6 +9523,7 @@
               <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:11px;font-size:12.2px;">
                 <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-auto-cache" ${activeDraft.autoCache ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>자동 캐시 할인</span></label><label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-gemini-scache" ${pc.geminiServerCache ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>Gemini 서버 책갈피(cachedContents) 자동 손익 관리</span></label>
                 <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-builtin-tools" ${pc.enableBuiltinTools ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>주사위·운명 소품 허용</span></label>
+                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-mcp-tools" ${pc.enableMcpTools !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>외부 MCP 도구 허용</span></label>
                 <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-web-search" ${pc.enableWebSearch ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>공식 실시간 웹검색 허용</span></label>
                 <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-rep-guard" ${activeDraft.repGuard ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>반복 루프 브레이크</span></label>
                 <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-disable-streaming" ${pc.disableStreaming ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>LIBRA·보조 플러그인 호환 (스트리밍 끄고 문자열 반환)</span></label>
@@ -8641,22 +9591,20 @@
         <div class="maru-inner">
           <header class="maru-top">
             <div class="maru-brand">
-              <div class="maru-logo" aria-hidden="true">마</div>
+              <div class="maru-logo" aria-hidden="true">${MARU_LOGO_SVG}</div>
               <div>
                 <div class="maru-title-row">
-                  <h1 class="maru-title">마루 대화형 프로바이더</h1>
+                  <h1 class="maru-title">마루 프로바이더 허브</h1>
                   <span class="maru-version">v0.2.11</span>
                 </div>
-                <p class="maru-sub">대화 카드 · 특수 플랫폼 · 캐시 탐정을 한곳에서</p>
+                <p class="maru-sub">멀티 플랫폼 직결 · 공식 규격 자동 보정 · 캐시 방어 · MCP</p>
               </div>
             </div>
             <nav class="maru-nav" aria-label="설정 영역">
-              <button type="button" class="maru-navbtn ${uiTopTab === "profiles" ? "active" : ""}" data-top-tab="profiles"${uiTopTab === "profiles" ? ' aria-current="page"' : ""}>대화 프로필</button>
+              <button type="button" class="maru-navbtn ${uiTopTab === "profiles" ? "active" : ""}" data-top-tab="profiles"${uiTopTab === "profiles" ? ' aria-current="page"' : ""}>프로바이더 관리</button>
               <button type="button" class="maru-navbtn ${uiTopTab === "detective" ? "active" : ""}" data-top-tab="detective"${uiTopTab === "detective" ? ' aria-current="page"' : ""}>API 로그 · 탐정${apiRequestLogs.length ? ` <span class="maru-count">${apiRequestLogs.length}</span>` : ""}</button>
-              <button type="button" class="maru-navbtn" id="maru-open-block-panel">블록 조립</button>
             </nav>
             <div class="maru-top-actions">
-              <button type="button" class="maru-btn" id="maru-open-direct-model-btn">${uiIcon("gear", 16, 2)}모델 설정</button>
               <button type="button" class="maru-close-btn" id="maru-exit-ui">채팅으로 돌아가기${uiIcon("close", 14, 2)}</button>
             </div>
           </header>
@@ -8665,13 +9613,14 @@
             uiTopTab === "detective"
               ? renderDetectiveView()
               : `
-            <h2 class="maru-sec-head" style="margin-top:0;">어떤 대화를 나누실 건가요?</h2>
-            <p class="maru-sec-desc">카드를 고르면 말투 · 플랫폼 · 좌석 등급 · 캐시 방어를 한 번에 맞춰 드려요.</p>
-            <div class="maru-grid">${profileCardsHtml}</div>
-
-            <h2 class="maru-sec-head">RisuAI에 등록된 프로바이더</h2>
-            <p class="maru-sec-desc">RisuAI 모델 목록에 <b>[마루]</b> 이름으로 나타나요.</p>
-            <div class="maru-list">${activeRowsHtml}</div>
+            <div class="maru-sec-bar">
+              <div>
+                <h2 class="maru-sec-head">RisuAI에 등록된 프로바이더</h2>
+                <p class="maru-sec-desc">RisuAI 모델 목록에 <b>[마루]</b> 이름으로 나타나요.</p>
+              </div>
+              <button type="button" class="maru-btn" id="maru-add-model-btn">${uiIcon("plus", 16, 2.2)}새 모델 추가</button>
+            </div>
+            <div class="maru-list">${activeRowsHtml || emptyProvidersHtml}</div>
 
             <div class="maru-strip">
               <label>말투 수치 우선
@@ -8684,6 +9633,8 @@
               <label><input type="checkbox" id="maru-hud-pin-toggle" ${appState.liveHudPinEnabled ? "checked" : ""} /><span>대시보드 항상 켜두기</span></label>
               <label><input type="checkbox" id="maru-proxy-fallback" ${appState.useRisuProxyFallback ? "checked" : ""} /><span>iOS · Safari 호환 경로</span></label>
             </div>
+
+            ${buildMcpSectionHtml()}
 
             <div class="maru-box" style="margin-top:18px;background:var(--maru-wash);border:2px solid ${appState.globalPackaging.enabled ? "var(--maru-accent)" : "var(--maru-line)"};">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -8935,6 +9886,7 @@
     if (val("#maru-relay-secondary") !== undefined) pc.relaySecondaryTargetId = val("#maru-relay-secondary");
     if (chk("#maru-gemini-scache") !== undefined) pc.geminiServerCache = chk("#maru-gemini-scache");
     if (chk("#maru-builtin-tools") !== undefined) pc.enableBuiltinTools = chk("#maru-builtin-tools");
+    if (chk("#maru-mcp-tools") !== undefined) pc.enableMcpTools = chk("#maru-mcp-tools");
     if (chk("#maru-web-search") !== undefined) pc.enableWebSearch = chk("#maru-web-search");
     if (chk("#maru-rep-guard") !== undefined) activeDraft.repGuard = chk("#maru-rep-guard");
     if (chk("#maru-disable-streaming") !== undefined) pc.disableStreaming = chk("#maru-disable-streaming");
@@ -8951,12 +9903,12 @@
   }
 
   function bindEvents(root) {
-    root.querySelector("#maru-open-direct-model-btn")?.addEventListener("click", () => openDirectModelSettings());
+    root.querySelector("#maru-add-model-btn")?.addEventListener("click", () => openDirectModelSettings());
+    root.querySelector("#maru-empty-add-model-btn")?.addEventListener("click", () => openDirectModelSettings());
     root.querySelector("#maru-detective-clear")?.addEventListener("click", () => {
       cacheDetectiveLogs.length = 0;
       renderUi();
     });
-    root.querySelector("#maru-open-block-panel")?.addEventListener("click", () => openBlockStudioPanel());
     root.querySelector("#maru-exit-ui")?.addEventListener("click", () => void RisuBridge.hideFullscreen());
 
     root.querySelectorAll("[data-top-tab]").forEach((btn) => {
@@ -8972,6 +9924,7 @@
     });
     root.querySelector("#maru-hud-toggle")?.addEventListener("change", async (e) => {
       appState.liveHudEnabled = e.currentTarget.checked;
+      if (!appState.liveHudEnabled) hideLiveDashboard(true);
       await saveStateAndRegister();
     });
     root.querySelector("#maru-hud-pin-toggle")?.addEventListener("change", async (e) => {
@@ -9125,14 +10078,49 @@
       inp.value = `MARU-${new Date().getFullYear()}-${rand}`;
     });
 
+    root.querySelector("#maru-open-mcp-guide-btn")?.addEventListener("click", () => openMcpGuidePanel());
+    root.querySelector("#maru-mcp-section-toggle")?.addEventListener("click", () => {
+      mcpSectionOpen = !mcpSectionOpen;
+      renderUi();
+    });
+    root.querySelectorAll("[data-mcp-template]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tpl = MCP_QUICK_TEMPLATES.find((x) => x.id === btn.getAttribute("data-mcp-template"));
+        if (!tpl) return;
+        const nameEl = root.querySelector("#maru-mcp-name");
+        const urlEl = root.querySelector("#maru-mcp-url");
+        const tkEl = root.querySelector("#maru-mcp-token");
+        const hdrEl = root.querySelector("#maru-mcp-headers");
+        const hdrDetails = root.querySelector("#maru-mcp-headers-details");
+        if (nameEl) nameEl.value = tpl.name;
+        if (urlEl) urlEl.value = tpl.url;
+        if (tkEl && tpl.tokenPlaceholder) tkEl.placeholder = tpl.tokenPlaceholder;
+        if (hdrEl && tpl.headersHint) {
+          hdrEl.value = tpl.headersHint;
+          if (hdrDetails) hdrDetails.open = true;
+        }
+        urlEl?.focus();
+      });
+    });
     root.querySelector("#maru-mcp-add")?.addEventListener("click", async () => {
+      const name = root.querySelector("#maru-mcp-name")?.value?.trim() || "";
       const u = root.querySelector("#maru-mcp-url")?.value?.trim();
       const tk = root.querySelector("#maru-mcp-token")?.value?.trim() || "";
+      const customHeaders = root.querySelector("#maru-mcp-headers")?.value?.trim() || "";
       if (!u) return;
-      appState.mcpServers.push({ url: u, token: tk, enabled: true });
+      appState.mcpServers.push({ name, url: u, token: tk, customHeaders, enabled: true, disabledTools: [] });
+      const newIdx = appState.mcpServers.length - 1;
+      mcpSectionOpen = true;
       mcpDiscoveryCache.at = 0; // 새 서버가 바로 반영되도록 발견 캐시 무효화
       await saveStateAndRegister();
-      renderUi();
+      void testMcpServer(newIdx);
+    });
+
+    root.querySelectorAll("[data-test-mcp]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-test-mcp"));
+        void testMcpServer(idx);
+      });
     });
 
     root.querySelectorAll("[data-toggle-mcp]").forEach((chk) => {
@@ -9141,6 +10129,22 @@
         const srv = appState.mcpServers[idx];
         if (!srv) return;
         srv.enabled = Boolean(chk.checked);
+        mcpDiscoveryCache.at = 0;
+        await saveStateAndRegister();
+        renderUi();
+      });
+    });
+
+    root.querySelectorAll("[data-toggle-mcp-tool]").forEach((chk) => {
+      chk.addEventListener("change", async () => {
+        const idx = Number(chk.getAttribute("data-toggle-mcp-tool"));
+        const toolName = chk.getAttribute("data-tool-name");
+        const srv = appState.mcpServers[idx];
+        if (!srv || !toolName) return;
+        const set = new Set(Array.isArray(srv.disabledTools) ? srv.disabledTools : []);
+        if (chk.checked) set.delete(toolName);
+        else set.add(toolName);
+        srv.disabledTools = [...set];
         mcpDiscoveryCache.at = 0;
         await saveStateAndRegister();
         renderUi();
@@ -9314,6 +10318,12 @@
     root.querySelectorAll("[data-del-mcp]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const idx = Number(btn.getAttribute("data-del-mcp"));
+        const removed = appState.mcpServers[idx];
+        if (removed) {
+          const k = mcpServerKey(removed);
+          mcpSessionCache.delete(k);
+          mcpServerStatus.delete(k);
+        }
         appState.mcpServers.splice(idx, 1);
         mcpDiscoveryCache.at = 0;
         await saveStateAndRegister();
@@ -9321,18 +10331,11 @@
       });
     });
 
-    root.querySelectorAll("[data-open-profile]").forEach((card) => {
-      card.addEventListener("click", () => {
-        const prof = USAGE_PROFILES.find((p) => p.id === card.getAttribute("data-open-profile")) || USAGE_PROFILES[0];
-        openProfileModal(prof, null);
-      });
-    });
     root.querySelectorAll("[data-edit-entry]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const entry = appState.entries.find((x) => x.id === btn.getAttribute("data-edit-entry"));
         if (!entry) return;
-        const prof = USAGE_PROFILES.find((p) => p.id === entry.profileId) || USAGE_PROFILES[0];
-        openProfileModal(prof, entry);
+        openProfileModal(DEFAULT_MODEL_PROFILE, entry);
       });
     });
     root.querySelectorAll("[data-del-entry]").forEach((btn) => {
@@ -9363,18 +10366,21 @@
       if (cat.format === "responses") activeDraft.platformConfig.platform = "responses";
       else if (cat.format === "ollama") activeDraft.platformConfig.platform = "ollama";
       activeDraft.flagCardId = cat.recommendedFlagCard;
-      activeDraft.flags = [...FLAG_COMBO_CARDS[cat.recommendedFlagCard].flags];
-      activeDraft.displayName = `${activeDraft.profileTitle.split("·")[0].trim()} · ${cat.defaultModelId}`;
+      activeDraft.flags = getRecommendedFlagsForEntry(activeDraft);
+      activeDraft.displayName = (activeDraft.displayName || "").trim() || cat.defaultModelId;
       renderUi();
     });
 
     root.querySelector("#maru-platform-select")?.addEventListener("change", (e) => {
       syncDraftInputs(root);
       const nextPlat = e.currentTarget.value;
+      const hadImage = activeDraft.flags.includes(LLM_FLAGS.hasImageInput);
       activeDraft.platformConfig.platform = nextPlat;
       const autoCfg = resolveAutoEndpointForPlatform(nextPlat, activeDraft);
       activeDraft.endpoint = autoCfg.endpoint;
       activeDraft.format = autoCfg.format;
+      activeDraft.flags = getRecommendedFlagsForEntry(activeDraft);
+      if (!hadImage) activeDraft.flags = activeDraft.flags.filter((f) => f !== LLM_FLAGS.hasImageInput);
       const cap = getProviderCapabilities(activeDraft);
       if (cap.maxTokensDefault) activeDraft.params.maxTokens = cap.maxTokensDefault;
       if (cap.maxContextSupported && cap.maxContextDefault) activeDraft.params.maxContext = cap.maxContextDefault;
@@ -9383,13 +10389,13 @@
 
     root.querySelector("#maru-fetch-models-btn")?.addEventListener("click", async () => {
       syncDraftInputs(root);
-      const plat = activeDraft.platformConfig.platform;
+      const plat = normalizePlatformId(activeDraft.platformConfig.platform, activeDraft.format, activeDraft.endpoint);
       remoteModelCatalogState.platform = plat;
       remoteModelCatalogState.loading = true;
       remoteModelCatalogState.error = "";
       renderUi();
       try {
-        const list = await fetchRemoteModelsByApiKey(plat, activeDraft.apiKey || activeDraft.platformConfig.extraApiKeys);
+        const list = await fetchRemoteModelsByApiKey(plat, activeDraft.apiKey || activeDraft.platformConfig.extraApiKeys, activeDraft.endpoint);
         remoteModelCatalogState.models = list;
         if (list.length === 0) remoteModelCatalogState.error = "조회된 모델이 없습니다. API 키 권한을 확인해 주세요.";
       } catch (err) {
@@ -9405,9 +10411,12 @@
       ollamaBalanceState.loading = true;
       ollamaBalanceState.error = "";
       ollamaBalanceState.summary = "";
+      ollamaBalanceState.data = null;
       renderUi();
       try {
-        ollamaBalanceState.summary = await fetchOllamaCloudBalance(activeDraft.apiKey || activeDraft.platformConfig.extraApiKeys);
+        const res = await fetchOllamaCloudBalance(activeDraft.apiKey || activeDraft.platformConfig.extraApiKeys);
+        ollamaBalanceState.summary = res.summary;
+        ollamaBalanceState.data = res.data;
       } catch (err) {
         ollamaBalanceState.error = err?.message || String(err);
       } finally {
@@ -9490,7 +10499,7 @@
       if (!cat) return;
       activeDraft.params = { ...BASE_PARAMS, ...cat.recommended };
       activeDraft.flagCardId = cat.recommendedFlagCard;
-      activeDraft.flags = [...FLAG_COMBO_CARDS[cat.recommendedFlagCard].flags];
+      activeDraft.flags = getRecommendedFlagsForEntry(activeDraft);
       renderUi();
     });
 
@@ -9533,32 +10542,65 @@
       renderUi();
     });
 
-    root.querySelectorAll("[data-flag-card]").forEach((fc) => {
-      fc.addEventListener("click", () => {
-        syncDraftInputs(root);
-        const card = FLAG_COMBO_CARDS[fc.getAttribute("data-flag-card")];
-        if (!card) return;
-        activeDraft.flagCardId = card.id;
-        activeDraft.flags = [...card.flags];
-        renderUi();
-      });
-    });
     root.querySelector("#maru-toggle-flag-dict")?.addEventListener("click", () => {
       syncDraftInputs(root);
       showFlagDict = !showFlagDict;
       renderUi();
     });
+    root.querySelectorAll("[data-flag-quick]").forEach((chk) => {
+      chk.addEventListener("change", (e) => {
+        syncDraftInputs(root);
+        const kind = chk.getAttribute("data-flag-quick");
+        const on = Boolean(e.currentTarget.checked);
+        const set = new Set(activeDraft.flags);
+        if (kind === "image") {
+          if (on) set.add(LLM_FLAGS.hasImageInput);
+          else set.delete(LLM_FLAGS.hasImageInput);
+        } else if (kind === "fullsys") {
+          if (on) { set.add(LLM_FLAGS.hasFullSystemPrompt); set.delete(LLM_FLAGS.hasFirstSystemPrompt); }
+          else { set.delete(LLM_FLAGS.hasFullSystemPrompt); set.add(LLM_FLAGS.hasFirstSystemPrompt); }
+        } else if (kind === "prefill") {
+          if (on) set.add(LLM_FLAGS.hasPrefill);
+          else set.delete(LLM_FLAGS.hasPrefill);
+        } else if (kind === "strict") {
+          if (on) { set.add(LLM_FLAGS.requiresAlternateRole); set.add(LLM_FLAGS.mustStartWithUser); }
+          else { set.delete(LLM_FLAGS.requiresAlternateRole); set.delete(LLM_FLAGS.mustStartWithUser); }
+        }
+        activeDraft.flags = [...set];
+        renderUi();
+      });
+    });
     root.querySelectorAll("[data-flag-code]").forEach((chk) => {
       chk.addEventListener("change", (e) => {
         syncDraftInputs(root);
         const code = Number(chk.getAttribute("data-flag-code"));
+        const on = Boolean(e.currentTarget.checked);
         const set = new Set(activeDraft.flags);
-        if (e.currentTarget.checked) {
+        if (code === LLM_FLAGS.hasCache) {
+          activeDraft.autoCache = on;
+          if (on && activeDraft.platformConfig.cacheDefenseMode === "off") {
+            activeDraft.platformConfig.cacheDefenseMode = "advisor";
+          }
+        }
+        if (code === LLM_FLAGS.hasStreaming) {
+          activeDraft.platformConfig.disableStreaming = !on;
+        }
+        if (on) {
           if (code === 6) set.delete(7);
           if (code === 7) set.delete(6);
           set.add(code);
-        } else set.delete(code);
+        } else {
+          if (code === 6) set.add(7);
+          if (code === 7) set.add(6);
+          set.delete(code);
+        }
         activeDraft.flags = [...set];
+        renderUi();
+      });
+    });
+    ["#maru-auto-cache", "#maru-cache-mode", "#maru-disable-streaming"].forEach((sel) => {
+      root.querySelector(sel)?.addEventListener("change", () => {
+        syncDraftInputs(root);
         renderUi();
       });
     });

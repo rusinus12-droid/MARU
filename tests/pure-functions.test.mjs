@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const SRC = readFileSync(new URL("../maru-conversational-provider.js", import.meta.url), "utf8").split("\n");
+const SRC = readFileSync(new URL("../maru-provider-hub.js", import.meta.url), "utf8").split("\n");
 
 // IIFE 최상위(2칸 들여쓰기) 선언을 이름으로 잘라 온다.
 function grab(name) {
@@ -22,9 +22,9 @@ const NAMES = [
   "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
   "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
   "lookupModelPricing", "computeDiscountReceipt", "formatUsd", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash",
-  "diagnoseBreakCause", "computeCacheBreakpoints", "classifyPromptBlockItem", "fmtTok",
+  "diagnoseBreakCause", "computeCacheBreakpoints", "fmtTok",
   "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
-  "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRisuParametersForEntry",
+  "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
   "registerAllProviders",
   "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
   "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
@@ -115,17 +115,6 @@ test("다중 분기 캐시 탐정", () => {
   const broken = A.computeCacheBreakpoints("e2", sysAt("12:31"), [...m2, { role: "assistant", content: "a" }, { role: "user", content: "b" }], "advisor");
   assert.equal(broken.cacheStatus, "broken");
   assert.equal(broken.breakInfo.causeCode, "dynamic_value");
-});
-
-test("프롬프트 블록 분류", () => {
-  const { A } = load();
-  const seen = {};
-  const custom = A.classifyPromptBlockItem({ role: "system", memo: "maru:custom:cb-mwi3char", content: "x", name: "내 블록" }, 0, 3, seen);
-  assert.equal(custom.label, "내 블록", "사용자 블록 메모는 키워드보다 먼저 판정");
-  assert.notEqual(A.classifyPromptBlockItem({ role: "system", memo: "switch", content: "x" }, 1, 3, seen).type, "lorebook");
-  assert.equal(A.classifyPromptBlockItem({ role: "system", memo: "wi", content: "x" }, 1, 3, seen).type, "lorebook");
-  assert.equal(A.classifyPromptBlockItem({ role: "system", content: "[Author's Note] keep it short" }, 1, 3, seen).type, "authornote");
-  assert.equal(A.classifyPromptBlockItem({ role: "system", content: "作者ノート: 短く" }, 1, 3, seen).type, "authornote");
 });
 
 test("RisuAI 모델 목록 중복 등록 방지", async () => {
@@ -455,7 +444,7 @@ test("createProviderHandler: rate-limit 헤더 백오프 및 모델 캐스케이
     BASE_PLATFORM_CONFIG: { platform: "direct", relayRetryCount: 1, relayRetryDelayMs: 1200, followRateLimitHeaders: true },
     DISPLAY_NAME: "마루",
     BUILTIN_TOOLS: [],
-    appState: { uiLanguage: "ko", promptLanguage: "ko", entries: [], globalPackaging: {}, promptBlockRules: {} },
+    appState: { uiLanguage: "ko", promptLanguage: "ko", entries: [], globalPackaging: {} },
     navigator: { language: "ko-KR" },
     RisuBridge: {
       isAvailable: true,
@@ -466,8 +455,6 @@ test("createProviderHandler: rate-limit 헤더 백오프 및 모델 캐스케이
     },
     pickRotatedKeys: (e) => [e.apiKey || "sk-test"],
     isEncryptedSecret: () => false,
-    recordCapturedRequest: () => {},
-    applyPromptBlockAssembly: (pc) => pc || [],
     normalizePromptChat: (pc) => ({ systemText: "", messages: Array.isArray(pc) ? [...pc] : [], promptLang: "ko" }),
     applyPromptPackaging: (n) => n,
     applyLicenseHeader: (n) => n,
@@ -826,7 +813,7 @@ test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI �
     BASE_PLATFORM_CONFIG: { platform: "direct", relayRetryCount: 2, relayRetryDelayMs: 500 },
     DISPLAY_NAME: "마루",
     BUILTIN_TOOLS: [],
-    appState: { uiLanguage: "ko", promptLanguage: "ko", entries: [], globalPackaging: { enabled: false, jailbreakEnabled: false }, promptBlockRules: {} },
+    appState: { uiLanguage: "ko", promptLanguage: "ko", entries: [], globalPackaging: { enabled: false, jailbreakEnabled: false } },
     navigator: { language: "ko-KR" },
     RisuBridge: {
       isAvailable: true,
@@ -837,8 +824,6 @@ test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI �
     },
     pickRotatedKeys: () => ["sk-1", "sk-2"],
     isEncryptedSecret: () => false,
-    recordCapturedRequest: () => {},
-    applyPromptBlockAssembly: (pc) => pc || [],
     normalizePromptChat: (pc) => ({ systemText: "", messages: Array.isArray(pc) ? [...pc] : [], promptLang: "ko" }),
     applyPromptPackaging: (n) => n,
     applyLicenseHeader: (n) => n,
@@ -1159,6 +1144,24 @@ test("파라미터·플래그 자동 활성/비활성 및 프리셋 정합성", 
   assert.equal(gemFlags.includes(A.LLM_FLAGS.hasFullSystemPrompt), false);
   assert.equal(gemFlags.includes(A.LLM_FLAGS.requiresAlternateRole), true);
   assert.equal(gemFlags.includes(A.LLM_FLAGS.hasPrefill), true, "Gemini 2.5는 프리필 유지");
+  assert.equal(gemFlags.includes(A.LLM_FLAGS.hasCache), true, "autoCache=true면 hasCache(5) 자동 활성");
+
+  // getRecommendedFlagsForEntry & 섹션 4 단일 소스 동기화 검증
+  assert.deepEqual(
+    [...A.getRecommendedFlagsForEntry({ format: "anthropic", modelId: "claude-sonnet-5-5", platformConfig: { platform: "anthropic" } })].sort((a, b) => a - b),
+    [0, 5, 7, 8, 9, 10]
+  );
+  assert.deepEqual(
+    [...A.getRecommendedFlagsForEntry({ format: "gemini", modelId: "gemini-2.5-pro", platformConfig: { platform: "gemini" } })].sort((a, b) => a - b),
+    [0, 5, 7, 8, 9]
+  );
+  assert.deepEqual(
+    [...A.getRecommendedFlagsForEntry({ format: "openai", modelId: "gpt-6.2-sol", platformConfig: { platform: "openai" } })].sort((a, b) => a - b),
+    [0, 5, 6, 8]
+  );
+  const cacheOffByMode = A.computeEffectiveFlags({ format: "openai", modelId: "gpt-6.2-sol", flags: [6, 5, 8], autoCache: true, platformConfig: { platform: "openai", cacheDefenseMode: "off", disableStreaming: false } });
+  assert.equal(cacheOffByMode.includes(A.LLM_FLAGS.hasCache), false, "cacheDefenseMode='off'면 hasCache(5) 제거");
+  assert.equal(cacheOffByMode.includes(A.LLM_FLAGS.hasStreaming), true, "disableStreaming=false면 hasStreaming(8) 유지");
 
   // 2) getRisuParametersForEntry & getProviderCapabilities 동적 비활성화 검증
   const anthOffParams = A.getRisuParametersForEntry({
@@ -1285,5 +1288,544 @@ test("파라미터·플래그 자동 활성/비활성 및 프리셋 정합성", 
   for (const o of P.openrouter.filter((x) => x.id.startsWith("openai/"))) {
     assert.ok(typeof o.params.reasoningEffort === "string", `OpenRouter OpenAI 프리셋(${o.id})은 reasoningEffort 사용`);
     assert.equal("thinkingBudget" in o.params, false);
+  }
+});
+
+test("MCP Streamable HTTP: initialize·세션·SSE·CORS 프록시 폴백·개별 도구 필터·모델 토글·자작 가이드", async () => {
+  let mockFetchImpl = async () => ({ status: 200, headers: new Headers(), text: async () => "{}" });
+  const mcpCalls = [];
+  const ctx = {
+    appState: { useRisuProxyFallback: false, mcpServers: [] },
+    RisuBridge: {
+      smartFetch: async (url, init, useProxy) => {
+        const body = init.body ? JSON.parse(init.body) : null;
+        mcpCalls.push({ url, headers: init.headers, body, useProxy: Boolean(useProxy) });
+        return await mockFetchImpl(url, init, Boolean(useProxy), body);
+      }
+    },
+    console
+  };
+  const deps = [
+    "MCP_GUIDE_RECIPES",
+    "mcpDiscoveryCache", "MCP_DISCOVERY_TTL_MS", "MCP_SESSION_TTL_MS",
+    "mcpSessionCache", "mcpServerStatus",
+    "parseMcpCustomHeaders", "readHeaderCaseInsensitive", "parseMcpJsonRpcPayload",
+    "mcpServerKey", "buildMcpRequestHeaders", "mcpSmartFetch",
+    "initializeMcpSession", "fetchMcpServerTools", "discoverMcpTools", "executeClientTool"
+  ];
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${deps.map(grab).join("\n")}\n;globalThis.__mcp = { ${deps.join(", ")} };`,
+    ctx
+  );
+  const M = ctx.__mcp;
+
+  // 1) 커스텀 헤더 파싱 & JSON / SSE 페이로드 파싱
+  assert.deepEqual(
+    { ...M.parseMcpCustomHeaders("# comment\nX-API-Key: abc:123\nbad key: x\nCONTEXT7_API_KEY: ctx-99\n") },
+    { "X-API-Key": "abc:123", CONTEXT7_API_KEY: "ctx-99" }
+  );
+  assert.deepEqual({ ...M.parseMcpJsonRpcPayload("") }, {});
+  assert.deepEqual(JSON.parse(JSON.stringify(M.parseMcpJsonRpcPayload('{"jsonrpc":"2.0","id":1,"result":{"ok":true}}'))), { jsonrpc: "2.0", id: 1, result: { ok: true } });
+  const sseRaw = [
+    "event: message",
+    'data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}',
+    "",
+    "event: message",
+    'data: {"jsonrpc":"2.0","id":7,"result":{"tools":[{"name":"search"}]}}'
+  ].join("\n");
+  assert.equal(M.parseMcpJsonRpcPayload(sseRaw, 7).id, 7);
+  assert.equal(M.parseMcpJsonRpcPayload(sseRaw, 7).result.tools[0].name, "search");
+
+  // 2) Streamable HTTP 핸드셰이크(initialize -> Mcp-Session-Id -> notifications/initialized -> tools/list) & disabledTools 필터
+  ctx.appState.mcpServers = [{
+    name: "Remote",
+    url: "https://mcp.example.com/mcp",
+    token: "tok-1",
+    customHeaders: "X-Org: maru",
+    enabled: true,
+    disabledTools: ["hidden_tool"]
+  }];
+  mockFetchImpl = async (_url, _init, _useProxy, body) => {
+    if (body.method === "initialize") {
+      return {
+        status: 200,
+        headers: new Headers({ "Mcp-Session-Id": "sess-xyz", "MCP-Protocol-Version": "2025-03-26" }),
+        text: async () => JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26", capabilities: {} } })
+      };
+    }
+    if (body.method === "notifications/initialized") {
+      return { status: 202, headers: new Headers(), text: async () => "" };
+    }
+    if (body.method === "tools/list") {
+      return {
+        status: 200,
+        headers: new Headers(),
+        text: async () => `event: message\ndata: ${JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            tools: [
+              { name: "visible_tool", description: "shown", inputSchema: { type: "object" } },
+              { name: "hidden_tool", description: "filtered", inputSchema: { type: "object" } }
+            ]
+          }
+        })}\n`
+      };
+    }
+    return { status: 200, headers: new Headers(), text: async () => "{}" };
+  };
+
+  const tools1 = await M.discoverMcpTools();
+  assert.equal(tools1.length, 1, "disabledTools에 등록된 hidden_tool은 제외되어야 함");
+  assert.equal(tools1[0].name, "visible_tool");
+  assert.deepEqual(mcpCalls.map((c) => c.body.method), ["initialize", "notifications/initialized", "tools/list"]);
+  assert.equal(mcpCalls[2].headers["Mcp-Session-Id"], "sess-xyz");
+  assert.equal(mcpCalls[2].headers["MCP-Protocol-Version"], "2025-03-26");
+  assert.equal(mcpCalls[2].headers.Authorization, "Bearer tok-1");
+  assert.equal(mcpCalls[2].headers["X-Org"], "maru");
+
+  // 3) executeClientTool: HTTP 404 세션 만료 시 자동 재초기화 후 1회 재시도
+  mcpCalls.length = 0;
+  let callAttempt = 0;
+  mockFetchImpl = async (_url, _init, _useProxy, body) => {
+    if (body.method === "initialize") {
+      return {
+        status: 200,
+        headers: new Headers({ "Mcp-Session-Id": "sess-new" }),
+        text: async () => JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-03-26" } })
+      };
+    }
+    if (body.method === "notifications/initialized") {
+      return { status: 202, headers: new Headers(), text: async () => "" };
+    }
+    if (body.method === "tools/call") {
+      callAttempt += 1;
+      if (callAttempt === 1) {
+        return { status: 404, headers: new Headers(), text: async () => JSON.stringify({ error: { code: -32000, message: "session expired" } }) };
+      }
+      return { status: 200, headers: new Headers(), text: async () => JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { content: [{ type: "text", text: "ok-42" }] } }) };
+    }
+    return { status: 200, headers: new Headers(), text: async () => "{}" };
+  };
+  const callOut = JSON.parse(await M.executeClientTool({ name: "visible_tool", arguments: { q: "hi" } }, tools1));
+  assert.equal(callOut.content[0].text, "ok-42");
+  assert.equal(mcpCalls.filter((c) => c.body.method === "tools/call")[1].headers["Mcp-Session-Id"], "sess-new");
+
+  // 4) Stateless(-32601 / HTTP 405) 폴백 & 브라우저 CORS 오류 시 RisuAI 내장 프록시 자동 전환
+  M.mcpSessionCache.clear();
+  M.mcpServerStatus.clear();
+  M.mcpDiscoveryCache.at = 0;
+  mcpCalls.length = 0;
+  ctx.appState.useRisuProxyFallback = false;
+  ctx.appState.mcpServers = [{ name: "Stateless", url: "https://cors-blocked.example/mcp", token: "", customHeaders: "", enabled: true, disabledTools: [] }];
+  mockFetchImpl = async (_url, _init, useProxy, body) => {
+    if (!useProxy) {
+      throw new TypeError("Failed to fetch (CORS blocked)");
+    }
+    if (body.method === "initialize") {
+      return { status: 405, headers: new Headers(), text: async () => JSON.stringify({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "Method not found" } }) };
+    }
+    if (body.method === "tools/list") {
+      return { status: 200, headers: new Headers(), text: async () => JSON.stringify({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "stateless_tool", description: "st", inputSchema: { type: "object" } }] } }) };
+    }
+    return { status: 200, headers: new Headers(), text: async () => "{}" };
+  };
+  const tools2 = await M.discoverMcpTools();
+  assert.equal(tools2.length, 1);
+  assert.equal(tools2[0].name, "stateless_tool");
+  assert.equal(mcpCalls.some((c) => c.useProxy === false) && mcpCalls.some((c) => c.useProxy === true), true, "직접 요청 실패 시 useProxy=true로 자동 재시도");
+
+  // 5) createProviderHandler: 모델별 enableMcpTools false/true 토글 반영
+  let mcpDiscoverCalls = 0;
+  let passedToolNames = [];
+  const hCtx = {
+    BASE_PARAMS: { reasoningTag: "none" },
+    BASE_PLATFORM_CONFIG: { platform: "direct", relayRetryCount: 0, relayRetryDelayMs: 200, enableMcpTools: true },
+    DISPLAY_NAME: "마루",
+    BUILTIN_TOOLS: [{ name: "maru_dice_roll", description: "dice", parameters: { type: "object" } }],
+    appState: { uiLanguage: "ko", promptLanguage: "ko", entries: [], globalPackaging: { enabled: false, jailbreakEnabled: false } },
+    navigator: { language: "ko-KR" },
+    RisuBridge: {
+      isAvailable: true,
+      addProvider: async () => {},
+      safeReadResponseText: async (r) => r._text || "",
+      createUtf8StreamDecoder: () => new TextDecoder(),
+      safeDecodeChunk: (dec, val, stream) => (typeof val === "string" ? val : dec.decode(val, { stream }))
+    },
+    pickRotatedKeys: () => ["sk-1"],
+    isEncryptedSecret: () => false,
+    normalizePromptChat: (pc) => ({ systemText: "", messages: Array.isArray(pc) ? [...pc] : [], promptLang: "ko" }),
+    applyPromptPackaging: (n) => n,
+    applyLicenseHeader: (n) => n,
+    resolveEffectiveParams: () => ({ reasoningTag: "none" }),
+    computeCacheBreakpoints: () => ({ cacheStatus: "cold", matchedPrefixCount: 0 }),
+    discoverMcpTools: async () => {
+      mcpDiscoverCalls += 1;
+      return [{ name: "ext_mcp_tool", description: "mcp", parameters: { type: "object" } }];
+    },
+    normalizePlatformId: (p) => p || "direct",
+    beginLiveDashboard: () => {},
+    updateLiveDashboardState: () => {},
+    updateLiveHud: async () => {},
+    finishLiveDashboard: () => {},
+    failLiveDashboard: () => {},
+    recordDetectiveLog: () => {},
+    translateApiError: (st) => `err:${st}`,
+    sanitizeTextForLog: (s) => String(s || ""),
+    hasPeriodicRepetition: () => false,
+    isRefusalResponse: () => false,
+    encodeThinkMarker: () => "",
+    executeClientTool: async () => "{}",
+    mcpDiscoveryFailures: () => [],
+    decodeBedrockEventStream: async function* () {},
+    executeSingleTurnRequest: async ({ clientTools }) => {
+      passedToolNames = clientTools.map((t) => t.name);
+      return { res: { ok: true, status: 200, headers: { get: () => null }, _text: JSON.stringify({ choices: [{ message: { content: "ok" } }] }) }, effFormat: "openai", isBedrockBinaryStream: false };
+    },
+    setTimeout: (fn) => { fn(); return 0; },
+    ReadableStream, TextEncoder, TextDecoder, AbortController, console
+  };
+  const hDeps = [
+    "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
+    "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
+    "lookupModelPricing", "computeDiscountReceipt",
+    "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
+    "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
+    "isKeyRotatableStatus", "isRetryableHttpStatus",
+    "canUseAssistantPrefill",
+    "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
+    "ensureEntryShape", "createProviderHandler"
+  ];
+  vm.createContext(hCtx);
+  vm.runInContext(`${hDeps.map(grab).join("\n")}\n;globalThis.__h = createProviderHandler;`, hCtx);
+  hCtx.appState.entries = [
+    { id: "m-off", displayName: "Off", modelId: "gpt-4.1", format: "openai", apiKey: "sk-1", platformConfig: { platform: "direct", enableBuiltinTools: true, enableMcpTools: false } },
+    { id: "m-on", displayName: "On", modelId: "gpt-4.1", format: "openai", apiKey: "sk-1", platformConfig: { platform: "direct", enableBuiltinTools: false, enableMcpTools: true } }
+  ];
+  await hCtx.__h("m-off")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(mcpDiscoverCalls, 0, "enableMcpTools=false 모델은 discoverMcpTools를 호출하지 않음");
+  assert.deepEqual([...passedToolNames], ["maru_dice_roll"]);
+
+  await hCtx.__h("m-on")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(mcpDiscoverCalls, 1, "enableMcpTools=true 모델은 MCP 도구를 포함");
+  assert.deepEqual([...passedToolNames], ["ext_mcp_tool"]);
+
+  // 6) 자작 MCP 가이드 레시피 5종 검증
+  assert.equal(M.MCP_GUIDE_RECIPES.length, 5);
+  for (const r of M.MCP_GUIDE_RECIPES) {
+    assert.ok(r.title && r.description && r.defaultUrl && r.prompt, `레시피(${r.id}) 필수 필드 존재`);
+    assert.match(r.prompt, /streamable-http/i, `레시피(${r.id}) 프롬프트에 streamable-http 명시`);
+    assert.match(r.prompt, /CORS/i, `레시피(${r.id}) 프롬프트에 CORS 명시`);
+  }
+});
+
+test("실시간 대시보드: 닫기 후 재등장 방지 · 비동기 렌더 중단 · 클릭 통과(pointer-events:none)", async (t) => {
+  function makeMockEl(tag) {
+    const attrs = {};
+    const children = [];
+    const listeners = {};
+    const el = {
+      tagName: String(tag || "div").toUpperCase(),
+      attributes: attrs,
+      children,
+      listeners,
+      innerHTML: "",
+      textContent: "",
+      style: {},
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      appendChild(c) { children.push(c); return c; },
+      remove() {},
+      querySelector(sel) {
+        if (sel === '[x-maru-id="live-dashboard"]') {
+          return children.find((c) => c.attributes["x-maru-id"] === "live-dashboard") || null;
+        }
+        return null;
+      },
+      addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+      async setInnerHTML(html) { el.innerHTML = String(html); },
+      async setStyleAttribute(css) { attrs.style = String(css); }
+    };
+    return el;
+  }
+
+  let bodyResolver = null;
+  const hostBody = makeMockEl("body");
+  const rootBody = makeMockEl("body");
+  let savedCalls = 0;
+
+  const ctx = {
+    isApi3: false,
+    hostDoc: {
+      body: hostBody,
+      createElement: (tag) => makeMockEl(tag),
+      querySelector: (sel) => hostBody.querySelector(sel)
+    },
+    appState: { uiLanguage: "ko", liveHudEnabled: true, liveHudPinEnabled: false },
+    navigator: { language: "ko-KR" },
+    hudHideTimer: null,
+    uiTopTab: "profiles",
+    DISPLAY_NAME: "마루",
+    escapeHtml: (s) => String(s ?? ""),
+    saveStateAndRegister: async () => { savedCalls += 1; },
+    openMaruSettings: async () => {},
+    applySafeStyle: async (el, cssText) => { await el.setStyleAttribute(cssText); },
+    ensureRootDomBody: () => new Promise((resolve) => { bodyResolver = resolve; }),
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    console
+  };
+
+  const deps = [
+    "UI_I18N", "resolveUiLang", "tUi",
+    "SUBSCRIPTION_PLATFORMS", "isPricingValid", "filterScheduledPricing", "lookupModelPricing", "computeDiscountReceipt", "formatUsd",
+    "dashRootEl", "dashPillEl", "dashSummaryEl", "dashDetailEl",
+    "dashExpandBtnEl", "dashLogBtnEl", "dashPinBtnEl",
+    "dashHostRoot", "dashHostPill", "dashHostSummary", "dashHostDetail",
+    "dashHostExpandBtnEl", "dashHostLogBtnEl", "dashHostPinBtnEl",
+    "dashPinned", "dashExpanded", "dashTickTimer", "dashLastRenderAt",
+    "dashRenderQueued", "dashRenderTimer", "dashRenderSeq",
+    "sessionTokenTotals", "liveDash",
+    "fmtTok", "stopDashTicker", "hideLiveDashboard", "updatePinBtnStyle",
+    "toggleDashPin", "toggleDashExpand", "computeLiveDashboardMetrics",
+    "buildDashboardSummaryHtml", "buildDashboardDetailHtml",
+    "renderLiveDashboardNow", "scheduleLiveDashboardRender",
+    "beginLiveDashboard", "updateLiveDashboardState",
+    "finishLiveDashboard", "failLiveDashboard", "updateLiveHud"
+  ];
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${deps.map(grab).join("\n")}\n;globalThis.__d = { ${deps.join(", ")}, getLiveDash: () => liveDash, getHostRoot: () => dashHostRoot, getHostPill: () => dashHostPill, getHostDetail: () => dashHostDetail, getRootEl: () => dashRootEl, setApi3: (v) => { isApi3 = v; } };`,
+    ctx
+  );
+  const D = ctx.__d;
+  t.after(() => D.hideLiveDashboard(true));
+
+  // 1) beginLiveDashboard: 초슬림 상태바 + pointer-events:none (버튼 영역만 auto)
+  D.beginLiveDashboard({
+    profileName: "테스트 모델",
+    platform: "openai",
+    format: "openai",
+    modelId: "gpt-4.1",
+    estInputTokens: 500
+  });
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(D.getLiveDash().visible, true);
+  assert.equal(D.getLiveDash().dismissed, false);
+  const hostRoot = D.getHostRoot();
+  const hostPill = D.getHostPill();
+  const hostDetail = D.getHostDetail();
+  assert.match(hostRoot.attributes.style, /pointer-events:none/);
+  assert.match(hostPill.attributes.style, /pointer-events:none/);
+  assert.match(hostDetail.attributes.style, /display:none/);
+  assert.match(hostDetail.attributes.style, /pointer-events:none/);
+  const actionsWrap = hostPill.children[1];
+  assert.equal(actionsWrap.attributes["x-maru-role"], "dash-actions");
+  assert.match(actionsWrap.attributes.style, /pointer-events:auto/);
+
+  // 2) toggleDashExpand: 상세 카드 열기/닫기 + pointer-events:none 유지
+  D.toggleDashExpand();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(hostDetail.attributes.style, /display:block/);
+  assert.match(hostDetail.attributes.style, /pointer-events:none/);
+  D.toggleDashExpand();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.match(hostDetail.attributes.style, /display:none/);
+
+  // 3) ✕ 버튼(hideLiveDashboard(true)) 클릭 후 후속 update/finish/fail에도 다시 뜨지 않아야 함
+  D.hideLiveDashboard(true);
+  assert.equal(D.getLiveDash().visible, false);
+  assert.equal(D.getLiveDash().dismissed, true);
+  assert.match(hostRoot.attributes.style, /display:none/);
+
+  D.updateLiveDashboardState({ stage: "스트리밍 중", charCount: 200 }, true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(D.getLiveDash().visible, false, "updateLiveDashboardState가 닫힌 대시보드를 다시 열면 안 됨");
+  assert.match(hostRoot.attributes.style, /display:none/);
+
+  const reqBefore = D.sessionTokenTotals.requests;
+  D.finishLiveDashboard({ inputTokens: 400, outputTokens: 120, charCount: 300 });
+  assert.equal(D.sessionTokenTotals.requests, reqBefore + 1, "닫혀 있어도 세션 누적 통계는 정상 기록");
+  assert.match(hostRoot.attributes.style, /display:none/, "finishLiveDashboard가 닫힌 대시보드를 다시 표시하면 안 됨");
+
+  D.failLiveDashboard("오류", "boom");
+  assert.match(hostRoot.attributes.style, /display:none/, "failLiveDashboard도 닫힌 대시보드를 다시 표시하면 안 됨");
+
+  // 4) 새 요청 beginLiveDashboard 시 dismissed 초기화 & 재표시
+  D.beginLiveDashboard({
+    profileName: "새 요청",
+    platform: "anthropic",
+    format: "anthropic",
+    modelId: "claude-sonnet-4-6",
+    estInputTokens: 300
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(D.getLiveDash().visible, true);
+  assert.equal(D.getLiveDash().dismissed, false);
+  assert.match(hostRoot.attributes.style, /display:flex/);
+
+  // 5) API 3.0 비동기 렌더 중 닫기 경합: ensureRootDomBody resolve 전 닫으면 렌더 중단
+  D.hideLiveDashboard(true);
+  D.setApi3(true);
+  bodyResolver = null;
+  D.beginLiveDashboard({
+    profileName: "API3",
+    platform: "openai",
+    format: "openai",
+    modelId: "gpt-4.1",
+    estInputTokens: 100
+  });
+  assert.ok(typeof bodyResolver === "function", "ensureRootDomBody가 대기 중이어야 함");
+  D.hideLiveDashboard(true); // await 중 사용자 닫기
+  bodyResolver({
+    rootDoc: {
+      createElement: (tag) => makeMockEl(tag),
+      querySelector: async (sel) => rootBody.querySelector(sel)
+    },
+    body: rootBody
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(D.getRootEl(), null, "비동기 렌더 중 닫혔으면 DOM 생성·표시를 중단해야 함");
+  D.stopDashTicker();
+  assert.equal(savedCalls, 0);
+});
+
+test("Ollama Cloud 크레딧 잔여 퍼센트·초기화 시각·USD 포맷팅", () => {
+  const ctx = { console };
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${["formatOllamaResetEta", "extractOllamaWindowQuota", "formatOllamaBalanceSummary"].map(grab).join("\n")}\n;globalThis.__ol = { formatOllamaResetEta, extractOllamaWindowQuota, formatOllamaBalanceSummary };`,
+    ctx
+  );
+  const O = ctx.__ol;
+  const baseNow = Date.parse("2026-12-13T12:00:00Z");
+
+  // 1) 세션/주간 비율 기반 플랜
+  const legacyText = O.formatOllamaBalanceSummary({
+    included: {
+      session: { remaining_percent: 75, resets_at: "2026-12-13T14:30:00Z" },
+      weekly: { remaining_percent: 40, resets_at: "2026-12-16T12:00:00Z" }
+    },
+    purchased: { balance_usd: 0 }
+  }, baseNow);
+  assert.match(legacyText, /세션 잔여 75%/);
+  assert.match(legacyText, /2시간 30분 후/);
+  assert.match(legacyText, /주간 잔여 40%/);
+  assert.match(legacyText, /3일 후/);
+  assert.match(legacyText, /추가 충전 잔액 \$0\.00/);
+  assert.doesNotMatch(legacyText, /세션 한도 적용 중/);
+
+  // 2) used_percent 변형 필드 대응
+  const usedText = O.formatOllamaBalanceSummary({
+    included: {
+      session: { used_percent: 30 }
+    }
+  }, baseNow);
+  assert.match(usedText, /세션 잔여 70%/);
+
+  // 3) USD 크레딧 플랜
+  const usdText = O.formatOllamaBalanceSummary({
+    included: {
+      balance_usd: 72.5,
+      allowance_usd: 100,
+      period: { until: "2026-10-15T09:30:00Z" }
+    },
+    purchased: { balance_usd: 25 }
+  }, baseNow);
+  assert.match(usdText, /\$72\.50 \/ \$100\.00 \(73%\)/);
+  assert.match(usdText, /갱신 2026-10-15 UTC/);
+  assert.match(usdText, /추가 충전 잔액 \$25\.00/);
+});
+
+test("LIBRA 직결 프로바이더 30종 · 공식 규격 헤더·파라미터·추론·모델목록 URL 검증", () => {
+  const ctx = {
+    console,
+    MODEL_CATALOG: {},
+    remoteModelCatalogState: { platform: "", models: [] }
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${[
+      "DIRECT_LLM_PROVIDERS",
+      "PLATFORM_OPTIONS",
+      "PLATFORM_MODEL_PRESETS",
+      "inferPresetTuningForModel",
+      "getMergedPresetsForPlatform",
+      "normalizePlatformId",
+      "resolveAutoEndpointForPlatform",
+      "resolveModelsUrlForPlatform",
+      "getProviderCapabilities"
+    ].map(grab).join("\n")}\n;globalThis.__dp = { DIRECT_LLM_PROVIDERS, PLATFORM_OPTIONS, PLATFORM_MODEL_PRESETS, getMergedPresetsForPlatform, normalizePlatformId, resolveAutoEndpointForPlatform, resolveModelsUrlForPlatform, getProviderCapabilities };`,
+    ctx
+  );
+  const D = ctx.__dp;
+  const directIds = Object.keys(D.DIRECT_LLM_PROVIDERS);
+  assert.equal(directIds.length, 30, "DIRECT_LLM_PROVIDERS는 정확히 30종이어야 함");
+
+  const optionIds = new Set(D.PLATFORM_OPTIONS.map((o) => o.id));
+  for (const id of directIds) {
+    assert.ok(optionIds.has(id), `PLATFORM_OPTIONS 누락: ${id}`);
+    const resolved = D.resolveAutoEndpointForPlatform(id, {});
+    assert.equal(resolved.format, "openai");
+    assert.ok(resolved.endpoint.startsWith("http"), `잘못된 엔드포인트 (${id}): ${resolved.endpoint}`);
+    const modelsUrl = D.resolveModelsUrlForPlatform(id, resolved.endpoint);
+    assert.ok(modelsUrl.endsWith("/models"), `모델 목록 URL 형식 오류 (${id}): ${modelsUrl}`);
+  }
+
+  // 공식 문서 보정 URL 검증
+  assert.equal(D.resolveAutoEndpointForPlatform("synthetic", {}).endpoint, "https://api.synthetic.new/openai/v1/chat/completions");
+  assert.equal(D.resolveModelsUrlForPlatform("synthetic"), "https://api.synthetic.new/openai/v1/models");
+  assert.equal(D.resolveAutoEndpointForPlatform("crofai", {}).endpoint, "https://crof.ai/v1/chat/completions");
+  assert.equal(D.resolveAutoEndpointForPlatform("deepseek", {}).endpoint, "https://api.deepseek.com/chat/completions");
+  assert.equal(D.resolveModelsUrlForPlatform("deepseek"), "https://api.deepseek.com/models");
+  assert.equal(D.resolveAutoEndpointForPlatform("kimi", {}).endpoint, "https://api.moonshot.ai/v1/chat/completions");
+  assert.equal(D.resolveAutoEndpointForPlatform("z-ai", {}).endpoint, "https://api.z.ai/api/paas/v4/chat/completions");
+  assert.equal(D.resolveAutoEndpointForPlatform("z-ai-coding", {}).endpoint, "https://api.z.ai/api/coding/paas/v4/chat/completions");
+  assert.equal(D.resolveAutoEndpointForPlatform("novita", {}).endpoint, "https://api.novita.ai/openai/v1/chat/completions");
+  assert.equal(D.resolveModelsUrlForPlatform("novita"), "https://api.novita.ai/openai/v1/models");
+
+  // urlHint 역매핑 (z-ai 일반 vs coding, nanogpt 구독 vs nano-gpt 종량제)
+  assert.equal(D.normalizePlatformId("direct", "openai", "https://api.z.ai/api/coding/paas/v4/chat/completions"), "z-ai-coding");
+  assert.equal(D.normalizePlatformId("direct", "openai", "https://api.z.ai/api/paas/v4/chat/completions"), "z-ai");
+  assert.equal(D.normalizePlatformId("direct", "openai", "https://api.nano-gpt.com/api/v1/chat/completions"), "nanogpt");
+  assert.equal(D.normalizePlatformId("direct", "openai", "https://nano-gpt.com/api/v1/chat/completions"), "nano-gpt");
+
+  // 커스텀 엔드포인트 기반 /models 조회 URL 유도
+  assert.equal(
+    D.resolveModelsUrlForPlatform("cloudflare-ai-gateway", "https://api.cloudflare.com/client/v4/accounts/myacct/ai/v1/chat/completions"),
+    "https://api.cloudflare.com/client/v4/accounts/myacct/ai/v1/models"
+  );
+  assert.equal(D.resolveModelsUrlForPlatform("anthropic"), "https://api.anthropic.com/v1/models?limit=100");
+  assert.equal(D.resolveModelsUrlForPlatform("gemini"), "https://generativelanguage.googleapis.com/v1beta/models");
+
+  // 프리셋 미등록 직결 프로바이더는 OpenAI GPT 카드를 노출하지 않고 빈 배열 반환
+  assert.equal(D.getMergedPresetsForPlatform("targon").length, 0);
+  assert.ok(D.getMergedPresetsForPlatform("deepseek").length >= 2);
+
+  // 공식 API 규격(파라미터·토큰필드·추론모드) 검증
+  const dsR1 = D.getProviderCapabilities({ modelId: "deepseek-reasoner", platformConfig: { platform: "deepseek" } });
+  assert.ok(!dsR1.supportedParams.includes("temperature"));
+  assert.ok(!dsR1.supportedParams.includes("topP"));
+  assert.equal(dsR1.reasoningMode, "effort");
+
+  const cerCap = D.getProviderCapabilities({ modelId: "gpt-oss-120b", platformConfig: { platform: "cerebras" } });
+  assert.match(cerCap.maxTokensLabel, /max_completion_tokens/);
+  assert.ok(!cerCap.supportedParams.includes("minP"));
+  assert.ok(!cerCap.supportedParams.includes("repetitionPenalty"));
+  assert.equal(cerCap.reasoningMode, "effort");
+
+  const k3Cap = D.getProviderCapabilities({ modelId: "kimi-k3", platformConfig: { platform: "kimi" } });
+  assert.match(k3Cap.maxTokensLabel, /max_completion_tokens/);
+
+  const k25Cap = D.getProviderCapabilities({ modelId: "kimi-k2.5", platformConfig: { platform: "kimi" } });
+  assert.match(k25Cap.maxTokensLabel, /^max_tokens/);
+
+  for (const p of ["xiaomi-mimo", "heroku", "heroku-eu", "azure-openai"]) {
+    const cap = D.getProviderCapabilities({ modelId: "test-model", platformConfig: { platform: p } });
+    assert.match(cap.maxTokensLabel, /max_completion_tokens/, `${p}는 max_completion_tokens를 사용해야 함`);
   }
 });

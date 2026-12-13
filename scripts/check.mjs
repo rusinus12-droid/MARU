@@ -11,7 +11,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const DEFAULT_TARGETS = ["maru-conversational-provider.js"];
+const DEFAULT_TARGETS = ["maru-provider-hub.js"];
 const args = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const targets = (args.length ? args : DEFAULT_TARGETS).map((p) => resolve(ROOT, p));
 
