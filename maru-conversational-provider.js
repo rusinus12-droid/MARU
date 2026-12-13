@@ -1,6 +1,6 @@
 //@name maru-conversational-provider
-//@display-name 마루 대화형 프로바이더 v0.2.9
-//@version 0.2.9
+//@display-name 마루 대화형 프로바이더 v0.2.11
+//@version 0.2.11
 //@api 3.0 2.1
 
 (function () {
@@ -49,6 +49,7 @@
     relayEnabled: true, // 요청·재요청 모두 실패 시 다른 모델로 릴레이 요청 활성화
     relayRetryCount: 1, // 릴레이 전환 전 동일 모델 재요청 횟수 (1~3)
     relayRetryDelayMs: 1200, // 재요청 대기 간격(ms)
+    followRateLimitHeaders: true, // 429/5xx 재시도 시 서버 헤더(Retry-After, x-ratelimit-reset-*, anthropic-ratelimit-*) 따라 대기
     relayPrimaryTargetId: "", // 1차 릴레이 모델 ID
     relaySecondaryTargetId: "", // 2차 릴레이 모델 ID (선택)
     enableBuiltinTools: false, // 주사위/운명뽑기/시각 소품
@@ -63,6 +64,80 @@
     copilotProfile: "vscode-latest", // "vscode-latest" | "opencode"
     copilotGithubToken: ""
   };
+
+  // 라우터: 조건에 따라 다른 모델(entry)로 위임. provider-manager의 routers 개념을 MARU entry에 이식.
+  // condition.type: "default" | "length"(chars/tokens gte/lte) | "contains"(regex, scope, negate)
+  const ROUTER_SCOPE_LABELS = { all: "전체", system: "시스템", user: "유저" };
+  const ROUTER_OP_LABELS = { gte: "≥", lte: "≤" };
+
+  function makeRouterId() {
+    return `rt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  // 조건 평가 순수 함수. scopeTexts: { all, system, user } 문자열. entryLookup: id -> entry.
+  function evalRouterCondition(cond, scopeTexts) {
+    if (!cond || typeof cond !== "object") return false;
+    switch (cond.type) {
+      case "default":
+        return true;
+      case "length": {
+        const scope = cond.scope === "system" || cond.scope === "user" ? cond.scope : "all";
+        const text = scopeTexts[scope] || "";
+        const unit = cond.unit === "tokens" ? "tokens" : "chars";
+        const value = unit === "tokens"
+          ? estimateTokensUniversal(text)
+          : text.length;
+        const target = Number(cond.value);
+        if (!Number.isFinite(target)) return false;
+        return cond.op === "lte" ? value <= target : value >= target;
+      }
+      case "contains": {
+        const scope = cond.scope === "system" || cond.scope === "user" ? cond.scope : "all";
+        const text = scopeTexts[scope] || "";
+        const pattern = typeof cond.pattern === "string" ? cond.pattern : "";
+        if (!pattern) return false;
+        let re;
+        try {
+          re = new RegExp(pattern, cond.caseInsensitive ? "i" : "");
+        } catch (_) {
+          return false;
+        }
+        const hit = re.test(text);
+        return cond.negate ? !hit : hit;
+      }
+      default:
+        return false;
+    }
+  }
+
+  // 라우터 entries 중 첫 매칭의 targetEntryId 반환. 매칭 없으면 defaultTargetId.
+  function resolveRouterTarget(router, scopeTexts) {
+    const entries = Array.isArray(router.entries) ? router.entries : [];
+    for (const e of entries) {
+      if (!e || !e.targetEntryId) continue;
+      if (evalRouterCondition(e.condition, scopeTexts)) return e.targetEntryId;
+    }
+    return router.defaultTargetId || null;
+  }
+
+  // prompt_chat에서 라우터 조건 평가용 scope 텍스트 수집 { all, system, user }
+  function collectRouterScopeTexts(promptChat) {
+    const scope = { all: [], system: [], user: [] };
+    const list = Array.isArray(promptChat) ? promptChat : [];
+    for (const m of list) {
+      if (!m || m.content == null) continue;
+      const text = typeof m.content === "string" ? m.content : "";
+      if (!text) continue;
+      scope.all.push(text);
+      if (m.role === "system") scope.system.push(text);
+      else if (m.role === "user") scope.user.push(text);
+    }
+    return {
+      all: scope.all.join("\n"),
+      system: scope.system.join("\n"),
+      user: scope.user.join("\n")
+    };
+  }
 
   /*__MARU_DEFAULT_STATE_START__*/
   const DEFAULT_STATE = {
@@ -79,17 +154,6 @@
       orderedKeys: [],
       customBlocks: []
     },
-    routers: [
-      {
-        id: "router-smart-1",
-        name: "일상·하이라이트 자동 배역",
-        enabled: false,
-        shortLimitChars: 240,
-        keywordPattern: "[전투],[추리],[절정]",
-        fastEntryId: "default-rp",
-        heavyEntryId: "default-rp"
-      }
-    ],
     globalPackaging: {
       enabled: false, // 전역 패키징/난독화 강제 적용 (모델 개별 설정보다 우선)
       promptPackaging: "off", // "off" | "xml" | "markdown" | "base64"
@@ -643,7 +707,7 @@
   // ── 모델별 표준 단가 (USD / 1M tokens) & 캐시 할인 영수증 계산기 ──
   const SUBSCRIPTION_PLATFORMS = new Set(["nanogpt", "ollama-cloud", "copilot"]);
 
-  function lookupModelPricing(modelId, format, platform, cacheTtl, pc) {
+  function lookupModelPricing(modelId, format, platform, cacheTtl, pc, pricingSchedule) {
     if (pc && pc.pricingMode === "custom") {
       const inP = Number(pc.customInputPerM);
       const outP = Number(pc.customOutputPerM);
@@ -669,6 +733,29 @@
     const isSub = (pc && pc.pricingMode === "subscription") || SUBSCRIPTION_PLATFORMS.has(platform);
     if (platform === "ollama") {
       return { inputPerM: 0, outputPerM: 0, cacheReadPerM: 0, cacheWritePerM: 0, source: "로컬 무료 (0$)", isSubscription: false, isFreeLocal: true };
+    }
+
+    const schedList = filterScheduledPricing(pricingSchedule || pc?.pricingSchedule);
+    for (const rec of schedList) {
+      const m = typeof rec.match === "string" ? rec.match.trim().toLowerCase() : "";
+      if (m && !id.includes(m)) continue;
+      const inP = Number(rec.inputPerM);
+      const outP = Number(rec.outputPerM);
+      if (!Number.isFinite(inP) || inP < 0 || !Number.isFinite(outP) || outP < 0) continue;
+      const readP = rec.cacheReadPerM !== undefined && rec.cacheReadPerM !== "" && Number.isFinite(Number(rec.cacheReadPerM))
+        ? Number(rec.cacheReadPerM)
+        : inP * 0.1;
+      const writeP = rec.cacheWritePerM !== undefined && rec.cacheWritePerM !== "" && Number.isFinite(Number(rec.cacheWritePerM))
+        ? Number(rec.cacheWritePerM)
+        : inP;
+      return {
+        inputPerM: inP,
+        outputPerM: outP,
+        cacheReadPerM: readP,
+        cacheWritePerM: writeP,
+        source: rec.label || "예약 단가",
+        isSubscription: isSub
+      };
     }
 
     let p = null;
@@ -714,13 +801,14 @@
     platform,
     cacheTtl,
     pc,
+    pricingSchedule,
     inputTokens,
     cachedReadTokens,
     cacheWriteTokens,
     outputTokens,
     reportedCostUsd
   }) {
-    const pricing = lookupModelPricing(modelId, format, platform, cacheTtl, pc);
+    const pricing = lookupModelPricing(modelId, format, platform, cacheTtl, pc, pricingSchedule);
     const totalIn = Math.max(0, Number(inputTokens) || 0);
     const cacheRead = Math.min(totalIn, Math.max(0, Number(cachedReadTokens) || 0));
     const cacheWrite = Math.min(Math.max(0, totalIn - cacheRead), Math.max(0, Number(cacheWriteTokens) || 0));
@@ -806,6 +894,7 @@
     format: "openai",
     cacheTtl: "5m",
     pcRef: null,
+    pricingSchedule: null,
     modelId: "",
     modeLabel: "",
     serviceTier: "",
@@ -920,6 +1009,7 @@
       platform: liveDash.platform,
       cacheTtl: liveDash.cacheTtl,
       pc: liveDash.pcRef,
+      pricingSchedule: liveDash.pricingSchedule,
       inputTokens: inTok,
       cachedReadTokens: liveDash.cachedReadTokens,
       cacheWriteTokens: liveDash.cacheWriteTokens,
@@ -1146,7 +1236,7 @@
     }, Math.max(40, 180 - elapsed));
   }
 
-  function beginLiveDashboard({ profileName, platform, format, cacheTtl, pcRef, modelId, modeLabel, serviceTier, estInputTokens }) {
+  function beginLiveDashboard({ profileName, platform, format, cacheTtl, pcRef, pricingSchedule, modelId, modeLabel, serviceTier, estInputTokens }) {
     if (!appState.liveHudEnabled) return;
     if (hudHideTimer) {
       clearTimeout(hudHideTimer);
@@ -1161,6 +1251,7 @@
       format: format || "openai",
       cacheTtl: cacheTtl || "5m",
       pcRef: pcRef || null,
+      pricingSchedule: Array.isArray(pricingSchedule) ? pricingSchedule : null,
       modelId: modelId || "-",
       modeLabel: modeLabel || tUi("modeStream"),
       serviceTier: serviceTier || "auto",
@@ -1210,6 +1301,7 @@
       platform: liveDash.platform,
       cacheTtl: liveDash.cacheTtl,
       pc: liveDash.pcRef,
+      pricingSchedule: liveDash.pricingSchedule,
       inputTokens: finalIn,
       cachedReadTokens: finalCached,
       cacheWriteTokens: finalWrite,
@@ -2121,6 +2213,157 @@
     return out;
   }
 
+  // ── rate-limit 헤더 백오프 ──
+  // Retry-After / Google RetryInfo / x-ratelimit-reset-* / anthropic-ratelimit-* 헤더를 파싱하여
+  // 재시도 대기 시간(ms)을 계산. followHeaders=false면 minDelayMs만 반환.
+  function parseDelayMs(headers, json, minDelayMs, followHeaders) {
+    if (!followHeaders) return minDelayMs;
+    const get = (name) => {
+      try { return headers && headers.get ? headers.get(name) : (headers ? headers[name] : undefined); } catch { return undefined; }
+    };
+    const retryAfter = parseRetryAfter(get("retry-after"));
+    const googleRetry = collectGoogleRetryDelay(json);
+    const ratelimitHeaders = [
+      get("x-ratelimit-reset-requests"),
+      get("x-ratelimit-reset-tokens"),
+      get("anthropic-ratelimit-requests-reset"),
+      get("anthropic-ratelimit-tokens-reset")
+    ];
+    const ratelimit = Math.max(0, ...ratelimitHeaders.map(parseDelayMsHeader).filter((v) => v != null));
+    const candidates = [retryAfter, googleRetry, ratelimit].filter((v) => v != null && Number.isFinite(v) && v > 0);
+    const chosen = candidates.length ? Math.max(...candidates) : null;
+    return Math.max(minDelayMs, chosen ?? minDelayMs);
+  }
+
+  function parseRetryAfter(value) {
+    if (!value) return null;
+    const trimmed = String(value).trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return clampDelayMs(num * 1000);
+    return parseDuration(trimmed) ?? parseHttpDate(trimmed);
+  }
+
+  function parseHttpDate(value) {
+    const t = Date.parse(value);
+    return Number.isFinite(t) ? clampDelayMs(t - Date.now()) : null;
+  }
+
+  function parseDuration(value) {
+    const trimmed = String(value).trim().toLowerCase();
+    if (!trimmed) return null;
+    let total = 0;
+    let i = 0;
+    while (i < trimmed.length) {
+      let j = i;
+      while (j < trimmed.length && /[0-9.]/.test(trimmed[j])) j += 1;
+      if (j === i) return null;
+      const num = Number(trimmed.slice(i, j));
+      if (!Number.isFinite(num)) return null;
+      let unit = "";
+      if (trimmed.startsWith("ms", j)) { unit = "ms"; j += 2; }
+      else if (j < trimmed.length) { unit = trimmed[j]; j += 1; }
+      else return null;
+      switch (unit) {
+        case "h": total += num * 3600 * 1000; break;
+        case "m": total += num * 60 * 1000; break;
+        case "s": total += num * 1000; break;
+        case "ms": total += num; break;
+        default: return null;
+      }
+      i = j;
+    }
+    return clampDelayMs(total);
+  }
+
+  function parseDelayMsHeader(value) {
+    if (!value) return null;
+    const trimmed = String(value).trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    if (Number.isFinite(num)) return num > 1e9 ? clampDelayMs(num * 1000 - Date.now()) : clampDelayMs(num * 1000);
+    return parseDuration(trimmed) ?? parseHttpDate(trimmed);
+  }
+
+  function collectGoogleRetryDelay(json) {
+    const found = [];
+    const visit = (node) => {
+      if (Array.isArray(node)) { for (const x of node) visit(x); return; }
+      if (!node || typeof node !== "object") return;
+      const type = node["@type"] || node.type || "";
+      if (typeof type === "string" && type.includes("google.rpc.RetryInfo")) found.push(node);
+      if (node.details && node.details !== node) visit(node.details);
+      if (node.error && node.error !== node) visit(node.error);
+    };
+    visit(json);
+    const delays = found.map((n) => parseDuration(String(n.retryDelay || ""))).filter((v) => v != null);
+    return delays.length ? Math.max(...delays) : null;
+  }
+
+  function clampDelayMs(v) {
+    return Number.isFinite(v) && v > 0 ? Math.ceil(v) : null;
+  }
+
+  function tryParseJson(text) {
+    try { return JSON.parse(text); } catch { return null; }
+  }
+
+  // ── hooks 엔진 ──
+  // 요청 전(pre)/후(post)/에러(error) 시점에 훅을 실행. entry.hooks = { pre: [], post: [], error: [] }.
+  async function runHooks(hooksList, event, payload, abortSignal) {
+    const list = Array.isArray(hooksList) ? hooksList.filter((h) => h && h.event === event) : [];
+    for (const hook of list) {
+      if (abortSignal && abortSignal.aborted) break;
+      try {
+        if (typeof hook.fn === "function") {
+          const result = await hook.fn(payload);
+          if (result && typeof result === "object") Object.assign(payload, result);
+        }
+      } catch (err) {
+        // 훅 실패는 삼키고 다음 훅으로 진행 (로그만)
+        if (typeof console !== "undefined" && console.warn) console.warn("[MARU] hook error:", hook.id, err?.message || err);
+      }
+    }
+    return payload;
+  }
+
+  // ── scheduled pricing 필터 ──
+  // validFrom/validUntil/utcHours로 가격 레코드의 유효성을 판정.
+  function isPricingValid(entry, now) {
+    if (!entry || typeof entry !== "object") return false;
+    const at = now ?? Date.now();
+    if (entry.validFrom && Date.parse(entry.validFrom) > at) return false;
+    if (entry.validUntil && at >= Date.parse(entry.validUntil)) return false;
+    if (entry.utcHours) {
+      const d = new Date(at);
+      const day = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"][d.getUTCDay()];
+      const hours = d.getUTCHours();
+      const days = Array.isArray(entry.utcHours.days) ? entry.utcHours.days : null;
+      const hrs = Array.isArray(entry.utcHours.hours) ? entry.utcHours.hours : null;
+      if (days && !days.includes(day)) return false;
+      if (hrs && !hrs.includes(hours)) return false;
+    }
+    return true;
+  }
+
+  function filterScheduledPricing(entries, now) {
+    if (!Array.isArray(entries)) return [];
+    return entries.filter((e) => isPricingValid(e, now));
+  }
+
+  // ── 다중 모델 캐스케이드 체인 ──
+  // entry.modelCascade = [{ modelId, endpoint?, label? }, ...]. 실패 시 순차 전환.
+  function normalizeModelCascade(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((m) => m && typeof m === "object" && typeof m.modelId === "string" && m.modelId.length)
+      .map((m) => ({
+        modelId: m.modelId,
+        endpoint: typeof m.endpoint === "string" ? m.endpoint : "",
+        label: typeof m.label === "string" ? m.label : ""
+      }));
+  }
+
   function safePayloadJsonForLog(obj) {
     try {
       const text = JSON.stringify(
@@ -2139,6 +2382,20 @@
     }
   }
 
+  // 목록에는 잘라 보여주고, "전체 저장"에는 원본을 그대로 남긴다.
+  function fullPayloadJsonForLog(obj) {
+    try {
+      const text = JSON.stringify(
+        obj,
+        (k, v) => (typeof v === "string" && v.startsWith("data:image/") ? `[base64 image data: ${v.length} chars]` : v),
+        2
+      );
+      return text.length > 300000 ? text.slice(0, 300000) + "\n... (300,000자 초과분 생략)" : text;
+    } catch (_) {
+      return String(obj || "");
+    }
+  }
+
   function recordApiRequestLog(item) {
     apiRequestLogs.unshift({
       id: `req-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -2146,6 +2403,23 @@
       ...item
     });
     if (apiRequestLogs.length > 40) apiRequestLogs.pop();
+  }
+
+  // 화면에는 잘려 보여도 복사와 저장은 잘리지 않은 원본을 받는다.
+  function apiLogExportObject(rec) {
+    const out = {};
+    for (const [k, v] of Object.entries(rec)) {
+      if (k === "fullHeadersText" || k === "fullRequestBody" || k === "fullErrorText") continue;
+      out[k] = v;
+    }
+    out.headers = rec.headers || {};
+    out.requestBody = rec.fullRequestBody || rec.requestBody || "";
+    out.responseErrorBody = rec.fullErrorText || rec.errorPreview || "";
+    return out;
+  }
+
+  function apiLogExportJson(rec) {
+    return JSON.stringify(apiLogExportObject(rec), null, 2);
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -3676,12 +3950,29 @@
     }
   ];
 
+  // 매 턴 discoverMcpTools를 호출하고, 마지막 성공 시각을 캐싱해 불필요한 왕복을 줄인다.
+  const mcpDiscoveryCache = { at: 0, tools: [], failedServers: [] };
+  const MCP_DISCOVERY_TTL_MS = 60000;
+
   async function discoverMcpTools(signal) {
+    const servers = appState.mcpServers || [];
+    const activeCount = servers.filter((s) => s.enabled !== false && s.url?.trim()).length;
+    const now = Date.now();
+    if (activeCount === 0) {
+      mcpDiscoveryCache.at = 0;
+      mcpDiscoveryCache.tools = [];
+      mcpDiscoveryCache.failedServers = [];
+      return [];
+    }
+    if (now - mcpDiscoveryCache.at < MCP_DISCOVERY_TTL_MS) {
+      return mcpDiscoveryCache.tools;
+    }
     const discovered = [];
-    for (const srv of appState.mcpServers || []) {
-      if (!srv.enabled || !srv.url?.trim()) continue;
+    const failed = [];
+    for (const srv of servers) {
+      if (srv.enabled === false || !srv.url?.trim()) continue;
       try {
-        const headers = { "Content-Type": "application/json", Accept: "application/json" };
+        const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
         if (srv.token?.trim()) headers.Authorization = `Bearer ${srv.token.trim()}`;
         const res = await RisuBridge.smartFetch(
           srv.url.trim(),
@@ -3693,7 +3984,14 @@
           },
           appState.useRisuProxyFallback
         );
-        const data = await res.json();
+        const raw = await res.text();
+        const data = raw.startsWith("event:") || raw.includes("data: {")
+          ? JSON.parse(raw.split("\n").find((l) => l.startsWith("data:"))?.slice(5).trim() || "{}")
+          : JSON.parse(raw);
+        if (data?.error) {
+          failed.push({ url: srv.url, message: String(data.error.message || data.error.code || "서버 오류") });
+          continue;
+        }
         const tools = data?.result?.tools || [];
         for (const t of tools) {
           discovered.push({
@@ -3704,9 +4002,20 @@
             mcpToken: srv.token || ""
           });
         }
-      } catch {}
+      } catch {
+        failed.push({ url: srv.url, message: "연결 실패 또는 응답을 해석할 수 없음" });
+      }
     }
+    mcpDiscoveryCache.at = now;
+    mcpDiscoveryCache.tools = discovered;
+    mcpDiscoveryCache.failedServers = failed;
     return discovered;
+  }
+
+  function mcpDiscoveryFailures() {
+    return (appState.mcpServers || []).length > 0 && Date.now() - mcpDiscoveryCache.at < MCP_DISCOVERY_TTL_MS
+      ? mcpDiscoveryCache.failedServers
+      : [];
   }
 
   async function executeClientTool(call, mcpTools, signal) {
@@ -3733,10 +4042,15 @@
     if (call.name === "maru_current_time") {
       return JSON.stringify({ now: new Date().toLocaleString("ko-KR") });
     }
+    if (call.name === "render_scene") {
+      // 도구호출 사칭 복구가 도구 루프까지 진입한 경우: 인자 text를 결과물로 그대로 반환
+      const bodyText = String(args.text ?? args.content ?? args.scene ?? "");
+      return JSON.stringify(bodyText ? { scene: bodyText } : { error: "render_scene 인자 text가 비어 있어요." });
+    }
 
     const mcpMatch = mcpTools.find((t) => t.name === call.name);
     if (mcpMatch) {
-      const headers = { "Content-Type": "application/json", Accept: "application/json" };
+      const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
       if (mcpMatch.mcpToken?.trim()) headers.Authorization = `Bearer ${mcpMatch.mcpToken.trim()}`;
       const res = await RisuBridge.smartFetch(
         mcpMatch.mcpUrl,
@@ -3753,10 +4067,26 @@
         },
         appState.useRisuProxyFallback
       );
-      const data = await res.json();
-      return JSON.stringify(data?.result ?? data);
+      const raw = await res.text();
+      const data = raw.startsWith("event:") || raw.includes("data: {")
+        ? JSON.parse(raw.split("\n").find((l) => l.startsWith("data:"))?.slice(5).trim() || "{}")
+        : JSON.parse(raw);
+      if (data?.error) {
+        return JSON.stringify({
+          error: `MCP 서버 오류: ${String(data.error.message || data.error.code || "알 수 없는 오류")}`,
+          isError: true
+        });
+      }
+      const result = data?.result ?? data;
+      if (result?.isError) {
+        const errText = Array.isArray(result.content)
+          ? result.content.map((c) => (typeof c === "string" ? c : c?.text || "")).join("\n").trim()
+          : JSON.stringify(result.content ?? "");
+        return JSON.stringify({ error: errText || "MCP 도구가 오류를 반환했어요.", isError: true });
+      }
+      return JSON.stringify(result);
     }
-    return JSON.stringify({ error: `알 수 없는 도구: ${call.name}` });
+    return JSON.stringify({ error: `알 수 없는 도구: ${call.name}`, isError: true });
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -3877,7 +4207,7 @@
       recommendedFlagCard: "first-script-cache",
       recommended: { temperature: 0.9, topP: 0.93, minP: 0, topK: 40, topA: 0, presencePenalty: 0.1, frequencyPenalty: 0.05, repetitionPenalty: 1, verbosity: "concise", thinking: "off" },
       supportsPrefill: true,
-      supportedParamsNote: "자동 배역 분배기의 '짧은 일상 대사 전담' 모델로도 강력 추천",
+      supportedParamsNote: "일상 티키타카에 최적화된 저지연 플래시 모델",
       guideTip: "프리센스 0.10을 살짝 곁들이면 일상 대화에서 매번 신선한 리액션을 던져줍니다."
     },
     "gpt-5-main": {
@@ -4059,7 +4389,39 @@
     }
     if (entry.format === "ollama") entry.platformConfig.platform = "ollama";
     if (typeof entry.enabled !== "boolean") entry.enabled = true;
+    entry.routers = normalizeEntryRouters(entry.routers);
+    entry.modelCascade = normalizeModelCascade(entry.modelCascade);
+    entry.pricingSchedule = Array.isArray(entry.pricingSchedule)
+      ? entry.pricingSchedule.filter((p) => p && typeof p === "object")
+      : [];
+    entry.hooks = entry.hooks && typeof entry.hooks === "object" ? entry.hooks : { pre: [], post: [], error: [] };
     return entry;
+  }
+
+  // entry.routers 정규화: 각 라우터 { id, name, defaultTargetId, entries:[{condition,targetEntryId}] }
+  function normalizeEntryRouters(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const r of raw) {
+      if (!r || typeof r !== "object") continue;
+      const id = typeof r.id === "string" && r.id.length ? r.id : makeRouterId();
+      const name = typeof r.name === "string" ? r.name : "";
+      const defaultTargetId = typeof r.defaultTargetId === "string" ? r.defaultTargetId : "";
+      const entries = [];
+      if (Array.isArray(r.entries)) {
+        for (const e of r.entries) {
+          if (!e || typeof e !== "object") continue;
+          const targetEntryId = typeof e.targetEntryId === "string" ? e.targetEntryId : "";
+          if (!targetEntryId) continue;
+          const cond = (e.condition && typeof e.condition === "object")
+            ? (typeof e.condition.type === "string" ? e.condition : { type: "default", ...e.condition })
+            : { type: "default" };
+          entries.push({ condition: cond, targetEntryId });
+        }
+      }
+      out.push({ id, name, defaultTargetId, entries });
+    }
+    return out;
   }
 
   async function loadState() {
@@ -4074,7 +4436,7 @@
       orderedKeys: Array.isArray(appState.promptBlockRules?.orderedKeys) ? appState.promptBlockRules.orderedKeys : [],
       customBlocks: Array.isArray(appState.promptBlockRules?.customBlocks) ? appState.promptBlockRules.customBlocks : []
     };
-    appState.routers = Array.isArray(appState.routers) && appState.routers.length > 0 ? appState.routers : DEFAULT_STATE.routers;
+    delete appState.routers; // 구 설정에 남아 있을 수 있는 자동 배역 분배기 필드 제거
     appState.globalPackaging = { ...DEFAULT_STATE.globalPackaging, ...(appState.globalPackaging || {}) };
     // 마이그레이션: 구 필드 → 3단계 전역 탈옥 구조
     const gpLegacy = appState.globalPackaging;
@@ -4826,6 +5188,8 @@
     const safeUrl = sanitizeUrlForLog(url);
     const safeHeaders = sanitizeHeadersForLog(headers);
     const safeBodyText = safePayloadJsonForLog(bodyObj);
+    const fullBodyText = fullPayloadJsonForLog(bodyObj);
+    const fullHeadersText = JSON.stringify(safeHeaders, null, 2);
     let res;
     try {
       res = await RisuBridge.smartFetch(
@@ -4863,7 +5227,9 @@
         method: "POST",
         url: safeUrl,
         headers: safeHeaders,
+        fullHeadersText,
         requestBody: safeBodyText,
+        fullRequestBody: fullBodyText,
         status: 0,
         ok: false,
         latencyMs: Date.now() - reqStartedAt,
@@ -4873,12 +5239,15 @@
     }
 
     let errorPreview = "";
+    let fullErrorText = "";
     if (!res.ok) {
       try {
         const errCloneText = await res.clone().text();
-        errorPreview = sanitizeTextForLog(errCloneText.slice(0, 1200));
+        fullErrorText = sanitizeTextForLog(errCloneText);
+        errorPreview = fullErrorText.slice(0, 1200);
       } catch (_) {
         errorPreview = `HTTP ${res.status} ${res.statusText || ""}`.trim();
+        fullErrorText = errorPreview;
       }
     }
     recordApiRequestLog({
@@ -4890,11 +5259,14 @@
       method: "POST",
       url: safeUrl,
       headers: safeHeaders,
+      fullHeadersText,
       requestBody: safeBodyText,
+      fullRequestBody: fullBodyText,
       status: res.status,
       ok: Boolean(res.ok),
       latencyMs: Date.now() - reqStartedAt,
-      errorPreview
+      errorPreview,
+      fullErrorText
     });
 
     return { res, url, headers, effFormat, isBedrockBinaryStream, allowBackgroundResume: Boolean(bodyObj.background) };
@@ -4905,9 +5277,28 @@
     visited.add(entryId);
     return async (arg, abortSignal) => {
       const entry = ensureEntryShape(appState.entries.find((x) => x.id === entryId) || appState.entries[0]);
-      if (!entry) return { success: false, content: "프로필 모델을 찾을 수 없어요." };
+      if (!entry) return { success: false, content: "모델 설정을 찾을 수 없습니다." };
       const pc = entry.platformConfig;
       const platform = entry.format === "ollama" ? "ollama" : pc.platform || "direct";
+
+      // hooks 엔진: 요청 전(pre) 훅 실행
+      if (entry.hooks && Array.isArray(entry.hooks.pre) && entry.hooks.pre.length > 0) {
+        const hookPayload = { entryId, entry, arg, promptChat: arg?.prompt_chat, platform, pc };
+        const result = await runHooks(entry.hooks.pre, "pre", hookPayload, abortSignal);
+        if (result && result.modifiedArg) arg = result.modifiedArg;
+      }
+
+      // 라우터: 조건 평가 → 대상 entry로 위임 (무한 위임 방지: visited에 대상 추가)
+      if (Array.isArray(entry.routers) && entry.routers.length > 0) {
+        const scopeTexts = collectRouterScopeTexts(arg?.prompt_chat);
+        for (const router of entry.routers) {
+          const targetId = resolveRouterTarget(router, scopeTexts);
+          if (!targetId || targetId === entry.id || visited.has(targetId)) continue;
+          const targetEntry = appState.entries.find((x) => x.id === targetId);
+          if (!targetEntry) continue;
+          return await createProviderHandler(targetId, visited, relayQueue)(arg, abortSignal);
+        }
+      }
 
       // 키 목록 준비 (다중 키 로테이션 지원)
       let candidateKeys = pickRotatedKeys(entry);
@@ -4971,10 +5362,14 @@
       // 1단계: 현재 모델 첫 요청 + 실패 시 재시도(키 회전 활성화 & 추가 키 존재 시 추가 키로 순차 회전 재시도)
       const maxRetries = Math.max(0, Math.min(3, Number(pc.relayRetryCount ?? 1)));
       const retryDelayMs = Math.max(200, Math.min(5000, Number(pc.relayRetryDelayMs ?? 1200)));
+      const followRateLimitHeaders = pc.followRateLimitHeaders !== false;
       const rotationEnabled = (pc.keyRotation || "on-error") !== "off" && candidateKeys.length > 1;
       let chosenExec = null;
+      let activeEntry = entry;
       let lastStatus = 0;
       let lastErrBody = "";
+      let lastResponseHeaders = null;
+      let lastResponseJson = null;
 
       const tryWithKey = async (keyToUse) => {
         const execRes = await executeSingleTurnRequest({
@@ -4989,7 +5384,7 @@
         if (execRes.res.ok) return { ok: true, execRes };
         const st = execRes.res.status;
         const body = await RisuBridge.safeReadResponseText(execRes.res);
-        return { ok: false, status: st, body };
+        return { ok: false, status: st, body, headers: execRes.res.headers, json: tryParseJson(body) };
       };
 
       const estInputTokens = estimateNormPromptTokens(norm);
@@ -5007,6 +5402,7 @@
         format: entry.format,
         cacheTtl: pc.cacheTtl || "5m",
         pcRef: pc,
+        pricingSchedule: entry.pricingSchedule,
         modelId: entry.modelId,
         modeLabel: isPlainCompat ? tUi("modeBatch") : tUi("modeStream"),
         serviceTier: pc.serviceTier || "auto",
@@ -5021,9 +5417,13 @@
         } else {
           lastStatus = first.status;
           lastErrBody = first.body;
+          lastResponseHeaders = first.headers || null;
+          lastResponseJson = first.json || null;
         }
       } catch (err) {
         lastErrBody = err?.message || String(err);
+        lastResponseHeaders = null;
+        lastResponseJson = null;
       }
 
       // (1-B) 실패 시 재시도: 키 회전이 켜져 있고 추가 키가 있으면 추가 키들로 우선 회전 재시도
@@ -5043,20 +5443,28 @@
             }
             lastStatus = rotRes.status;
             lastErrBody = rotRes.body;
+            lastResponseHeaders = rotRes.headers || null;
+            lastResponseJson = rotRes.json || null;
           } catch (err) {
             lastErrBody = err?.message || String(err);
+            lastResponseHeaders = null;
+            lastResponseJson = null;
           }
         }
       }
 
       // (1-C) 추가 재요청(Retry) 라운드 (지정된 재요청 횟수만큼 대기 후 재시도, 키 회전 시 다음 키 순환)
+      // rate-limit 헤더가 있으면 서버가 지정한 시간만큼 대기 (followRateLimitHeaders)
       for (let attempt = 1; !chosenExec && attempt <= maxRetries; attempt++) {
         if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
         const retryKey = rotationEnabled ? candidateKeys[attempt % candidateKeys.length] : candidateKeys[0];
+        const adaptiveDelay = followRateLimitHeaders && lastResponseHeaders
+          ? parseDelayMs(lastResponseHeaders, lastResponseJson, retryDelayMs, true)
+          : retryDelayMs;
         await updateLiveHud(
-          `🔁 [${entry.displayName}] 재요청 ${attempt}/${maxRetries}회 시도 중${rotationEnabled ? ` (키 #${(attempt % candidateKeys.length) + 1} 회전)` : ""}...`
+          `🔁 [${entry.displayName}] 재요청 ${attempt}/${maxRetries}회 시도 중${rotationEnabled ? ` (키 #${(attempt % candidateKeys.length) + 1} 회전)` : ""}... (${adaptiveDelay}ms 대기)`
         );
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        await new Promise((resolve) => setTimeout(resolve, adaptiveDelay));
         if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
         try {
           const retryRes = await tryWithKey(retryKey);
@@ -5066,12 +5474,55 @@
           }
           lastStatus = retryRes.status;
           lastErrBody = retryRes.body;
+          lastResponseHeaders = retryRes.headers;
+          lastResponseJson = retryRes.json;
         } catch (err) {
           lastErrBody = err?.message || String(err);
+          lastResponseHeaders = null;
+          lastResponseJson = null;
         }
       }
 
-      // 2단계: 현재 모델의 요청과 재요청이 모두 실패한 경우 → 다른 개별 저장 모델로 즉시 릴레이 요청!
+      // 2단계-A: 다중 모델 캐스케이드 — entry.modelCascade가 있으면 동일 entry 내 모델 ID를 순차 전환
+      if (!chosenExec && Array.isArray(entry.modelCascade) && entry.modelCascade.length > 0) {
+        for (let cIdx = 0; cIdx < entry.modelCascade.length; cIdx++) {
+          if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
+          const cascade = entry.modelCascade[cIdx];
+          if (!cascade || !cascade.modelId) continue;
+          await updateLiveHud(
+            `⛓️ [${entry.displayName}] 모델 캐스케이드 ${cIdx + 1}/${entry.modelCascade.length}: ${cascade.label || cascade.modelId}로 전환 시도...`
+          );
+          try {
+            const cascadeNorm = { ...norm, modelOverride: cascade.modelId };
+            const cascadeEff = { ...eff };
+            const cascadeEntry = { ...entry, modelId: cascade.modelId, endpoint: cascade.endpoint || entry.endpoint };
+            const cascadeRes = await executeSingleTurnRequest({
+              entry: cascadeEntry,
+              activeKey: candidateKeys[0],
+              norm: cascadeNorm,
+              eff: cascadeEff,
+              cachePlan,
+              clientTools,
+              signal: localAbort.signal
+            });
+            if (cascadeRes.res.ok) {
+              chosenExec = { ...cascadeRes, activeKey: candidateKeys[0] };
+              activeEntry = cascadeEntry;
+              updateLiveDashboardState({ modelId: activeEntry.modelId });
+              break;
+            }
+            const cascadeBody = await RisuBridge.safeReadResponseText(cascadeRes.res);
+            lastStatus = cascadeRes.res.status;
+            lastErrBody = cascadeBody;
+            lastResponseHeaders = cascadeRes.res.headers;
+            lastResponseJson = tryParseJson(cascadeBody);
+          } catch (err) {
+            lastErrBody = err?.message || String(err);
+          }
+        }
+      }
+
+      // 2단계-B: 현재 모델의 요청과 재요청이 모두 실패한 경우 → 다른 개별 저장 모델로 즉시 릴레이 요청!
       if (!chosenExec) {
         const ownTargets = pc.relayEnabled !== false
           ? [pc.relayPrimaryTargetId || pc.fallbackEntryId, pc.relaySecondaryTargetId].filter(Boolean)
@@ -5094,6 +5545,11 @@
           return await createProviderHandler(nextTargetId, visited, nextQueue)(arg, abortSignal);
         }
         failLiveDashboard(`요청 실패 (HTTP ${lastStatus || "연결 오류"})`, sanitizeTextForLog(lastErrBody).slice(0, 120), 10000);
+        // hooks 엔진: 에러(error) 훅 실행
+        if (entry.hooks && Array.isArray(entry.hooks.error) && entry.hooks.error.length > 0) {
+          const hookPayload = { entryId, entry, success: false, status: lastStatus, body: lastErrBody };
+          await runHooks(entry.hooks.error, "error", hookPayload, abortSignal);
+        }
         return { success: false, content: translateApiError(lastStatus, lastErrBody, entry) };
       }
 
@@ -5111,7 +5567,7 @@
         reportedCostUsd: undefined
       };
       let estOutWeight = 0; // 청크별 누적 추정치 (전체 문자열 재스캔 방지)
-      const normPlatformForReceipt = normalizePlatformId(platform, entry.format, entry.endpoint);
+      const normPlatformForReceipt = normalizePlatformId(platform, activeEntry.format, activeEntry.endpoint);
       // 포장(base64 등)·라이선스 헤더가 붙기 전의 원문 기준으로 언어를 판정해야 오판이 없다.
       const promptLangForReply = rawNorm.promptLang || norm.promptLang || resolvePromptLang(rawNorm);
       const replyTpl = PROMPT_I18N[promptLangForReply] || PROMPT_I18N.ko;
@@ -5481,6 +5937,7 @@
               // 클라이언트 도구 호출이 요청되었으면 실행 후 다음 턴 이어가기!
               if (pendingToolCalls.length > 0 && clientTools.length > 0) {
                 currentNorm.messages.push({ role: "assistant", content: accText, toolCalls: pendingToolCalls });
+                const mcpFails = mcpDiscoveryFailures();
                 for (const call of pendingToolCalls) {
                   emitThink(`[소품 사용: ${call.name}] `);
                   const resultStr = await executeClientTool(call, mcpTools, localAbort.signal);
@@ -5489,12 +5946,14 @@
                     role: "tool",
                     toolCallId: call.id,
                     toolName: call.name,
-                    content: resultStr
+                    content: mcpFails.length > 0 && JSON.parse(resultStr).isError
+                      ? `${resultStr}\n(참고: 이번 턴에 확인된 MCP 서버 연결 실패 — ${mcpFails.map((f) => f.url).join(", ")})`
+                      : resultStr
                   });
                 }
                 closeThought();
                 currentExec = await executeSingleTurnRequest({
-                  entry,
+                  entry: activeEntry,
                   activeKey: chosenExec.activeKey,
                   norm: currentNorm,
                   eff,
@@ -5582,7 +6041,7 @@
                   content: recoveryCue
                 });
                 currentExec = await executeSingleTurnRequest({
-                  entry,
+                  entry: activeEntry,
                   activeKey: chosenExec.activeKey,
                   norm: currentNorm,
                   eff,
@@ -5611,11 +6070,12 @@
             const usageMeasured = usageSnapshot.inputTokens > 0 || usageSnapshot.outputTokens > 0;
 
             const receipt = computeDiscountReceipt({
-              modelId: entry.modelId,
-              format: entry.format,
+              modelId: activeEntry.modelId,
+              format: activeEntry.format,
               platform: normPlatformForReceipt,
               cacheTtl: pc.cacheTtl || "5m",
               pc,
+              pricingSchedule: activeEntry.pricingSchedule,
               inputTokens: finalInputTokens,
               cachedReadTokens: usageSnapshot.cachedReadTokens,
               cacheWriteTokens: usageSnapshot.cacheWriteTokens,
@@ -5626,7 +6086,7 @@
             recordDetectiveLog({
               time: formatNowTime(),
               profileName: entry.displayName,
-              modelId: entry.modelId,
+              modelId: activeEntry.modelId,
               platform: normPlatformForReceipt,
               serviceTier: pc.serviceTier || "auto",
               cacheTtl: pc.cacheTtl || "5m",
@@ -5683,45 +6143,23 @@
           else if (value != null) fullText += utf8Dec.decode(value, { stream: true });
         }
         fullText += utf8Dec.decode(null, { stream: false });
+        // hooks 엔진: 요청 후(post) 훅 실행
+        if (entry.hooks && Array.isArray(entry.hooks.post) && entry.hooks.post.length > 0) {
+          const hookPayload = { entryId, entry, success: true, content: fullText, durationMs: Date.now() - startedAt };
+          await runHooks(entry.hooks.post, "post", hookPayload, abortSignal);
+        }
         return { success: true, content: fullText };
       }
 
+      // hooks 엔진: 요청 후(post) 훅 실행 (스트리밍 완료 시점에는 알 수 없으므로 시작 시점 훅만)
       return { success: true, content: stream };
-    };
-  }
-
-  // 조건부 자동 배역 분배기 (Conditional Router · 한/영/일 토큰·문자 기준 지원)
-  function createRouterHandler(routerId) {
-    return async (arg, abortSignal) => {
-      const r = (appState.routers || []).find((x) => x.id === routerId);
-      if (!r) {
-        const lang = resolveUiLang();
-        return {
-          success: false,
-          content: lang === "en" ? "Router rule not found." : lang === "ja" ? "自動配役ルールが見つかりません。" : "자동 배역 규칙을 찾을 수 없어요."
-        };
-      }
-      const lastUser = [...(arg.prompt_chat || [])].reverse().find((m) => m.role === "user");
-      const lastText = String(lastUser?.content || "");
-      const lastLower = lastText.toLowerCase();
-      const keywords = (r.keywordPattern || "")
-        .split(",")
-        .map((k) => k.trim().toLowerCase())
-        .filter(Boolean);
-      const hasHeavyKeyword = keywords.some((kw) => lastLower.includes(kw));
-      // 설정 화면의 기준값은 "글자 수"(shortLimitChars)이므로 기본 단위는 글자. 토큰 기준은 shortLimitUnit: "tokens"로 선택.
-      const unit = r.shortLimitUnit === "tokens" ? "tokens" : "chars";
-      const limitVal = Number(r.shortLimitChars) || (unit === "tokens" ? 140 : 240);
-      const measured = unit === "tokens" ? estimateTokensUniversal(lastText) : lastText.length;
-      const targetId = !hasHeavyKeyword && measured <= limitVal ? r.fastEntryId : r.heavyEntryId;
-      return await createProviderHandler(targetId || appState.entries[0]?.id)(arg, abortSignal);
     };
   }
 
   // RisuAI의 addProvider는 같은 이름을 다시 넣으면 기존 항목을 바꾸지 않고 모델 목록에 한 줄을 더 붙인다.
   // 그래서 이 플러그인 인스턴스에서 한 번 등록한 이름은 다시 등록하지 않는다.
   // 요청 처리기는 호출될 때마다 appState에서 최신 설정을 읽으므로, 설정을 저장할 때마다 다시 등록할 필요가 없다.
-  // 등록한 이름 → 그 이름의 주인(모델 id 또는 "router:<id>"). 한 번 정한 주인은 세션 동안 바뀌지 않는다.
+  // 등록한 이름 → 그 이름의 주인(모델 id). 한 번 정한 주인은 세션 동안 바뀌지 않는다.
   const providerLabelOwners = new Map();
 
   // 이름이 같은 모델이 둘 이상이면 뒤의 모델에 번호를 붙인다. 이번 세션에 다른 모델이 이미 쓴 이름은
@@ -5798,32 +6236,6 @@
       } catch (e) {
         providerLabelOwners.delete(providerLabel);
         console.error("[마루] 모델 등록 실패:", entry.displayName, e);
-      }
-    }
-
-    for (const rt of appState.routers || []) {
-      if (!rt.enabled) continue;
-      const ownerId = `router:${rt.id}`;
-      const label = pickProviderLabel(`[마루 자동배역] ${rt.name}`, ownerId, taken);
-      taken.add(label);
-      if (providerLabelOwners.has(label)) continue;
-      providerLabelOwners.set(label, ownerId);
-      try {
-        await RisuBridge.addProvider(label, createRouterHandler(rt.id), {
-          model: {
-            id: `router:${rt.id}`,
-            name: label,
-            shortName: label,
-            fullName: label,
-            provider: 4,
-            format: 12,
-            flags: [7, 5, 8, 0],
-            tokenizer: TOKENIZERS.o200k,
-            parameters: paramNames
-          }
-        });
-      } catch {
-        providerLabelOwners.delete(label);
       }
     }
   }
@@ -5961,6 +6373,7 @@
       platformConfig: { ...BASE_PLATFORM_CONFIG, ...(profile.platformConfig || {}), ...(existingEntry?.platformConfig || {}) },
       autoCache: existingEntry?.autoCache ?? profile.autoCache,
       repGuard: existingEntry?.repGuard ?? profile.repGuard,
+      routers: normalizeEntryRouters(existingEntry?.routers),
       enabled: existingEntry?.enabled ?? true
     };
     activeParamTab = "core";
@@ -7148,11 +7561,6 @@
             })
             .join("");
 
-    const rt = appState.routers[0] || DEFAULT_STATE.routers[0];
-    const entryOpts = appState.entries
-      .map((e) => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.displayName)}</option>`)
-      .join("");
-
     const filteredApiLogs = apiRequestLogs.filter((r) => {
       if (apiLogFilter === "ok") return r.ok;
       if (apiLogFilter === "error") return !r.ok;
@@ -7177,9 +7585,10 @@
                     <span class="maru-pill">${escapeHtml(r.platform)} · ${escapeHtml(r.format)}</span>
                     <span style="font-size:11.5px;font-family:monospace;color:var(--maru-muted);">${escapeHtml(r.modelId)}</span>
                   </div>
-                  <div style="display:flex;align-items:center;gap:8px;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <span style="font-size:11.5px;font-weight:700;color:var(--maru-muted);">${r.latencyMs}ms</span>
                     <button type="button" class="maru-btn-soft" data-copy-api-log="${escapeHtml(r.id)}" style="padding:3px 8px;font-size:11px;">JSON 복사</button>
+                    <button type="button" class="maru-btn-soft" data-download-api-log="${escapeHtml(r.id)}" style="padding:3px 8px;font-size:11px;">JSON 저장</button>
                   </div>
                 </div>
                 <div style="margin-top:5px;font-size:11.3px;font-family:monospace;color:var(--maru-ink-3);word-break:break-all;">
@@ -7191,10 +7600,15 @@
                     : ""
                 }
                 <details style="margin-top:7px;">
-                  <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-accent-ink);">요청 헤더 &amp; 전송 JSON 본문 펼쳐보기 (API 키 자동 마스킹)</summary>
+                  <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-accent-ink);">요청 헤더 &amp; 전송 JSON 본문 펼쳐보기 (API 키 자동 마스킹 · 화면 표시는 일부 생략, 복사와 저장은 원본)</summary>
                   <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">
-                    <pre style="margin:0;padding:8px 10px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:8px;font-size:11px;color:var(--maru-ink-2);white-space:pre-wrap;max-height:120px;overflow:auto;">Headers: ${escapeHtml(JSON.stringify(r.headers || {}, null, 2))}</pre>
-                    <pre style="margin:0;padding:8px 10px;background:#2A2420;border-radius:8px;font-size:11px;color:#FBF6EF;white-space:pre-wrap;max-height:240px;overflow:auto;">${escapeHtml(r.requestBody || "{}")}</pre>
+                    <pre style="margin:0;padding:8px 10px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:8px;font-size:11px;color:var(--maru-ink-2);white-space:pre-wrap;max-height:120px;overflow:auto;">Headers: ${escapeHtml(r.fullHeadersText || JSON.stringify(r.headers || {}, null, 2))}</pre>
+                    <pre style="margin:0;padding:8px 10px;background:#2A2420;border-radius:8px;font-size:11px;color:#FBF6EF;white-space:pre-wrap;max-height:240px;overflow:auto;">${escapeHtml(r.fullRequestBody || r.requestBody || "{}")}</pre>
+                    ${
+                      r.fullErrorText
+                        ? `<pre style="margin:0;padding:8px 10px;background:var(--maru-danger-soft);border:1px solid var(--maru-danger-line);border-radius:8px;font-size:11px;color:var(--maru-danger);white-space:pre-wrap;max-height:160px;overflow:auto;">Error body (전체): ${escapeHtml(r.fullErrorText)}</pre>`
+                        : ""
+                    }
                   </div>
                 </details>
               </div>
@@ -7221,20 +7635,6 @@
       <p class="maru-sec-desc">매 턴 캐시 할인이 몇 % 들어갔는지, 만약 캐시가 깨졌다면 어느 블록 몇 번째 줄 때문에 깨졌는지 바로 찾아줍니다.</p>
       ${logsHtml}
 
-      <div class="maru-sec-head" style="margin-top:26px;">상황별 자동 배역 분배기 (Conditional Router)</div>
-      <div class="maru-box">
-        <label style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:13.5px;cursor:pointer;margin-bottom:10px;">
-          <input type="checkbox" id="maru-router-enabled" ${rt.enabled ? "checked" : ""} style="accent-color:var(--maru-accent);" />
-          <span>'[마루 자동배역] ${escapeHtml(rt.name)}' 모델을 RisuAI 목록에 등록하기</span>
-        </label>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:12.5px;">
-          <div>짧은 일상 대사 기준 글자 수 (이하일 때 빠른 모델 등판)<input type="number" class="maru-input" id="maru-router-chars" value="${rt.shortLimitChars}" style="margin-top:4px;" /></div>
-          <div>주력 모델 강제 등판 키워드 (쉼표 구분)<input class="maru-input" id="maru-router-kw" value="${escapeHtml(rt.keywordPattern)}" style="margin-top:4px;" /></div>
-          <div>짧은 일상 담당 모델<select class="maru-select" id="maru-router-fast" style="margin-top:4px;">${entryOpts}</select></div>
-          <div>하이라이트·장문 주력 모델<select class="maru-select" id="maru-router-heavy" style="margin-top:4px;">${entryOpts}</select></div>
-        </div>
-      </div>
-
       <div class="maru-sec-head" style="margin-top:26px;">외부 MCP 도구 서버 연결 (JSON-RPC)</div>
       <div class="maru-box">
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -7246,8 +7646,11 @@
           ${(appState.mcpServers || [])
             .map(
               (s, idx) => `
-              <div style="display:flex;justify-content:space-between;align-items:center;background:var(--maru-wash);padding:8px 11px;border-radius:10px;font-size:12.5px;">
-                <span><b>${escapeHtml(s.url)}</b></span>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;background:var(--maru-wash);padding:8px 11px;border-radius:10px;font-size:12.5px;">
+                <label style="display:flex;align-items:center;gap:7px;cursor:pointer;min-width:0;">
+                  <input type="checkbox" data-toggle-mcp="${idx}" ${s.enabled !== false ? "checked" : ""} style="accent-color:var(--maru-accent);" />
+                  <b style="word-break:break-all;">${escapeHtml(s.url)}</b>
+                </label>
                 <button type="button" class="maru-btn-danger" data-del-mcp="${idx}">제거</button>
               </div>`
             )
@@ -7295,6 +7698,175 @@
     if (t2) text += ` ──모두 실패 시──▶ [3] ${t2.displayName}`;
     return text;
   }
+
+  // 라우터 섹션 HTML (조건 기반 모델 위임). activeDraft.routers 편집.
+  function buildRouterSectionHtml(draft) {
+    const routers = Array.isArray(draft.routers) ? draft.routers : [];
+    const otherEntries = appState.entries.filter((x) => x.id !== draft.id);
+    const entryOpts = (selectedId) =>
+      `<option value="">대상 없음</option>` +
+      otherEntries.map((x) => `<option value="${escapeHtml(x.id)}" ${selectedId === x.id ? "selected" : ""}>${escapeHtml(x.displayName)}</option>`).join("");
+
+    const routersHtml = routers.map((r, ri) => {
+      const entriesHtml = (Array.isArray(r.entries) ? r.entries : []).map((e, ei) => {
+        const cond = e.condition || { type: "default" };
+        const condType = cond.type || "default";
+        const typeSel = `<select data-rt-cond-type="${ri}" data-rt-cond-idx="${ei}" class="maru-select" style="font-size:11px;padding:2px 4px;">
+              <option value="default" ${condType === "default" ? "selected" : ""}>기본</option>
+              <option value="length" ${condType === "length" ? "selected" : ""}>길이</option>
+              <option value="contains" ${condType === "contains" ? "selected" : ""}>포함</option>
+            </select>`;
+        let condUi;
+        if (condType === "length") {
+          condUi = `${typeSel}
+            <select data-rt-len-scope="${ri}" data-rt-len-idx="${ei}" class="maru-select" style="font-size:11px;padding:2px 4px;">
+              <option value="all" ${(cond.scope || "all") === "all" ? "selected" : ""}>전체</option>
+              <option value="system" ${cond.scope === "system" ? "selected" : ""}>시스템</option>
+              <option value="user" ${cond.scope === "user" ? "selected" : ""}>유저</option>
+            </select>
+            <select data-rt-len-unit="${ri}" data-rt-len-idx="${ei}" class="maru-select" style="font-size:11px;padding:2px 4px;">
+              <option value="chars" ${(cond.unit || "chars") === "chars" ? "selected" : ""}>글자</option>
+              <option value="tokens" ${cond.unit === "tokens" ? "selected" : ""}>토큰</option>
+            </select>
+            <select data-rt-len-op="${ri}" data-rt-len-idx="${ei}" class="maru-select" style="font-size:11px;padding:2px 4px;">
+              <option value="gte" ${(cond.op || "gte") === "gte" ? "selected" : ""}>≥</option>
+              <option value="lte" ${cond.op === "lte" ? "selected" : ""}>≤</option>
+            </select>
+            <input type="number" data-rt-len-val="${ri}" data-rt-len-idx="${ei}" value="${Number(cond.value ?? 0)}" min="0" style="width:70px;font-size:11px;padding:2px 4px;background:var(--maru-surface);border:1px solid var(--maru-accent-line);border-radius:6px;color:var(--maru-ink);" />`;
+        } else if (condType === "contains") {
+          condUi = `${typeSel}
+            <select data-rt-ct-scope="${ri}" data-rt-ct-idx="${ei}" class="maru-select" style="font-size:11px;padding:2px 4px;">
+              <option value="all" ${(cond.scope || "all") === "all" ? "selected" : ""}>전체</option>
+              <option value="system" ${cond.scope === "system" ? "selected" : ""}>시스템</option>
+              <option value="user" ${cond.scope === "user" ? "selected" : ""}>유저</option>
+            </select>
+            <input type="text" data-rt-ct-pattern="${ri}" data-rt-ct-idx="${ei}" value="${escapeHtml(cond.pattern || "")}" placeholder="패턴(정규식)" style="width:120px;font-size:11px;padding:2px 4px;background:var(--maru-surface);border:1px solid var(--maru-accent-line);border-radius:6px;color:var(--maru-ink);" />
+            <label style="font-size:11px;display:flex;align-items:center;gap:3px;"><input type="checkbox" data-rt-ct-neg="${ri}" data-rt-ct-idx="${ei}" ${cond.negate ? "checked" : ""} style="accent-color:var(--maru-accent);" />없음</label>`;
+        } else {
+          condUi = typeSel;
+        }
+        return `
+          <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+            ${condUi}
+            <span style="font-size:11px;color:var(--maru-muted);">→</span>
+            <select data-rt-target="${ri}" data-rt-tidx="${ei}" class="maru-select" style="font-size:11px;padding:2px 4px;">${entryOpts(e.targetEntryId)}</select>
+            <button type="button" data-rt-del-entry="${ri}" data-rt-del-idx="${ei}" class="maru-btn-danger" style="padding:1px 6px;font-size:11px;">×</button>
+          </div>`;
+      }).join("");
+      const defaultName = (appState.entries.find((x) => x.id === r.defaultTargetId) || {}).displayName || "없음";
+      return `
+        <div style="margin-top:8px;padding:8px;background:var(--maru-surface);border:1px solid var(--maru-accent-line);border-radius:8px;" data-router-card="${ri}">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input type="text" data-rt-name="${ri}" value="${escapeHtml(r.name || "")}" placeholder="라우터 이름" style="flex:1;font-size:12px;padding:3px 6px;background:var(--maru-bg);border:1px solid var(--maru-accent-line);border-radius:6px;color:var(--maru-ink);" />
+            <select data-rt-default="${ri}" class="maru-select" style="font-size:11px;padding:2px 4px;">${entryOpts(r.defaultTargetId)}</select>
+            <button type="button" data-rt-del="${ri}" class="maru-btn-danger" style="padding:1px 7px;font-size:11px;">삭제</button>
+          </div>
+          <div style="font-size:11px;color:var(--maru-muted);margin-top:4px;">매칭 없는 경우 기본 대상(${escapeHtml(defaultName)})으로 위임</div>
+          ${entriesHtml}
+          <button type="button" data-rt-add-entry="${ri}" class="maru-btn-soft" style="margin-top:5px;padding:2px 8px;font-size:11px;">+ 조건 추가</button>
+        </div>`;
+    }).join("");
+
+    return `
+      <div style="margin-top:14px;">
+        <div style="font-size:13px;font-weight:800;color:var(--maru-accent-ink);">라우터 (조건 기반 모델 위임)</div>
+        <div style="font-size:11.5px;color:var(--maru-muted);margin-top:4px;">요청이 들어오면 조건(길이·패턴 포함)을 평가해 다른 모델로 자동 위임합니다. 첫 매칭 규칙을 사용하며, 없으면 기본 대상(위임 없음)으로 보냅니다.</div>
+        ${routersHtml}
+        <button type="button" id="maru-add-router" class="maru-btn-soft" style="margin-top:8px;padding:4px 10px;font-size:12px;">+ 라우터 추가</button>
+      </div>`;
+  }
+
+  // 라우터 input 동기화 (data-* 속성 기반)
+  function syncRouterInputs(root, draft) {
+    if (!draft) return;
+    const routers = Array.isArray(draft.routers) ? draft.routers : [];
+    const routerCards = root.querySelectorAll("[data-router-card]");
+    for (let ri = 0; ri < routerCards.length; ri++) {
+      const card = routerCards[ri];
+      const r = routers[ri];
+      if (!r) continue;
+      const nameEl = card.querySelector(`[data-rt-name="${ri}"]`);
+      if (nameEl) r.name = nameEl.value;
+      const defEl = card.querySelector(`[data-rt-default="${ri}"]`);
+      if (defEl) r.defaultTargetId = defEl.value;
+      const entryEls = card.querySelectorAll(`[data-rt-target="${ri}"]`);
+      for (let ei = 0; ei < entryEls.length; ei++) {
+        const e = r.entries[ei];
+        if (!e) continue;
+        e.targetEntryId = entryEls[ei].value;
+        const typeEl = card.querySelector(`[data-rt-cond-type="${ri}"][data-rt-cond-idx="${ei}"]`);
+        if (typeEl) e.condition.type = typeEl.value;
+        if (typeEl?.value === "length") {
+          const scopeEl = card.querySelector(`[data-rt-len-scope="${ri}"][data-rt-len-idx="${ei}"]`);
+          const unitEl = card.querySelector(`[data-rt-len-unit="${ri}"][data-rt-len-idx="${ei}"]`);
+          const opEl = card.querySelector(`[data-rt-len-op="${ri}"][data-rt-len-idx="${ei}"]`);
+          const valEl = card.querySelector(`[data-rt-len-val="${ri}"][data-rt-len-idx="${ei}"]`);
+          if (scopeEl) e.condition.scope = scopeEl.value;
+          if (unitEl) e.condition.unit = unitEl.value;
+          if (opEl) e.condition.op = opEl.value;
+          if (valEl) e.condition.value = Number(valEl.value) || 0;
+        } else if (typeEl?.value === "contains") {
+          const scopeEl = card.querySelector(`[data-rt-ct-scope="${ri}"][data-rt-ct-idx="${ei}"]`);
+          const patEl = card.querySelector(`[data-rt-ct-pattern="${ri}"][data-rt-ct-idx="${ei}"]`);
+          const negEl = card.querySelector(`[data-rt-ct-neg="${ri}"][data-rt-ct-idx="${ei}"]`);
+          if (scopeEl) e.condition.scope = scopeEl.value;
+          if (patEl) e.condition.pattern = patEl.value;
+          if (negEl) e.condition.negate = negEl.checked;
+        }
+      }
+    }
+  }
+
+  // 라우터 편집 이벤트 핸들러 등록 (모달이 열릴 때 호출)
+  function bindRouterEvents(root) {
+    if (!activeDraft) return;
+    if (!Array.isArray(activeDraft.routers)) activeDraft.routers = [];
+
+    const addRouter = root.querySelector("#maru-add-router");
+    addRouter?.addEventListener("click", () => {
+      syncRouterInputs(root, activeDraft);
+      activeDraft.routers.push({ id: makeRouterId(), name: "", defaultTargetId: "", entries: [{ condition: { type: "default" }, targetEntryId: "" }] });
+      renderUi();
+    });
+
+    root.addEventListener("click", (ev) => {
+      const t = ev.target;
+      if (!t || !t.getAttribute) return;
+      const del = t.getAttribute("data-rt-del");
+      const delEntry = t.getAttribute("data-rt-del-entry");
+      const addEntry = t.getAttribute("data-rt-add-entry");
+      if (del !== null) {
+        syncRouterInputs(root, activeDraft);
+        activeDraft.routers.splice(Number(del), 1);
+        renderUi();
+      } else if (delEntry !== null) {
+        const ri = Number(delEntry); const ei = Number(t.getAttribute("data-rt-del-idx"));
+        syncRouterInputs(root, activeDraft);
+        activeDraft.routers[ri]?.entries.splice(ei, 1);
+        renderUi();
+      } else if (addEntry !== null) {
+        const ri = Number(addEntry);
+        syncRouterInputs(root, activeDraft);
+        if (!activeDraft.routers[ri]) activeDraft.routers[ri] = { id: makeRouterId(), name: "", defaultTargetId: "", entries: [] };
+        activeDraft.routers[ri].entries.push({ condition: { type: "default" }, targetEntryId: "" });
+        renderUi();
+      }
+    });
+
+    root.addEventListener("change", (ev) => {
+      const t = ev.target;
+      if (!t || !t.getAttribute) return;
+      const typeEl = t.getAttribute("data-rt-cond-type");
+      if (typeEl !== null) {
+        const ri = Number(typeEl); const ei = Number(t.getAttribute("data-rt-cond-idx"));
+        syncRouterInputs(root, activeDraft);
+        const e = activeDraft.routers[ri]?.entries[ei];
+        if (e) { e.condition = { type: t.value }; }
+        renderUi();
+      }
+    });
+  }
+
 
   function renderUi() {
     injectStyles();
@@ -7637,6 +8209,8 @@
               </div>
             </div>
 
+            ${buildRouterSectionHtml(activeDraft)}
+
             <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px;">
               <button class="maru-btn-soft" id="maru-cancel-draft">취소</button>
               <button class="maru-btn-soft" id="maru-save-as-new" style="border-color:var(--maru-accent);color:var(--maru-accent-ink);">새 개별 모델로 별도 저장</button>
@@ -7656,9 +8230,9 @@
               <div>
                 <div class="maru-title-row">
                   <h1 class="maru-title">마루 대화형 프로바이더</h1>
-                  <span class="maru-version">v0.2.9</span>
+                  <span class="maru-version">v0.2.11</span>
                 </div>
-                <p class="maru-sub">대화 카드 · 특수 플랫폼 · 캐시 탐정 · 자동 배역을 한곳에서</p>
+                <p class="maru-sub">대화 카드 · 특수 플랫폼 · 캐시 탐정을 한곳에서</p>
               </div>
             </div>
             <nav class="maru-nav" aria-label="설정 영역">
@@ -7947,6 +8521,8 @@
     if (val("#maru-bedrock-ak") !== undefined) pc.bedrockAccessKeyId = val("#maru-bedrock-ak");
     if (val("#maru-bedrock-sk") !== undefined) pc.bedrockSecretAccessKey = val("#maru-bedrock-sk");
     if (val("#maru-copilot-token") !== undefined) pc.copilotGithubToken = val("#maru-copilot-token");
+
+    syncRouterInputs(root, activeDraft);
   }
 
   function bindEvents(root) {
@@ -7987,22 +8563,6 @@
       appState.useRisuProxyFallback = e.currentTarget.checked;
       await saveStateAndRegister();
     });
-
-    // 운영 도구 탭: 자동 배역 & MCP 이벤트
-    const saveRouter = async () => {
-      const rt = appState.routers[0] || (appState.routers[0] = { ...DEFAULT_STATE.routers[0] });
-      rt.enabled = Boolean(root.querySelector("#maru-router-enabled")?.checked);
-      rt.shortLimitChars = Number(root.querySelector("#maru-router-chars")?.value || 240);
-      rt.keywordPattern = root.querySelector("#maru-router-kw")?.value || "";
-      rt.fastEntryId = root.querySelector("#maru-router-fast")?.value || appState.entries[0]?.id;
-      rt.heavyEntryId = root.querySelector("#maru-router-heavy")?.value || appState.entries[0]?.id;
-      await saveStateAndRegister();
-    };
-    root.querySelector("#maru-router-enabled")?.addEventListener("change", saveRouter);
-    root.querySelector("#maru-router-chars")?.addEventListener("change", saveRouter);
-    root.querySelector("#maru-router-kw")?.addEventListener("change", saveRouter);
-    root.querySelector("#maru-router-fast")?.addEventListener("change", saveRouter);
-    root.querySelector("#maru-router-heavy")?.addEventListener("change", saveRouter);
 
     // ── 전역 패키징/난독화/탈옥 설정 ──
     const saveGlobalPackaging = async () => {
@@ -8145,8 +8705,21 @@
       const tk = root.querySelector("#maru-mcp-token")?.value?.trim() || "";
       if (!u) return;
       appState.mcpServers.push({ url: u, token: tk, enabled: true });
+      mcpDiscoveryCache.at = 0; // 새 서버가 바로 반영되도록 발견 캐시 무효화
       await saveStateAndRegister();
       renderUi();
+    });
+
+    root.querySelectorAll("[data-toggle-mcp]").forEach((chk) => {
+      chk.addEventListener("change", async () => {
+        const idx = Number(chk.getAttribute("data-toggle-mcp"));
+        const srv = appState.mcpServers[idx];
+        if (!srv) return;
+        srv.enabled = Boolean(chk.checked);
+        mcpDiscoveryCache.at = 0;
+        await saveStateAndRegister();
+        renderUi();
+      });
     });
 
     root.querySelector("#maru-packaging-mode")?.addEventListener("change", () => {
@@ -8262,7 +8835,7 @@
       renderUi();
     });
     root.querySelector("#maru-api-log-download")?.addEventListener("click", (e) => {
-      downloadTextFile(JSON.stringify(apiRequestLogs, null, 2), `maru-api-logs-${new Date().toISOString().slice(0, 10)}.json`);
+      downloadTextFile(JSON.stringify(apiRequestLogs.map(apiLogExportObject), null, 2), `maru-api-logs-${new Date().toISOString().slice(0, 10)}.json`);
       const btn = e.currentTarget;
       const prev = btn.textContent;
       btn.textContent = "📥 저장됨!";
@@ -8270,18 +8843,29 @@
     });
     root.querySelector("#maru-api-log-copy-all")?.addEventListener("click", async (e) => {
       try {
-        await copyTextSmart(JSON.stringify(apiRequestLogs, null, 2));
+        await copyTextSmart(JSON.stringify(apiRequestLogs.map(apiLogExportObject), null, 2));
         const btn = e.currentTarget;
         const prev = btn.textContent;
         btn.textContent = "✅ 복사됨!";
         setTimeout(() => { btn.textContent = prev; }, 1400);
       } catch (_) {
-        downloadTextFile(JSON.stringify(apiRequestLogs, null, 2), `maru-api-logs-${new Date().toISOString().slice(0, 10)}.json`);
+        downloadTextFile(JSON.stringify(apiRequestLogs.map(apiLogExportObject), null, 2), `maru-api-logs-${new Date().toISOString().slice(0, 10)}.json`);
         const btn = e.currentTarget;
         const prev = btn.textContent;
         btn.textContent = "📥 파일 저장됨";
         setTimeout(() => { btn.textContent = prev; }, 1400);
       }
+    });
+    root.querySelectorAll("[data-download-api-log]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-download-api-log");
+        const rec = apiRequestLogs.find((x) => x.id === id);
+        if (!rec) return;
+        downloadTextFile(apiLogExportJson(rec), `maru-api-log-${rec.id || "entry"}.json`);
+        const prev = btn.textContent;
+        btn.textContent = "📥 저장됨!";
+        setTimeout(() => { btn.textContent = prev; }, 1400);
+      });
     });
     root.querySelectorAll("[data-copy-api-log]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -8289,12 +8873,12 @@
         const rec = apiRequestLogs.find((x) => x.id === id);
         if (!rec) return;
         try {
-          await copyTextSmart(JSON.stringify(rec, null, 2));
+          await copyTextSmart(apiLogExportJson(rec));
           const prev = btn.textContent;
           btn.textContent = "✅ 복사됨!";
           setTimeout(() => { btn.textContent = prev; }, 1400);
         } catch (_) {
-          downloadTextFile(JSON.stringify(rec, null, 2), `maru-api-log-${rec.id || "entry"}.json`);
+          downloadTextFile(apiLogExportJson(rec), `maru-api-log-${rec.id || "entry"}.json`);
           const prev = btn.textContent;
           btn.textContent = "📥 파일 저장됨";
           setTimeout(() => { btn.textContent = prev; }, 1400);
@@ -8306,6 +8890,7 @@
       btn.addEventListener("click", async () => {
         const idx = Number(btn.getAttribute("data-del-mcp"));
         appState.mcpServers.splice(idx, 1);
+        mcpDiscoveryCache.at = 0;
         await saveStateAndRegister();
         renderUi();
       });
@@ -8605,6 +9190,7 @@
         platformConfig: activeDraft.platformConfig,
         autoCache: activeDraft.platformConfig.cacheDefenseMode !== "off",
         repGuard: activeDraft.repGuard,
+        routers: activeDraft.routers || [],
         enabled: true
       });
       const idx = appState.entries.findIndex((x) => x.id === cleanEntry.id);
@@ -8615,6 +9201,8 @@
       await saveStateAndRegister();
       renderUi();
     });
+
+    bindRouterEvents(root);
   }
 
   function openMaruSettings() {
@@ -8628,6 +9216,6 @@
     await loadState();
     await registerAllProviders();
     await syncFloatingQuickButton();
-    console.info(`[${DISPLAY_NAME} v0.2.9] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
+    console.info(`[${DISPLAY_NAME} v0.2.11] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
   })();
 })();
