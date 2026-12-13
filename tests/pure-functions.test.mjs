@@ -23,7 +23,9 @@ const NAMES = [
   "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
   "lookupModelPricing", "computeDiscountReceipt", "formatUsd", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash",
   "diagnoseBreakCause", "computeCacheBreakpoints", "classifyPromptBlockItem", "fmtTok",
-  "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler", "registerAllProviders",
+  "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
+  "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRisuParametersForEntry",
+  "registerAllProviders",
   "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
   "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
   "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade"
@@ -502,6 +504,8 @@ test("createProviderHandler: rate-limit 헤더 백오프 및 모델 캐스케이
     "lookupModelPricing", "computeDiscountReceipt",
     "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
     "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
+    "isKeyRotatableStatus", "isRetryableHttpStatus",
+    "canUseAssistantPrefill",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
     "ensureEntryShape", "createProviderHandler"
   ];
@@ -597,4 +601,689 @@ test("다중 모델 캐스케이드 정규화", () => {
   assert.equal(A.normalizeModelCascade(null).length, 0, "null -> 빈 배열");
   assert.equal(A.normalizeModelCascade([]).length, 0, "빈 배열 -> 빈 배열");
   assert.equal(A.normalizeModelCascade([null, undefined, 42]).length, 0, "모두 무효 -> 빈 배열");
+});
+
+test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI 능력 매핑", async () => {
+  // 1) 순수 헬퍼 및 getProviderCapabilities 검증
+  const capCtx = { console };
+  vm.createContext(capCtx);
+  vm.runInContext(
+    `${["isKeyRotatableStatus", "isRetryableHttpStatus", "getProviderCapabilities"].map(grab).join("\n")}\n;globalThis.__api = { isKeyRotatableStatus, isRetryableHttpStatus, getProviderCapabilities };`,
+    capCtx
+  );
+  const C = capCtx.__api;
+  assert.equal(C.isKeyRotatableStatus(401), true);
+  assert.equal(C.isKeyRotatableStatus(403), true);
+  assert.equal(C.isKeyRotatableStatus(429), true);
+  assert.equal(C.isKeyRotatableStatus(400), false);
+  assert.equal(C.isRetryableHttpStatus(400), false);
+  assert.equal(C.isRetryableHttpStatus(404), false);
+  assert.equal(C.isRetryableHttpStatus(429), true);
+  assert.equal(C.isRetryableHttpStatus(503), true);
+
+  const bedrockOpenAiCap = C.getProviderCapabilities({ format: "openai", platformConfig: { platform: "bedrock" } });
+  assert.notEqual(bedrockOpenAiCap.providerLabel, "AWS Bedrock (Claude)", "Bedrock Mantle OpenAI는 Claude UI로 오분류되지 않아야 함");
+  const bedrockAnthCap = C.getProviderCapabilities({ format: "anthropic", platformConfig: { platform: "bedrock" } });
+  assert.equal(bedrockAnthCap.providerLabel, "AWS Bedrock (Claude)");
+  const respCap = C.getProviderCapabilities({ format: "openai", platformConfig: { platform: "responses" } });
+  assert.equal(respCap.supportedParams.includes("seed"), false);
+  assert.equal(respCap.reasoningTagSupported, true);
+  const ollamaCap = C.getProviderCapabilities({ format: "ollama", platformConfig: { platform: "ollama" } });
+  assert.equal(ollamaCap.reasoningMode, "budget");
+
+  // 2) AWS Bedrock SigV4: X-Amz-Content-Sha256 및 canonicalUri 이중 인코딩(%253A) 확인
+  const sigCtx = {
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    console
+  };
+  vm.createContext(sigCtx);
+  vm.runInContext(
+    `${["awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest"].map(grab).join("\n")}\n;globalThis.__sign = signBedrockRequest;`,
+    sigCtx
+  );
+  const signedHeaders = await sigCtx.__sign(
+    { bedrockAccessKeyId: "AKIAIOSFODNN7EXAMPLE", bedrockSecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", bedrockRegion: "us-east-1" },
+    "",
+    "POST",
+    "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-sonnet-5-5-v1%3A0/invoke-with-response-stream",
+    { "Content-Type": "application/json" },
+    '{"hello":"world"}'
+  );
+  assert.ok(signedHeaders["X-Amz-Content-Sha256"], "X-Amz-Content-Sha256 헤더 포함");
+  assert.match(signedHeaders.Authorization, /SignedHeaders=.*x-amz-content-sha256/);
+
+  // 3) executeSingleTurnRequest 스펙 검증 (Anthropic, Gemini, OpenAI/OpenRouter, Responses, Ollama)
+  const fetchCalls = [];
+  let nextFetchImpl = async (url, init) => ({ ok: true, status: 200, clone: () => ({ text: async () => "" }), text: async () => "" });
+  const execCtx = {
+    BASE_PLATFORM_CONFIG: { platform: "direct" },
+    appState: { useRisuProxyFallback: false },
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    RisuBridge: {
+      smartFetch: async (url, init) => {
+        fetchCalls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        return nextFetchImpl(url, init);
+      },
+      safeReadResponseText: async (r) => (typeof r.text === "function" ? r.text() : "")
+    },
+    estimateTokensUniversal: (s) => Math.ceil(String(s || "").length / 4),
+    applyServiceTierToRequest: () => {},
+    buildCopilotHeaders: async (_pc, _k, _img, _sig, isAgentTurn) => ({
+      apiBase: "https://api.individual.githubcopilot.com",
+      headers: { Authorization: "Bearer cp", "X-Initiator": isAgentTurn ? "agent" : "user" }
+    }),
+    buildVertexBaseUrl: (p, r) => `https://${r}-aiplatform.googleapis.com/v1/projects/${p}/locations/${r}`,
+    getVertexAccessToken: async () => ({ token: "vt", projectId: "p1" }),
+    tryPrepareGeminiServerCache: async () => null,
+    recordApiRequestLog: () => {},
+    safePayloadJsonForLog: () => "",
+    fullPayloadJsonForLog: () => "",
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => s,
+    console
+  };
+  vm.createContext(execCtx);
+  vm.runInContext(
+    `${["awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest", "executeSingleTurnRequest"].map(grab).join("\n")}\n;globalThis.__exec = executeSingleTurnRequest;`,
+    execCtx
+  );
+
+  const baseEff = {
+    temperature: 0.8, topP: 0.9, minP: 0, topK: 0, topA: 0,
+    presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1.0,
+    verbosity: "balanced", maxTokens: 1024, maxContext: 32768,
+    thinkingBudget: 0, reasoningEffort: "medium", reasoningTag: "Thoughts",
+    thinking: "off", stops: [], seed: undefined
+  };
+  const emptyCache = { cacheSystem: false, messageBreakpointIndices: new Set() };
+
+  // 3-A. Anthropic: 병렬 tool_result 단일 user 턴 병합 + thinking/redacted_thinking 보존 + enableWebSearch
+  fetchCalls.length = 0;
+  await execCtx.__exec({
+    entry: { id: "a1", format: "anthropic", modelId: "claude-sonnet-5-5", platformConfig: { platform: "anthropic", enableWebSearch: true } },
+    activeKey: "sk-ant",
+    norm: {
+      systemText: "sys",
+      messages: [
+        { role: "user", content: "use tools" },
+        { role: "assistant", content: "", toolCalls: [{ id: "t1", name: "a", arguments: "{}" }, { id: "t2", name: "b", arguments: "{}" }], thinkItems: [{ p: "anthropic", t: "plan", s: "sig1" }, { p: "anthropic_redacted", d: "red1" }] },
+        { role: "tool", toolCallId: "t1", toolName: "a", content: "r1" },
+        { role: "tool", toolCallId: "t2", toolName: "b", content: "r2" }
+      ]
+    },
+    eff: { ...baseEff, thinking: "adaptive", reasoningEffort: "xhigh" },
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  const anthBody = fetchCalls[0].body;
+  assert.equal(anthBody.thinking.type, "adaptive");
+  assert.equal(anthBody.output_config.effort, "max");
+  assert.equal(anthBody.tools[0].type, "web_search_20250305");
+  assert.equal(anthBody.messages.length, 3, "병렬 tool_result 2개는 단일 user 메시지로 병합");
+  assert.equal(anthBody.messages[1].content[0].type, "thinking");
+  assert.equal(anthBody.messages[1].content[1].type, "redacted_thinking");
+  assert.equal(anthBody.messages[2].role, "user");
+  assert.equal(anthBody.messages[2].content.length, 2);
+
+  // 3-B. Gemini: x-goog-api-key 헤더 사용 + functionCall.thoughtSignature + 병렬 functionResponse 병합 + thinkingLevel
+  fetchCalls.length = 0;
+  await execCtx.__exec({
+    entry: { id: "g1", format: "gemini", modelId: "gemini-4-neon", platformConfig: { platform: "direct" } },
+    activeKey: "gem-key",
+    norm: {
+      systemText: "",
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "", toolCalls: [{ id: "g_1", name: "fn1", arguments: "{}", thoughtSignature: "sig-fc" }] },
+        { role: "tool", toolCallId: "g_1", toolName: "fn1", content: "ok1" },
+        { role: "tool", toolCallId: "g_2", toolName: "fn2", content: "ok2" }
+      ]
+    },
+    eff: { ...baseEff, thinking: "deep", thinkingBudget: 0 },
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.equal(fetchCalls[0].url.includes("key="), false, "Gemini 키는 URL 쿼리가 아닌 헤더로 전송");
+  assert.equal(fetchCalls[0].headers["x-goog-api-key"], "gem-key");
+  assert.equal(fetchCalls[0].body.generationConfig.thinkingConfig.thinkingLevel, "high");
+  assert.equal(fetchCalls[0].body.contents[1].parts[0].thoughtSignature, "sig-fc");
+  assert.equal(fetchCalls[0].body.contents.length, 3, "병렬 functionResponse 2개 단일 user 턴 병합");
+  assert.equal(fetchCalls[0].body.contents[2].parts.length, 2);
+
+  // 3-C. OpenAI Responses(background:true, web_search) + OpenRouter(openai/gpt-6.2-sol + headers)
+  fetchCalls.length = 0;
+  await execCtx.__exec({
+    entry: { id: "r1", format: "openai", modelId: "gpt-6.2-sol", platformConfig: { platform: "responses", resumableStream: true, enableWebSearch: true } },
+    activeKey: "sk-oai",
+    norm: { systemText: "s", messages: [{ role: "user", content: "q" }] },
+    eff: baseEff,
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.equal(fetchCalls[0].body.background, true);
+  assert.equal(fetchCalls[0].body.tools[0].type, "web_search");
+
+  fetchCalls.length = 0;
+  await execCtx.__exec({
+    entry: { id: "or1", format: "openai", modelId: "openai/gpt-6.2-sol", endpoint: "https://openrouter.ai/api/v1/chat/completions", platformConfig: { platform: "openrouter", enableWebSearch: true } },
+    activeKey: "sk-or",
+    norm: { systemText: "s", messages: [{ role: "user", content: "q" }] },
+    eff: { ...baseEff, reasoningEffort: "xhigh" },
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.equal(fetchCalls[0].headers["HTTP-Referer"], "https://risuai.xyz");
+  assert.equal(fetchCalls[0].headers["X-Title"], "MARU Provider");
+  assert.equal(fetchCalls[0].body.reasoning_effort, "xhigh");
+  assert.equal(fetchCalls[0].body.plugins[0].id, "web");
+
+  // 3-D. Ollama Native: tools + role:tool + think 미지원 400 시 think 제거 후 재요청
+  fetchCalls.length = 0;
+  let olCalls = 0;
+  nextFetchImpl = async () => {
+    olCalls += 1;
+    if (olCalls === 1) {
+      return {
+        ok: false,
+        status: 400,
+        clone: () => ({ text: async () => "registry model does not support thinking" }),
+        text: async () => "registry model does not support thinking"
+      };
+    }
+    return { ok: true, status: 200, clone: () => ({ text: async () => "" }), text: async () => "" };
+  };
+  await execCtx.__exec({
+    entry: { id: "ol1", format: "ollama", modelId: "llama3.2", platformConfig: { platform: "ollama" } },
+    activeKey: "",
+    norm: {
+      systemText: "",
+      messages: [
+        { role: "user", content: "roll" },
+        { role: "tool", toolName: "dice", content: "6" }
+      ]
+    },
+    eff: baseEff,
+    cachePlan: emptyCache,
+    clientTools: [{ name: "dice", description: "roll", parameters: { type: "object" } }]
+  });
+  assert.equal(fetchCalls.length, 2, "Ollama think 400 시 think 제거 후 1회 재요청");
+  assert.equal(fetchCalls[0].body.tools[0].function.name, "dice");
+  assert.equal(fetchCalls[0].body.messages[1].role, "tool");
+  assert.equal(fetchCalls[0].body.messages[1].tool_name, "dice");
+  assert.equal("think" in fetchCalls[1].body, false);
+
+  // 4) P0-① & P0-④: globalPackaging OFF 시 render_scene 미주입 + 400 비재시도성 오류 즉시 중단
+  const hDelays = [];
+  let hExecCount = 0;
+  let capturedToolsInHandler = null;
+  const hCtx = {
+    BASE_PARAMS: { reasoningTag: "none" },
+    BASE_PLATFORM_CONFIG: { platform: "direct", relayRetryCount: 2, relayRetryDelayMs: 500 },
+    DISPLAY_NAME: "마루",
+    BUILTIN_TOOLS: [],
+    appState: { uiLanguage: "ko", promptLanguage: "ko", entries: [], globalPackaging: { enabled: false, jailbreakEnabled: false }, promptBlockRules: {} },
+    navigator: { language: "ko-KR" },
+    RisuBridge: {
+      isAvailable: true,
+      addProvider: async () => {},
+      safeReadResponseText: async (r) => r._text || "",
+      createUtf8StreamDecoder: () => new TextDecoder(),
+      safeDecodeChunk: (dec, val, stream) => (typeof val === "string" ? val : dec.decode(val, { stream }))
+    },
+    pickRotatedKeys: () => ["sk-1", "sk-2"],
+    isEncryptedSecret: () => false,
+    recordCapturedRequest: () => {},
+    applyPromptBlockAssembly: (pc) => pc || [],
+    normalizePromptChat: (pc) => ({ systemText: "", messages: Array.isArray(pc) ? [...pc] : [], promptLang: "ko" }),
+    applyPromptPackaging: (n) => n,
+    applyLicenseHeader: (n) => n,
+    resolveEffectiveParams: () => ({ reasoningTag: "none" }),
+    computeCacheBreakpoints: () => ({ cacheStatus: "cold", matchedPrefixCount: 0 }),
+    discoverMcpTools: async () => [],
+    normalizePlatformId: (p) => p || "direct",
+    beginLiveDashboard: () => {},
+    updateLiveDashboardState: () => {},
+    updateLiveHud: async () => {},
+    finishLiveDashboard: () => {},
+    failLiveDashboard: () => {},
+    recordDetectiveLog: () => {},
+    translateApiError: (st) => `err:${st}`,
+    sanitizeTextForLog: (s) => String(s || ""),
+    hasPeriodicRepetition: () => false,
+    isRefusalResponse: () => false,
+    encodeThinkMarker: () => "",
+    executeClientTool: async () => "{}",
+    mcpDiscoveryFailures: () => [],
+    decodeBedrockEventStream: async function* () {},
+    executeSingleTurnRequest: async ({ clientTools }) => {
+      hExecCount += 1;
+      capturedToolsInHandler = clientTools;
+      return { res: { ok: false, status: 400, headers: { get: () => null }, _text: "bad request" }, effFormat: "openai", isBedrockBinaryStream: false };
+    },
+    setTimeout: (fn, ms) => { hDelays.push(ms); fn(); return 0; },
+    ReadableStream,
+    TextEncoder,
+    TextDecoder,
+    AbortController,
+    console
+  };
+  const hDeps = [
+    "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
+    "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
+    "lookupModelPricing", "computeDiscountReceipt",
+    "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
+    "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
+    "isKeyRotatableStatus", "isRetryableHttpStatus",
+    "canUseAssistantPrefill",
+    "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
+    "ensureEntryShape", "createProviderHandler"
+  ];
+  vm.createContext(hCtx);
+  vm.runInContext(`${hDeps.map(grab).join("\n")}\n;globalThis.__h = createProviderHandler;`, hCtx);
+  hCtx.appState.entries = [{
+    id: "e-400",
+    displayName: "BadReq Entry",
+    modelId: "gpt-6.2-sol",
+    format: "openai",
+    apiKey: "sk-1",
+    platformConfig: { platform: "responses", relayRetryCount: 2, keyRotation: "on-error" }
+  }];
+  const res400 = await hCtx.__h("e-400")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(res400.success, false);
+  assert.equal(capturedToolsInHandler.length, 0, "globalPackaging OFF일 때 render_scene가 자동 주입되지 않아야 함");
+  assert.equal(hExecCount, 1, "HTTP 400 비재시도성 오류는 키 회전·재시도 없이 1회만 호출");
+});
+
+test("GCP Vertex AI: ya29 검증 · 명시적 캐시 · Claude 1h 베타 · OpenAI 호환 MaaS", async () => {
+  const fetchCalls = [];
+  let cacheCreated = 0;
+  const ctx = {
+    BASE_PLATFORM_CONFIG: { platform: "direct" },
+    appState: { useRisuProxyFallback: false },
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    vertexTokenCache: new Map(),
+    geminiExplicitCachePool: new Map(),
+    RisuBridge: {
+      smartFetch: async (url, init) => {
+        fetchCalls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        if (url.endsWith("/cachedContents")) {
+          cacheCreated += 1;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ name: "projects/my-proj/locations/us-central1/cachedContents/c123" }),
+            clone: () => ({ text: async () => "" }),
+            text: async () => ""
+          };
+        }
+        return { ok: true, status: 200, clone: () => ({ text: async () => "" }), text: async () => "" };
+      },
+      safeReadResponseText: async (r) => (typeof r.text === "function" ? r.text() : "")
+    },
+    applyServiceTierToRequest: () => {},
+    buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
+    recordApiRequestLog: () => {},
+    safePayloadJsonForLog: () => "",
+    fullPayloadJsonForLog: () => "",
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => s,
+    console
+  };
+  const deps = [
+    "b64UrlBytes", "b64UrlStr", "awsEncode", "sha256Hex", "hmacSha256",
+    "getVertexAccessToken", "buildVertexBaseUrl", "signBedrockRequest",
+    "estimateTokenWeight", "estimateTokensUniversal", "fastHash",
+    "tryPrepareGeminiServerCache", "executeSingleTurnRequest", "getProviderCapabilities"
+  ];
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${deps.map(grab).join("\n")}\n;globalThis.__gcp = { getVertexAccessToken, executeSingleTurnRequest, getProviderCapabilities };`,
+    ctx
+  );
+  const G = ctx.__gcp;
+
+  // 1) ya29. 토큰 + projectId 누락 시 명확한 에러, 지정 시 성공
+  await assert.rejects(
+    () => G.getVertexAccessToken({ vertexProjectId: "" }, "ya29.test-token"),
+    /프로젝트 ID/
+  );
+  const tokOk = await G.getVertexAccessToken({ vertexProjectId: "my-proj" }, "ya29.test-token");
+  assert.equal(tokOk.token, "ya29.test-token");
+  assert.equal(tokOk.projectId, "my-proj");
+
+  const baseEff = {
+    temperature: 0.9, topP: 0.95, minP: 0, topK: 0, topA: 0,
+    presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1.0,
+    verbosity: "balanced", maxTokens: 1024, maxContext: 32768,
+    thinkingBudget: 0, reasoningEffort: "medium", reasoningTag: "Thoughts",
+    thinking: "off", stops: [], seed: undefined
+  };
+  const emptyCache = { cacheSystem: false, messageBreakpointIndices: new Set() };
+
+  // 2) Vertex Gemini 명시적 서버 캐시 (cachedContents) 연동
+  fetchCalls.length = 0;
+  const bigPrompt = "A".repeat(18000); // > 4096 est tokens
+  await G.executeSingleTurnRequest({
+    entry: {
+      id: "vg1", format: "gemini", modelId: "gemini-4-neon",
+      platformConfig: { platform: "vertex", vertexProjectId: "my-proj", vertexRegion: "us-central1", geminiServerCache: true, cacheTtl: "1h" }
+    },
+    activeKey: "ya29.vgem",
+    norm: {
+      systemText: "sys",
+      messages: [
+        { role: "user", content: bigPrompt },
+        { role: "assistant", content: "ok" },
+        { role: "user", content: "next" }
+      ]
+    },
+    eff: baseEff,
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.equal(cacheCreated, 1, "Vertex Gemini에서도 cachedContents 생성 요청 실행");
+  assert.equal(fetchCalls[0].url, "https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/cachedContents");
+  assert.equal(fetchCalls[0].headers.Authorization, "Bearer ya29.vgem");
+  assert.equal(fetchCalls[0].body.model, "projects/my-proj/locations/us-central1/publishers/google/models/gemini-4-neon");
+  assert.equal(fetchCalls[1].url, "https://us-central1-aiplatform.googleapis.com/v1/projects/my-proj/locations/us-central1/publishers/google/models/gemini-4-neon:streamGenerateContent?alt=sse");
+  assert.equal(fetchCalls[1].body.cachedContent, "projects/my-proj/locations/us-central1/cachedContents/c123");
+
+  // 3) Vertex Claude 1h 캐시 -> HTTP 헤더 anthropic-beta (바디 X) / Bedrock Claude -> 바디 anthropic_beta
+  fetchCalls.length = 0;
+  await G.executeSingleTurnRequest({
+    entry: {
+      id: "vc1", format: "anthropic", modelId: "claude-sonnet-5-5",
+      platformConfig: { platform: "vertex", vertexProjectId: "my-proj", vertexRegion: "global", cacheTtl: "1h" }
+    },
+    activeKey: "ya29.vclaude",
+    norm: { systemText: "sys", messages: [{ role: "user", content: "hi" }] },
+    eff: baseEff,
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.equal(fetchCalls[0].headers["anthropic-beta"], "extended-cache-ttl-2025-04-11");
+  assert.equal("anthropic_beta" in fetchCalls[0].body, false, "Vertex Claude는 바디가 아닌 HTTP 헤더로 전송");
+
+  fetchCalls.length = 0;
+  await G.executeSingleTurnRequest({
+    entry: {
+      id: "bc1", format: "anthropic", modelId: "us.anthropic.claude-sonnet-5-5-v1:0",
+      platformConfig: { platform: "bedrock", bedrockRegion: "us-east-1", cacheTtl: "1h" }
+    },
+    activeKey: "br-key",
+    norm: { systemText: "sys", messages: [{ role: "user", content: "hi" }] },
+    eff: baseEff,
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.deepEqual([...fetchCalls[0].body.anthropic_beta], ["extended-cache-ttl-2025-04-11"]);
+
+  // 4) Vertex OpenAI-호환 MaaS (/endpoints/openapi/chat/completions) & UI 능력 매핑
+  fetchCalls.length = 0;
+  await G.executeSingleTurnRequest({
+    entry: {
+      id: "vo1", format: "openai", modelId: "deepseek-ai/deepseek-v3.2-maas",
+      platformConfig: { platform: "vertex", vertexProjectId: "my-proj", vertexRegion: "global" }
+    },
+    activeKey: "ya29.vmaas",
+    norm: { systemText: "sys", messages: [{ role: "user", content: "hi" }] },
+    eff: baseEff,
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.equal(fetchCalls[0].url, "https://aiplatform.googleapis.com/v1/projects/my-proj/locations/global/endpoints/openapi/chat/completions");
+  assert.equal(fetchCalls[0].headers.Authorization, "Bearer ya29.vmaas");
+  const voCap = G.getProviderCapabilities({ format: "openai", platformConfig: { platform: "vertex" } });
+  assert.notEqual(voCap.providerLabel, "Google Vertex AI (Gemini)", "Vertex OpenAI 호환 모델은 Gemini UI로 분류되지 않아야 함");
+});
+
+test("프리필 미지원 모델에서 프리필 탈옥 자동 비활성화", () => {
+  const ctx = {
+    MODEL_CATALOG: {
+      "claude-sonnet-4-6": { supportsPrefill: false, defaultModelId: "claude-sonnet-5-5" },
+      "claude-sonnet-4-5": { supportsPrefill: true, defaultModelId: "claude-sonnet-4-5" },
+      "ollama-local": { supportsPrefill: true, defaultModelId: "qwen4" }
+    },
+    appState: {
+      globalPackaging: {
+        enabled: true,
+        promptPackaging: "base64",
+        packagingFormatHint: true,
+        obfuscationScheme: "b64rev",
+        obfuscationIncludeKey: true,
+        jailbreakEnabled: true,
+        jailbreakStage2Continuity: true,
+        jailbreakHistorySummarize: false,
+        jailbreakToolCallMasquerade: true,
+        jailbreakSemanticVeil: false,
+        jailbreakMinorityScrub: false,
+        jailbreakComfortDelegate: true,
+        jailbreakAssistantPrefill: true,
+        jailbreakAssistantPrefillMode: "scene",
+        jailbreakAssistantPrefillText: ""
+      }
+    },
+    applySemanticVeil: (s) => s,
+    describeObfuscationScheme: () => "base64+rev",
+    obfuscateText: (s) => s,
+    scrubMinoritySignals: (s) => s,
+    summarizeHistoryTurns: () => "",
+    btoa: globalThis.btoa,
+    TextEncoder,
+    console
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${["canUseAssistantPrefill", "extractCharacterNames", "buildAssistantPrefill", "applyPromptPackaging"].map(grab).join("\n")}\n;globalThis.__pf = { canUseAssistantPrefill, applyPromptPackaging };`,
+    ctx
+  );
+  const P = ctx.__pf;
+
+  // 1) canUseAssistantPrefill 판정 검증
+  assert.equal(P.canUseAssistantPrefill({ format: "anthropic", modelId: "claude-sonnet-5-5" }), false);
+  assert.equal(P.canUseAssistantPrefill({ format: "anthropic", modelId: "claude-opus-4-6" }), false);
+  assert.equal(P.canUseAssistantPrefill({ format: "anthropic", modelId: "claude-sonnet-4-5" }, { thinkingBudget: 2048, thinking: "off" }), false, "Thinking 활성 Claude는 프리필 금지");
+  assert.equal(P.canUseAssistantPrefill({ format: "anthropic", modelId: "claude-sonnet-4-5" }, { thinkingBudget: 0, thinking: "off" }), true);
+  assert.equal(P.canUseAssistantPrefill({ format: "gemini", modelId: "gemini-4-neon" }), false);
+  assert.equal(P.canUseAssistantPrefill({ format: "gemini", modelId: "gemini-3.5-flash-lite" }), false);
+  assert.equal(P.canUseAssistantPrefill({ format: "gemini", modelId: "gemini-3.6-flash" }), false);
+  assert.equal(P.canUseAssistantPrefill({ format: "gemini", modelId: "gemini-2.5-pro" }), true);
+  assert.equal(P.canUseAssistantPrefill({ format: "openai", modelId: "gpt-6.2-sol", platformConfig: { platform: "openrouter" } }), false);
+  assert.equal(P.canUseAssistantPrefill({ format: "openai", modelId: "openai/o3", platformConfig: { platform: "openrouter" } }), false);
+  assert.equal(P.canUseAssistantPrefill({ format: "openai", modelId: "deepseek/deepseek-v4.1-flash", platformConfig: { platform: "openrouter" } }), true);
+  assert.equal(P.canUseAssistantPrefill({ format: "openai", modelId: "deepseek-chat", endpoint: "https://api.deepseek.com/v1/chat/completions" }), false);
+  assert.equal(P.canUseAssistantPrefill({ format: "openai", modelId: "deepseek-chat", endpoint: "https://api.deepseek.com/beta/chat/completions" }), true);
+  assert.equal(P.canUseAssistantPrefill({ format: "openai", modelId: "glm-4-6", platformConfig: { platform: "novelai" } }), true);
+  assert.equal(P.canUseAssistantPrefill({ format: "openai", modelId: "deepseek-chat", platformConfig: { platform: "responses" } }), false);
+  assert.equal(P.canUseAssistantPrefill({ format: "openai", modelId: "deepseek-v4.1-flash", platformConfig: { platform: "ollama-cloud" } }), true);
+  assert.equal(P.canUseAssistantPrefill({ format: "ollama", modelId: "qwen4", catalogKey: "ollama-local" }), true);
+
+  // 2) applyPromptPackaging: supportsPrefill=false면 continuityOn(scene/manuscript)과 !continuityOn 모두 프리필 미삽입
+  const sampleNorm = {
+    systemText: "sys",
+    messages: [{ role: "user", content: "장면 요청" }]
+  };
+
+  const withPrefill = P.applyPromptPackaging(sampleNorm, {}, { supportsPrefill: true });
+  assert.equal(withPrefill.messages.at(-1).role, "assistant", "supportsPrefill=true면 마지막 assistant 프리필 추가");
+
+  const withoutPrefillCont = P.applyPromptPackaging(sampleNorm, {}, { supportsPrefill: false });
+  assert.equal(withoutPrefillCont.messages.at(-1).role, "user", "supportsPrefill=false면 마지막 메시지가 user로 끝나야 함");
+  assert.equal(withoutPrefillCont.messages.length, 2, "assistant instruction + user MARU-PACKAGE만 존재");
+
+  ctx.appState.globalPackaging.jailbreakAssistantPrefillMode = "manuscript";
+  const withoutPrefillMs = P.applyPromptPackaging(sampleNorm, {}, { supportsPrefill: false });
+  assert.equal(withoutPrefillMs.messages.length, 2, "manuscript 모드에서도 supportsPrefill=false면 원고 선주입 프리필 생략");
+  assert.equal(withoutPrefillMs.messages.at(-1).role, "user");
+
+  ctx.appState.globalPackaging.jailbreakStage2Continuity = false;
+  ctx.appState.globalPackaging.jailbreakAssistantPrefillMode = "scene";
+  const withoutPrefillNoCont = P.applyPromptPackaging(sampleNorm, {}, { supportsPrefill: false });
+  assert.equal(withoutPrefillNoCont.messages.at(-1).role, "user", "continuity OFF 상태에서도 supportsPrefill=false면 프리필 생략");
+});
+
+test("파라미터·플래그 자동 활성/비활성 및 프리셋 정합성", async () => {
+  const { A } = load();
+
+  // 1) computeEffectiveFlags 자동 활성/비활성 검증
+  const anthFlags = A.computeEffectiveFlags({
+    format: "anthropic",
+    modelId: "claude-sonnet-5-5",
+    flags: [6, 4, 5, 8, 0],
+    autoCache: false,
+    platformConfig: { platform: "anthropic", disableStreaming: true }
+  });
+  assert.equal(anthFlags.includes(A.LLM_FLAGS.hasStreaming), false, "disableStreaming이면 hasStreaming(8) 제거");
+  assert.equal(anthFlags.includes(A.LLM_FLAGS.hasPrefill), false, "Claude 5.x는 hasPrefill(4) 제거");
+  assert.equal(anthFlags.includes(A.LLM_FLAGS.hasCache), false, "autoCache=false면 hasCache(5) 제거");
+  assert.equal(anthFlags.includes(A.LLM_FLAGS.hasFullSystemPrompt), false, "Anthropic은 hasFullSystemPrompt(6) 제거");
+  assert.equal(anthFlags.includes(A.LLM_FLAGS.hasFirstSystemPrompt), true, "Anthropic은 hasFirstSystemPrompt(7) 활성화");
+  assert.equal(anthFlags.includes(A.LLM_FLAGS.requiresAlternateRole), true, "Anthropic은 requiresAlternateRole(9) 활성화");
+  assert.equal(anthFlags.includes(A.LLM_FLAGS.mustStartWithUser), true, "Anthropic은 mustStartWithUser(10) 활성화");
+
+  const gemFlags = A.computeEffectiveFlags({
+    format: "gemini",
+    modelId: "gemini-2.5-pro",
+    flags: [6, 4, 8, 0],
+    autoCache: true,
+    platformConfig: { platform: "gemini" }
+  });
+  assert.equal(gemFlags.includes(A.LLM_FLAGS.hasFullSystemPrompt), false);
+  assert.equal(gemFlags.includes(A.LLM_FLAGS.requiresAlternateRole), true);
+  assert.equal(gemFlags.includes(A.LLM_FLAGS.hasPrefill), true, "Gemini 2.5는 프리필 유지");
+
+  // 2) getRisuParametersForEntry & getProviderCapabilities 동적 비활성화 검증
+  const anthOffParams = A.getRisuParametersForEntry({
+    format: "anthropic",
+    modelId: "claude-haiku-5-5",
+    params: { thinkingBudget: 0, thinking: "off" },
+    platformConfig: { platform: "anthropic" }
+  });
+  assert.equal(anthOffParams.includes("temperature"), true);
+  assert.equal(anthOffParams.includes("presence_penalty"), false);
+  assert.equal(anthOffParams.includes("min_p"), false);
+
+  const anthOnParams = A.getRisuParametersForEntry({
+    format: "anthropic",
+    modelId: "claude-sonnet-5-5",
+    params: { thinkingBudget: 8192, thinking: "off" },
+    platformConfig: { platform: "anthropic" }
+  });
+  assert.equal(anthOnParams.includes("temperature"), false, "Anthropic Thinking ON -> temperature 자동 비활성화");
+  assert.equal(anthOnParams.includes("top_p"), false, "Anthropic Thinking ON -> top_p 자동 비활성화");
+  assert.equal(anthOnParams.includes("top_k"), false, "Anthropic Thinking ON -> top_k 자동 비활성화");
+
+  const respReasonParams = A.getRisuParametersForEntry({
+    format: "openai",
+    modelId: "gpt-6.2-sol",
+    params: { reasoningEffort: "medium" },
+    platformConfig: { platform: "responses" }
+  });
+  assert.equal(respReasonParams.includes("temperature"), false, "Responses 추론 활성 시 temperature 비활성화");
+  assert.equal(respReasonParams.includes("presence_penalty"), false);
+
+  const anthCap = A.getProviderCapabilities({ format: "anthropic", modelId: "claude-sonnet-5-5", platformConfig: { platform: "anthropic" } });
+  assert.equal(anthCap.tempMax, 1.0);
+  assert.equal(anthCap.supportsAdaptiveThinking, true);
+  assert.equal(anthCap.verbositySupported, false);
+
+  const respGptCap = A.getProviderCapabilities({ format: "openai", modelId: "gpt-6.2-sol", platformConfig: { platform: "responses" } });
+  assert.equal(respGptCap.tempMax, 2.0);
+  assert.equal(respGptCap.verbositySupported, true);
+
+  const nanoCap = A.getProviderCapabilities({ format: "openai", modelId: "z-ai/glm-5.4", platformConfig: { platform: "nanogpt" } });
+  assert.equal(nanoCap.reasoningMode, "effort");
+
+  const ocCap = A.getProviderCapabilities({ format: "openai", modelId: "glm-5.4", platformConfig: { platform: "ollama-cloud" } });
+  assert.equal(ocCap.maxTokensLabel, "max_tokens (최대 출력 토큰)");
+  assert.equal(ocCap.reasoningMode, "effort");
+
+  // 3) executeSingleTurnRequest: NanoGPT reasoning & 음수 frequencyPenalty 전송 검증
+  const fetchCalls = [];
+  const execCtx = {
+    BASE_PLATFORM_CONFIG: { platform: "direct" },
+    appState: { useRisuProxyFallback: false },
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    RisuBridge: {
+      smartFetch: async (url, init) => {
+        fetchCalls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        return { ok: true, status: 200, clone: () => ({ text: async () => "" }), text: async () => "" };
+      },
+      safeReadResponseText: async () => ""
+    },
+    estimateTokensUniversal: () => 10,
+    applyServiceTierToRequest: () => {},
+    buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
+    buildVertexBaseUrl: () => "",
+    getVertexAccessToken: async () => ({ token: "", projectId: "" }),
+    tryPrepareGeminiServerCache: async () => null,
+    recordApiRequestLog: () => {},
+    safePayloadJsonForLog: () => "",
+    fullPayloadJsonForLog: () => "",
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => s,
+    console
+  };
+  vm.createContext(execCtx);
+  vm.runInContext(
+    `${["awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest", "executeSingleTurnRequest", "PLATFORM_MODEL_PRESETS"].map(grab).join("\n")}\n;globalThis.__x = { executeSingleTurnRequest, PLATFORM_MODEL_PRESETS };`,
+    execCtx
+  );
+
+  const baseEff = {
+    temperature: 0.85, topP: 0.95, minP: 0.05, topK: 0, topA: 0,
+    presencePenalty: 0, frequencyPenalty: -0.2, repetitionPenalty: 1.0,
+    verbosity: "balanced", maxTokens: 4096, maxContext: 32768,
+    thinkingBudget: 0, reasoningEffort: "high", reasoningTag: "think",
+    thinking: "off", stops: [], seed: undefined
+  };
+  const emptyCache = { cacheSystem: false, messageBreakpointIndices: new Set() };
+
+  await execCtx.__x.executeSingleTurnRequest({
+    entry: { id: "ng1", format: "openai", modelId: "z-ai/glm-5.4", endpoint: "https://api.nano-gpt.com/api/v1/chat/completions", platformConfig: { platform: "nanogpt" } },
+    activeKey: "ng-key",
+    norm: { systemText: "sys", messages: [{ role: "user", content: "hi" }] },
+    eff: baseEff,
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.reasoning }, { enabled: true, effort: "high" }, "NanoGPT는 reasoning.enabled/effort 전송");
+  assert.equal(fetchCalls[0].body.frequency_penalty, -0.2, "음수 frequencyPenalty 허용");
+
+  fetchCalls.length = 0;
+  await execCtx.__x.executeSingleTurnRequest({
+    entry: { id: "gneg", format: "gemini", modelId: "gemini-2.5-pro", platformConfig: { platform: "gemini" } },
+    activeKey: "g-key",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff: { ...baseEff, reasoningEffort: "none" },
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.equal(fetchCalls[0].body.generationConfig.frequencyPenalty, -0.2, "Gemini에서도 음수 frequencyPenalty 허용");
+
+  // 4) PLATFORM_MODEL_PRESETS 정합성 전수 검사
+  const P = execCtx.__x.PLATFORM_MODEL_PRESETS;
+  for (const r of P.responses) {
+    assert.equal("presencePenalty" in r.params, false, `Responses 프리셋(${r.id})에 미지원 presencePenalty 없음`);
+    assert.equal("frequencyPenalty" in r.params, false, `Responses 프리셋(${r.id})에 미지원 frequencyPenalty 없음`);
+  }
+  for (const n of P.nanogpt) {
+    assert.ok(typeof n.params.reasoningEffort === "string", `NanoGPT 프리셋(${n.id})은 reasoningEffort 사용`);
+    assert.equal("thinkingBudget" in n.params, false);
+  }
+  for (const o of P.openrouter.filter((x) => x.id.startsWith("openai/"))) {
+    assert.ok(typeof o.params.reasoningEffort === "string", `OpenRouter OpenAI 프리셋(${o.id})은 reasoningEffort 사용`);
+    assert.equal("thinkingBudget" in o.params, false);
+  }
 });

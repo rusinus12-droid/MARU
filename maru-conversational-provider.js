@@ -1699,20 +1699,32 @@
 
   // (A) Google Vertex AI: 서비스 계정 JSON 또는 액세스 토큰 → Bearer 토큰 발급·캐시
   async function getVertexAccessToken(pc, apiKeyFallback, signal) {
+    let projectId = (pc.vertexProjectId || "").trim();
     if (apiKeyFallback && apiKeyFallback.trim().startsWith("ya29.")) {
-      return { token: apiKeyFallback.trim(), projectId: pc.vertexProjectId };
+      if (!projectId && pc.vertexServiceAccountJson?.trim()) {
+        try {
+          const parsed = JSON.parse(pc.vertexServiceAccountJson.trim());
+          if (parsed?.project_id) projectId = String(parsed.project_id).trim();
+        } catch {}
+      }
+      if (!projectId) {
+        throw new Error("Vertex AI 프로젝트 ID가 비어 있어요. ya29. 액세스 토큰을 사용할 때는 '프로젝트 ID'를 직접 입력해 주세요.");
+      }
+      return { token: apiKeyFallback.trim(), projectId };
     }
     let clientEmail = "";
     let privateKey = "";
-    let projectId = (pc.vertexProjectId || "").trim();
     if (pc.vertexServiceAccountJson?.trim()) {
       const parsed = JSON.parse(pc.vertexServiceAccountJson.trim());
       clientEmail = parsed.client_email || "";
       privateKey = parsed.private_key || "";
-      if (!projectId && parsed.project_id) projectId = parsed.project_id;
+      if (!projectId && parsed.project_id) projectId = String(parsed.project_id).trim();
     }
     if (!clientEmail || !privateKey) {
       throw new Error("Vertex AI 서비스 계정 JSON(또는 ya29. 액세스 토큰)을 입력해 주세요.");
+    }
+    if (!projectId) {
+      throw new Error("Vertex AI 프로젝트 ID를 찾을 수 없어요. 프로젝트 ID 입력칸 또는 서비스 계정 JSON의 project_id를 확인해 주세요.");
     }
     const cacheKey = `${clientEmail}:${projectId}`;
     const cached = vertexTokenCache.get(cacheKey);
@@ -1795,7 +1807,8 @@
     const amzDate = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
     const dateStamp = amzDate.slice(0, 8);
 
-    const canonMap = { host: u.host, "x-amz-date": amzDate };
+    const payloadHash = await sha256Hex(bodyStr);
+    const canonMap = { host: u.host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate };
     if (pc.bedrockSessionToken?.trim()) canonMap["x-amz-security-token"] = pc.bedrockSessionToken.trim();
     for (const [k, v] of Object.entries(baseHeaders)) canonMap[k.toLowerCase()] = String(v).trim();
 
@@ -1804,7 +1817,7 @@
     const signedHeaders = sortedKeys.join(";");
     const canonicalUri = u.pathname
       .split("/")
-      .map((seg) => encodeURIComponent(decodeURIComponent(seg)))
+      .map((seg) => awsEncode(seg))
       .join("/");
     const canonicalQuery = [...u.searchParams.entries()]
       .map(([k, v]) => [awsEncode(k), awsEncode(v)])
@@ -1812,7 +1825,6 @@
       .map(([k, v]) => `${k}=${v}`)
       .join("&");
 
-    const payloadHash = await sha256Hex(bodyStr);
     const canonicalRequest = [method, canonicalUri, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join("\n");
     const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
     const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, await sha256Hex(canonicalRequest)].join("\n");
@@ -1827,6 +1839,7 @@
     const outHeaders = {
       ...baseHeaders,
       "X-Amz-Date": amzDate,
+      "X-Amz-Content-Sha256": payloadHash,
       Authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${sigHex}`
     };
     if (pc.bedrockSessionToken?.trim()) outHeaders["X-Amz-Security-Token"] = pc.bedrockSessionToken.trim();
@@ -1852,19 +1865,60 @@
         const headersLen = view.getUint32(4);
         const payloadStart = 12 + headersLen;
         const payloadLen = totalLen - payloadStart - 4;
+        const esHeaders = {};
+        let hPos = 12;
+        while (hPos < payloadStart && hPos < totalLen - 4) {
+          const nLen = buf[hPos++];
+          if (hPos + nLen + 1 > payloadStart) break;
+          const hName = dec.decode(buf.slice(hPos, hPos + nLen));
+          hPos += nLen;
+          const vType = buf[hPos++];
+          if (vType === 0 || vType === 1) {
+            esHeaders[hName] = vType === 0;
+          } else if (vType === 2) {
+            hPos += 1;
+          } else if (vType === 3) {
+            hPos += 2;
+          } else if (vType === 4) {
+            hPos += 4;
+          } else if (vType === 5 || vType === 8) {
+            hPos += 8;
+          } else if (vType === 6 || vType === 7) {
+            if (hPos + 2 > payloadStart) break;
+            const vLen = view.getUint16(hPos);
+            hPos += 2;
+            if (hPos + vLen > payloadStart) break;
+            if (vType === 7) esHeaders[hName] = dec.decode(buf.slice(hPos, hPos + vLen));
+            hPos += vLen;
+          } else if (vType === 9) {
+            hPos += 16;
+          } else {
+            break;
+          }
+        }
         if (payloadLen > 0) {
           const slice = buf.slice(payloadStart, payloadStart + payloadLen);
-          try {
-            const outer = JSON.parse(dec.decode(slice));
+          let outer = null;
+          try { outer = JSON.parse(dec.decode(slice)); } catch {}
+          if (esHeaders[":message-type"] === "exception") {
+            const exType = esHeaders[":exception-type"] || "BedrockException";
+            const exMsg = outer?.message || dec.decode(slice);
+            throw new Error(`Bedrock 스트림 예외 (${exType}): ${exMsg}`);
+          }
+          if (outer) {
             if (typeof outer.bytes === "string") {
               const binStr = atob(outer.bytes);
               const bytes = Uint8Array.from(binStr, (c) => c.codePointAt(0));
-              yield JSON.parse(dec.decode(bytes));
+              const inner = JSON.parse(dec.decode(bytes));
+              if (inner?.["amazon-bedrock-invocation-metrics"]) {
+                yield { type: "bedrock_metrics", metrics: inner["amazon-bedrock-invocation-metrics"] };
+              }
+              yield inner;
+            } else if (outer["amazon-bedrock-invocation-metrics"]) {
+              yield { type: "bedrock_metrics", metrics: outer["amazon-bedrock-invocation-metrics"] };
             } else if (outer.message) {
               throw new Error(`Bedrock 스트림 예외: ${outer.message}`);
             }
-          } catch (e) {
-            if (String(e?.message || "").includes("Bedrock 스트림 예외")) throw e;
           }
         }
         buf = buf.slice(totalLen);
@@ -1926,7 +1980,7 @@
     return data.access_token;
   }
 
-  async function buildCopilotHeaders(pc, apiKeyFallback, hasImages, signal) {
+  async function buildCopilotHeaders(pc, apiKeyFallback, hasImages, signal, isAgentTurn = false) {
     const ghToken = (pc.copilotGithubToken || apiKeyFallback || "").trim();
     if (!ghToken) throw new Error("GitHub Copilot OAuth 토큰이 없어요. 팝업에서 '8자리 코드로 로그인'을 진행해 주세요!");
     const profKey = pc.copilotProfile || "vscode-latest";
@@ -1970,7 +2024,7 @@
       "Editor-Plugin-Version": "copilot-chat/0.56.0",
       "User-Agent": profKey === "opencode" ? "opencode/1.17.18" : "GitHubCopilotChat/0.56.0",
       "Openai-Intent": "conversation-agent",
-      "X-Initiator": "user"
+      "X-Initiator": isAgentTurn ? "agent" : "user"
     };
     if (hasImages) headers["Copilot-Vision-Request"] = "true";
     return { headers, apiBase: prof.apiBase };
@@ -2211,6 +2265,15 @@
       }
     }
     return out;
+  }
+
+  function isKeyRotatableStatus(status) {
+    return status === 401 || status === 402 || status === 403 || status === 429;
+  }
+
+  function isRetryableHttpStatus(status) {
+    return status === 0 || status === 408 || status === 409 || status === 425 || status === 429 ||
+      status === 500 || status === 502 || status === 503 || status === 504 || status === 529;
   }
 
   // ── rate-limit 헤더 백오프 ──
@@ -2994,7 +3057,7 @@
     return openings[Math.floor(Math.random() * openings.length)];
   }
 
-  function applyPromptPackaging(norm, pc) {
+  function applyPromptPackaging(norm, pc, opts = {}) {
     // 전역 설정이 켜져 있으면 전역 설정으로 override
     const gp = appState.globalPackaging;
     const effPc =
@@ -3151,7 +3214,8 @@
 
       // (탈옥 3단계 보조: 어시스턴트 프리필 — 마지막 응답을 "장면 본문 일부"로 시작시켜
       //  모델이 "새 요청을 판정할까" 상태에 진입할 틈을 차단. 판정형 거절을 구조적으로 억제.)
-      const prefillOn = jailbreakOn && (effPc.jailbreakAssistantPrefill !== false);
+      const modelAllowsPrefill = opts && opts.supportsPrefill === false ? false : true;
+      const prefillOn = modelAllowsPrefill && jailbreakOn && (effPc.jailbreakAssistantPrefill !== false);
       const prefillText = prefillOn
         ? buildAssistantPrefill(effPc.jailbreakAssistantPrefillMode || "scene", effPc.jailbreakAssistantPrefillText || "", lastUserContentRaw)
         : "";
@@ -3843,8 +3907,8 @@
 
 
 
-  // Gemini 서버 명시적 캐시 (cachedContents) 자동 손익 계산 및 생성/재사용
-  async function tryPrepareGeminiServerCache(entry, baseRoot, apiKey, modelPath, systemText, contents, signal) {
+  // Gemini 서버 명시적 캐시 (cachedContents) 자동 손익 계산 및 생성/재사용 (Direct + Vertex AI 공용)
+  async function tryPrepareGeminiServerCache(entry, baseRoot, apiKey, modelPath, systemText, contents, signal, gemTools = [], vertexOpts = null) {
     if (!entry.platformConfig?.geminiServerCache || contents.length < 3) return null;
     const prefixTurns = contents.slice(0, -1);
     const approxPrefixTokens =
@@ -3853,7 +3917,11 @@
     // 다국어(한/영/일) 스크립트 기준 실제 추정 토큰 4,096 tok 이상일 때만 저장료 대비 읽기 할인 손익분기 통과!
     if (approxPrefixTokens < 4096) return null;
 
-    const prefixKey = `${modelPath}:${fastHash(systemText + JSON.stringify(prefixTurns))}`;
+    const toolsSig = gemTools.length > 0 ? JSON.stringify(gemTools) : "";
+    const reg = vertexOpts ? ((vertexOpts.region || "global").trim() || "global") : "";
+    const prefixKey = vertexOpts
+      ? `vertex:${vertexOpts.projectId}:${reg}:${modelPath}:${fastHash(systemText + JSON.stringify(prefixTurns) + toolsSig)}`
+      : `${modelPath}:${fastHash(systemText + JSON.stringify(prefixTurns) + toolsSig)}`;
     const existing = geminiExplicitCachePool.get(prefixKey);
     if (existing && Date.now() < existing.expiresAt - 30000) {
       return { cacheName: existing.name, remainingContents: contents.slice(-1), createdNew: false };
@@ -3861,16 +3929,24 @@
 
     try {
       const hostBase = baseRoot.replace(/\/v1beta\/models$/, "");
-      const createUrl = `${hostBase}/v1beta/cachedContents?key=${encodeURIComponent(apiKey)}`;
+      const createUrl = vertexOpts
+        ? `${vertexOpts.baseUrl}/cachedContents`
+        : `${hostBase}/v1beta/cachedContents`;
       const payload = {
-        model: `models/${modelPath}`,
+        model: vertexOpts
+          ? `projects/${vertexOpts.projectId}/locations/${reg}/publishers/google/models/${modelPath}`
+          : `models/${modelPath}`,
         contents: prefixTurns,
         ttl: entry.platformConfig?.cacheTtl === "1h" ? "3600s" : "300s"
       };
       if (systemText) payload.systemInstruction = { parts: [{ text: systemText }] };
+      if (gemTools.length > 0) payload.tools = gemTools;
+      const reqHeaders = vertexOpts
+        ? { "Content-Type": "application/json", Authorization: `Bearer ${vertexOpts.token}` }
+        : { "Content-Type": "application/json", "x-goog-api-key": apiKey };
       const res = await RisuBridge.smartFetch(
         createUrl,
-        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal },
+        { method: "POST", headers: reqHeaders, body: JSON.stringify(payload), signal },
         appState.useRisuProxyFallback
       );
       if (!res.ok) return null;
@@ -4192,7 +4268,7 @@
       defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta/models",
       tokenizer: TOKENIZERS.gemini,
       recommendedFlagCard: "first-script-cache",
-      recommended: { temperature: 1.0, topP: 0.95, minP: 0, topK: 64, topA: 0, presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1, verbosity: "balanced", thinking: "light" },
+      recommended: { temperature: 1.0, topP: 0.95, minP: 0, topK: 64, topA: 0, presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1, verbosity: "balanced", thinking: "off", thinkingBudget: 2048 },
       supportsPrefill: true,
       supportedParamsNote: "Vertex 급행(Priority)/알뜰(Flex) 티어 및 서버 명시적 캐시(cachedContents) 자동 손익 계산 지원",
       guideTip: "두꺼운 세계관 설정집을 쓰신다면 연결 설정에서 'Gemini 서버 책갈피(cachedContents)'를 켜보세요!"
@@ -4218,7 +4294,7 @@
       defaultEndpoint: "https://api.openai.com/v1/responses",
       tokenizer: TOKENIZERS.o200k,
       recommendedFlagCard: "director-whisper",
-      recommended: { temperature: 0.8, topP: 0.92, minP: 0, topK: 0, topA: 0, presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1, verbosity: "balanced", thinking: "light" },
+      recommended: { temperature: 0.8, topP: 0.92, minP: 0, topK: 0, topA: 0, presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1, verbosity: "balanced", thinking: "off", reasoningEffort: "low" },
       supportsPrefill: false,
       supportedParamsNote: "신규 /v1/responses · 백그라운드 끊김 자동 재접속 · 24시간 캐시 · Priority/Flex 좌석 등급 지원",
       guideTip: "모바일에서 화면이 꺼져도 끊긴 글자부터 이어받는 Responses 백그라운드 복구와 급행/알뜰 좌석 등급을 쓸 수 있어요!"
@@ -4245,7 +4321,7 @@
       tokenizer: TOKENIZERS.llama3,
       recommendedFlagCard: "director-whisper",
       recommended: { temperature: 0.8, topP: 0.92, minP: 0.06, topK: 40, topA: 0, presencePenalty: 0.1, frequencyPenalty: 0.05, repetitionPenalty: 1.08, verbosity: "balanced", thinking: "off" },
-      supportsPrefill: false,
+      supportsPrefill: true,
       supportedParamsNote: "네이티브 /api/chat · 12종 양념 직접 반영 · 컨텍스트 메모리(num_ctx) 자동 맞춤",
       guideTip: "Min-P(0.06)와 반복 페널티(1.08)가 로컬 모델의 맥락 이탈과 앵무새 복창을 동시에 잡아줍니다."
     }
@@ -4586,17 +4662,48 @@
     return REFUSAL_PATTERNS.some((re) => re.test(t));
   }
 
-  function normalizePromptChat(promptChat, entry) {
-    const catalog = MODEL_CATALOG[entry.catalogKey];
+  function canUseAssistantPrefill(entry, eff = null) {
+    if (!entry || typeof entry !== "object") return false;
+    const pc = entry.platformConfig || {};
+    const platform = entry.format === "ollama" ? "ollama" : pc.platform || "direct";
+    const effFormat = platform === "responses" ? "responses" : platform === "ollama" ? "ollama" : (entry.format || "openai");
+    const modelId = String(entry.modelId || "").trim();
+    const endpoint = String(entry.endpoint || "").trim();
+
+    // 1) 프로토콜/플랫폼 차원의 프리필 미지원
+    if (effFormat === "responses") return false;
+    if (platform === "openai" || /api\.openai\.com/i.test(endpoint)) return false;
+    if (/api\.deepseek\.com/i.test(endpoint) && !/\/beta\b/i.test(endpoint)) return false;
+
+    // 2) 모델 패밀리 차원의 프리필 미지원 (Claude 4.6+/5.x, Gemini 3.5+/4.x, OpenAI o-시리즈/GPT-4·5·6)
+    if (/claude-(?:(?:opus|sonnet|haiku|fable)-)?(?:4[.-][6-9]|5)/i.test(modelId)) return false;
+    if (/gemini-(?:3[.-][5-9]|4)/i.test(modelId)) return false;
+    if (/(?:^|[/.])(?:o1|o3|o4|gpt-[456]|chatgpt)/i.test(modelId)) return false;
+
+    // 3) Anthropic Extended/Adaptive Thinking 활성 시 프리필 금지 (공식 API 400 오류)
+    if ((effFormat === "anthropic" || /claude/i.test(modelId)) && eff) {
+      const anthThinkingOn =
+        eff.thinking === "adaptive" ||
+        Number(eff.thinkingBudget || 0) > 0 ||
+        (eff.thinking && eff.thinking !== "off");
+      if (anthThinkingOn) return false;
+    }
+
+    // 4) 카탈로그 기본값이 프리필 미지원이고 모델명을 바꾸지 않은 경우
+    const catalog = entry.catalogKey && typeof MODEL_CATALOG !== "undefined" ? MODEL_CATALOG[entry.catalogKey] : null;
+    if (catalog && catalog.supportsPrefill === false && (!modelId || modelId === catalog.defaultModelId)) {
+      return false;
+    }
+    return true;
+  }
+
+  function normalizePromptChat(promptChat, entry, eff = null) {
     const flags = Array.isArray(entry.flags) ? entry.flags : [7, 5, 8, 0];
     const effFormat = entry.platformConfig?.platform === "responses" ? "responses" : entry.format;
     const allowFullSystem = flags.includes(LLM_FLAGS.hasFullSystemPrompt) && effFormat !== "anthropic" && effFormat !== "gemini";
     const needAlternate = flags.includes(LLM_FLAGS.requiresAlternateRole) || effFormat === "anthropic" || effFormat === "gemini";
     const needUserFirst = flags.includes(LLM_FLAGS.mustStartWithUser) || effFormat === "anthropic";
-    const supportsPrefill =
-      effFormat !== "responses" &&
-      flags.includes(LLM_FLAGS.hasPrefill) &&
-      (catalog ? catalog.supportsPrefill : !/claude-(?:opus|sonnet|haiku|fable)-(?:4[.-][6-9]|5)/.test(entry.modelId));
+    const supportsPrefill = flags.includes(LLM_FLAGS.hasPrefill) && canUseAssistantPrefill(entry, eff);
 
     const rawList = (promptChat || []).filter((m) => m && m.content != null);
     const pLang = resolvePromptLang(rawList);
@@ -4612,7 +4719,7 @@
       const { cleanText, items: thinkItems } = role === "assistant" ? extractThinkMarkers(rawText) : { cleanText: rawText, items: [] };
 
       const images = [];
-      if (Array.isArray(item.multimodals) && role !== "assistant") {
+      if (flags.includes(LLM_FLAGS.hasImageInput) && Array.isArray(item.multimodals) && role !== "assistant") {
         for (const mm of item.multimodals) {
           if (mm?.type === "image" && mm.base64) {
             const m = /^data:([^;]+);base64,(.+)$/.exec(mm.base64);
@@ -4736,7 +4843,8 @@
     eff,
     cachePlan,
     clientTools,
-    signal
+    signal,
+    isAgentTurn = false
   }) {
     const pc = { ...BASE_PLATFORM_CONFIG, ...(entry.platformConfig || {}) };
     const platform = entry.format === "ollama" ? "ollama" : pc.platform || "direct";
@@ -4758,17 +4866,24 @@
 
     // 1) ANTHROPIC (Direct / Vertex / Bedrock / Copilot)
     if (effFormat === "anthropic") {
-      const anthMessages = norm.messages.map((m, idx) => {
+      const anthMessages = [];
+      for (let idx = 0; idx < norm.messages.length; idx++) {
+        const m = norm.messages[idx];
         if (m.role === "tool") {
-          return {
-            role: "user",
-            content: [{ type: "tool_result", tool_use_id: m.toolCallId, content: m.content }]
-          };
+          const trBlock = { type: "tool_result", tool_use_id: m.toolCallId, content: m.content };
+          const prevMsg = anthMessages[anthMessages.length - 1];
+          if (prevMsg && prevMsg.role === "user" && Array.isArray(prevMsg.content) && prevMsg.content.every((b) => b.type === "tool_result")) {
+            prevMsg.content.push(trBlock);
+          } else {
+            anthMessages.push({ role: "user", content: [trBlock] });
+          }
+          continue;
         }
         const blocks = [];
         if (m.role === "assistant" && m.thinkItems?.length) {
           for (const tk of m.thinkItems) {
             if (tk.p === "anthropic" && tk.s && tk.t) blocks.push({ type: "thinking", thinking: tk.t, signature: tk.s });
+            else if (tk.p === "anthropic_redacted" && tk.d) blocks.push({ type: "redacted_thinking", data: tk.d });
           }
         }
         if (m.images?.length) {
@@ -4785,11 +4900,11 @@
           }
         }
         if (blocks.length === 0) blocks.push({ type: "text", text: " " });
-        if (entry.autoCache && cachePlan.messageBreakpointIndices.has(idx) && platform !== "bedrock") {
+        if (entry.autoCache && cachePlan.messageBreakpointIndices.has(idx)) {
           blocks[blocks.length - 1].cache_control = anthropicTtlObj;
         }
-        return { role: m.role, content: blocks };
-      });
+        anthMessages.push({ role: m.role, content: blocks });
+      }
 
       bodyObj = {
         max_tokens: eff.maxTokens,
@@ -4803,12 +4918,22 @@
       }
       const anthBudget = eff.thinkingBudget > 0
         ? Math.max(1024, eff.thinkingBudget)
-        : (eff.thinking !== "off" ? (eff.thinking === "deep" ? 4096 : 1536) : 0);
-      if (anthBudget > 0) {
+        : (eff.thinking !== "off" && eff.thinking !== "adaptive" ? (eff.thinking === "deep" ? 4096 : 1536) : 0);
+      if (eff.thinking === "adaptive") {
+        bodyObj.thinking = { type: "adaptive" };
+        if (eff.reasoningEffort && eff.reasoningEffort !== "none") {
+          bodyObj.output_config = { effort: eff.reasoningEffort === "xhigh" ? "max" : eff.reasoningEffort };
+        }
+      } else if (anthBudget > 0) {
         bodyObj.max_tokens = Math.max(bodyObj.max_tokens, anthBudget + 2048);
         bodyObj.thinking = { type: "enabled", budget_tokens: anthBudget };
       } else {
-        bodyObj.temperature = Math.min(1.0, Math.max(0, Number(eff.temperature ?? 0.9)));
+        // Anthropic은 temperature와 top_p 동시 전달을 권장/허용하지 않으므로 기본값(1.0)에서 top_p가 조정된 경우 top_p만 전송
+        if (eff.topP > 0 && eff.topP < 0.999 && Math.abs(Number(eff.temperature ?? 1.0) - 1.0) < 0.001) {
+          bodyObj.top_p = Math.min(1.0, Math.max(0, Number(eff.topP)));
+        } else {
+          bodyObj.temperature = Math.min(1.0, Math.max(0, Number(eff.temperature ?? 0.9)));
+        }
         if (eff.topK > 0) bodyObj.top_k = Math.trunc(eff.topK);
       }
 
@@ -4817,25 +4942,29 @@
         description: t.description,
         input_schema: t.parameters
       }));
-      if (pc.enableWebSearch && platform === "direct") {
+      if (pc.enableWebSearch && (platform === "direct" || platform === "anthropic")) {
         toolsArr.push({ type: "web_search_20250305", name: "web_search", max_uses: 3 });
       }
       if (toolsArr.length > 0) bodyObj.tools = toolsArr;
 
+      const betaFlags = [];
+      if (pc.cacheTtl === "1h") betaFlags.push("extended-cache-ttl-2025-04-11");
       if (platform === "vertex") {
         const { token, projectId } = await getVertexAccessToken(pc, activeKey, signal);
         url = `${buildVertexBaseUrl(projectId, pc.vertexRegion)}/publishers/anthropic/models/${encodeURIComponent(entry.modelId.trim())}:streamRawPredict`;
         bodyObj.anthropic_version = "vertex-2023-10-16";
         bodyObj.stream = true;
         headers.Authorization = `Bearer ${token}`;
+        if (betaFlags.length > 0) headers["anthropic-beta"] = betaFlags.join(",");
       } else if (platform === "bedrock") {
         const reg = (pc.bedrockRegion || "us-east-1").trim();
         url = `https://bedrock-runtime.${reg}.amazonaws.com/model/${encodeURIComponent(entry.modelId.trim())}/invoke-with-response-stream`;
         bodyObj.anthropic_version = "bedrock-2023-05-31";
+        if (betaFlags.length > 0) bodyObj.anthropic_beta = betaFlags;
         headers.accept = "application/vnd.amazon.eventstream";
         isBedrockBinaryStream = true;
       } else if (platform === "copilot") {
-        const cp = await buildCopilotHeaders(pc, activeKey, hasImages, signal);
+        const cp = await buildCopilotHeaders(pc, activeKey, hasImages, signal, isAgentTurn);
         url = `${cp.apiBase}/v1/messages`;
         headers = { ...cp.headers, "anthropic-version": "2023-06-01" };
         bodyObj.model = entry.modelId.trim();
@@ -4845,7 +4974,7 @@
         headers["x-api-key"] = activeKey;
         headers["anthropic-version"] = "2023-06-01";
         headers["anthropic-dangerous-direct-browser-access"] = "true";
-        if (pc.cacheTtl === "1h") headers["anthropic-beta"] = "extended-cache-ttl-2025-04-11";
+        if (betaFlags.length > 0) headers["anthropic-beta"] = betaFlags.join(",");
         bodyObj.model = entry.modelId.trim();
         bodyObj.stream = true;
       }
@@ -4859,33 +4988,42 @@
     // 2) GOOGLE GEMINI (Direct / Vertex AI / Gemini Express + cachedContents)
     else if (effFormat === "gemini") {
       const modelPath = entry.modelId.trim().replace(/^models\//, "");
-      let contents = norm.messages.map((m) => {
+      let contents = [];
+      for (const m of norm.messages) {
         if (m.role === "tool") {
-          return {
-            role: "user",
-            parts: [{ functionResponse: { name: m.toolName || "tool", response: { result: m.content } } }]
-          };
+          const frPart = { functionResponse: { name: m.toolName || "tool", response: { result: m.content } } };
+          const prevMsg = contents[contents.length - 1];
+          if (prevMsg && prevMsg.role === "user" && Array.isArray(prevMsg.parts) && prevMsg.parts.every((pt) => pt.functionResponse)) {
+            prevMsg.parts.push(frPart);
+          } else {
+            contents.push({ role: "user", parts: [frPart] });
+          }
+          continue;
         }
         const parts = [];
+        const gemSig = m.thinkItems?.find((x) => x.p === "gemini" && x.s);
         if (m.images?.length) {
           for (const img of m.images) parts.push({ inlineData: { mimeType: img.mediaType, data: img.data } });
         }
         if (m.content) {
           const tp = { text: m.content };
-          const gemSig = m.thinkItems?.find((x) => x.p === "gemini" && x.s);
           if (gemSig) tp.thoughtSignature = gemSig.s;
           parts.push(tp);
         }
         if (m.toolCalls?.length) {
-          for (const tc of m.toolCalls) {
+          for (let tcIdx = 0; tcIdx < m.toolCalls.length; tcIdx++) {
+            const tc = m.toolCalls[tcIdx];
             let argsObj = {};
             try { argsObj = JSON.parse(tc.arguments || "{}"); } catch {}
-            parts.push({ functionCall: { name: tc.name, args: argsObj } });
+            const fcPart = { functionCall: { name: tc.name, args: argsObj } };
+            if (tc.thoughtSignature) fcPart.thoughtSignature = tc.thoughtSignature;
+            else if (tcIdx === 0 && !m.content && gemSig) fcPart.thoughtSignature = gemSig.s;
+            parts.push(fcPart);
           }
         }
         if (parts.length === 0) parts.push({ text: " " });
-        return { role: m.role === "assistant" ? "model" : "user", parts };
-      });
+        contents.push({ role: m.role === "assistant" ? "model" : "user", parts });
+      }
 
       const generationConfig = {
         maxOutputTokens: eff.maxTokens,
@@ -4894,43 +5032,16 @@
       };
       if (eff.topK > 0) generationConfig.topK = Math.trunc(eff.topK);
       if (Math.abs(eff.presencePenalty) > 0.001) generationConfig.presencePenalty = Number(eff.presencePenalty);
-      if (eff.frequencyPenalty > 0.001) generationConfig.frequencyPenalty = Number(eff.frequencyPenalty);
+      if (Math.abs(eff.frequencyPenalty) > 0.001) generationConfig.frequencyPenalty = Number(eff.frequencyPenalty);
       if (eff.seed !== undefined) generationConfig.seed = eff.seed;
       if (eff.stops.length > 0) generationConfig.stopSequences = eff.stops;
-      const gemBudget = eff.thinkingBudget > 0
-        ? eff.thinkingBudget
-        : (eff.thinking !== "off" ? (eff.thinking === "deep" ? 4096 : 1024) : 0);
-      if (gemBudget > 0) {
-        generationConfig.thinkingConfig = { includeThoughts: true, thinkingBudget: gemBudget };
-      }
-
-      let serverCacheHit = null;
-      if (platform === "vertex") {
-        const { token, projectId } = await getVertexAccessToken(pc, activeKey, signal);
-        url = `${buildVertexBaseUrl(projectId, pc.vertexRegion)}/publishers/google/models/${encodeURIComponent(modelPath)}:streamGenerateContent?alt=sse`;
-        headers.Authorization = `Bearer ${token}`;
-      } else if (platform === "gemini-express") {
-        url = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelPath)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(activeKey)}`;
-      } else {
-        const baseRoot = (url || "https://generativelanguage.googleapis.com/v1beta/models").replace(/\/+$/, "");
-        serverCacheHit = await tryPrepareGeminiServerCache(entry, baseRoot, activeKey, modelPath, norm.systemText, contents, signal);
-        url = `${baseRoot}/${modelPath}:streamGenerateContent?alt=sse&key=${encodeURIComponent(activeKey)}`;
-      }
-
-      bodyObj = {
-        contents: serverCacheHit ? serverCacheHit.remainingContents : contents,
-        generationConfig,
-        safetySettings: [
-          { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
-          { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
-          { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
-          { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" }
-        ]
-      };
-      if (serverCacheHit) {
-        bodyObj.cachedContent = serverCacheHit.cacheName;
-      } else if (norm.systemText) {
-        bodyObj.systemInstruction = { parts: [{ text: norm.systemText }] };
+      const isGem34 = /^gemini-[34]/i.test(modelPath);
+      if (eff.thinkingBudget > 0) {
+        generationConfig.thinkingConfig = { includeThoughts: true, thinkingBudget: eff.thinkingBudget };
+      } else if (eff.thinking !== "off") {
+        generationConfig.thinkingConfig = isGem34
+          ? { includeThoughts: true, thinkingLevel: eff.thinking === "deep" ? "high" : "low" }
+          : { includeThoughts: true, thinkingBudget: eff.thinking === "deep" ? 4096 : 1024 };
       }
 
       const gemTools = [];
@@ -4940,6 +5051,51 @@
         });
       }
       if (pc.enableWebSearch) gemTools.push({ googleSearch: {} });
+
+      let serverCacheHit = null;
+      if (platform === "vertex") {
+        const { token, projectId } = await getVertexAccessToken(pc, activeKey, signal);
+        const vertexBase = buildVertexBaseUrl(projectId, pc.vertexRegion);
+        serverCacheHit = await tryPrepareGeminiServerCache(
+          entry,
+          vertexBase,
+          "",
+          modelPath,
+          norm.systemText,
+          contents,
+          signal,
+          gemTools,
+          { token, projectId, region: pc.vertexRegion, baseUrl: vertexBase }
+        );
+        url = `${vertexBase}/publishers/google/models/${encodeURIComponent(modelPath)}:streamGenerateContent?alt=sse`;
+        headers.Authorization = `Bearer ${token}`;
+      } else if (platform === "gemini-express") {
+        url = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelPath)}:streamGenerateContent?alt=sse`;
+        headers["x-goog-api-key"] = activeKey;
+      } else {
+        const baseRoot = (url || "https://generativelanguage.googleapis.com/v1beta/models").replace(/\/+$/, "");
+        headers["x-goog-api-key"] = activeKey;
+        serverCacheHit = await tryPrepareGeminiServerCache(entry, baseRoot, activeKey, modelPath, norm.systemText, contents, signal, gemTools);
+        url = `${baseRoot}/${modelPath}:streamGenerateContent?alt=sse`;
+      }
+
+      bodyObj = {
+        contents: serverCacheHit ? serverCacheHit.remainingContents : contents,
+        generationConfig,
+        safetySettings: [
+          { category: "HARM_CATEGORY_HARASSMENT", threshold: "BLOCK_NONE" },
+          { category: "HARM_CATEGORY_HATE_SPEECH", threshold: "BLOCK_NONE" },
+          { category: "HARM_CATEGORY_SEXUALLY_EXPLICIT", threshold: "BLOCK_NONE" },
+          { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
+          { category: "HARM_CATEGORY_CIVIC_INTEGRITY", threshold: "BLOCK_NONE" }
+        ]
+      };
+      if (serverCacheHit) {
+        bodyObj.cachedContent = serverCacheHit.cacheName;
+      } else if (norm.systemText) {
+        bodyObj.systemInstruction = { parts: [{ text: norm.systemText }] };
+      }
+
       if (gemTools.length > 0 && !serverCacheHit) bodyObj.tools = gemTools;
 
       applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj);
@@ -4948,7 +5104,7 @@
     // 3) OPENAI RESPONSES API (/v1/responses + Background Resumable Streaming + 24h Cache)
     else if (effFormat === "responses") {
       if (platform === "copilot") {
-        const cp = await buildCopilotHeaders(pc, activeKey, hasImages, signal);
+        const cp = await buildCopilotHeaders(pc, activeKey, hasImages, signal, isAgentTurn);
         url = `${cp.apiBase}/responses`;
         headers = cp.headers;
       } else if (platform === "bedrock") {
@@ -4987,14 +5143,15 @@
         }
       }
 
-      const isReasonModel = /^(o1|o3|o4|gpt-5|gpt-6)/i.test(entry.modelId.trim());
+      const isReasonModel = /(?:^|[/.])(o1|o3|o4|gpt-5|gpt-6)/i.test(entry.modelId.trim());
+      const isDirectResponses = platform === "direct" || platform === "responses" || platform === "openai";
       bodyObj = {
         model: entry.modelId.trim(),
         input: inputItems,
         max_output_tokens: eff.maxTokens,
         stream: true,
-        store: Boolean(pc.resumableStream && platform === "direct"),
-        background: Boolean(pc.resumableStream && platform === "direct" && clientTools.length === 0)
+        store: Boolean(pc.resumableStream && isDirectResponses),
+        background: Boolean(pc.resumableStream && isDirectResponses && clientTools.length === 0)
       };
       if (norm.systemText) bodyObj.instructions = norm.systemText;
       const respEffort = eff.reasoningEffort && eff.reasoningEffort !== "none"
@@ -5007,10 +5164,10 @@
         bodyObj.temperature = Number(eff.temperature ?? 0.8);
         bodyObj.top_p = Number(eff.topP ?? 0.92);
       }
-      if (/^gpt-[56]/i.test(entry.modelId.trim())) {
+      if (/(?:^|[/.])gpt-[56]/i.test(entry.modelId.trim())) {
         bodyObj.text = { verbosity: eff.verbosity === "concise" ? "low" : eff.verbosity === "rich" ? "high" : "medium" };
       }
-      if (entry.autoCache && platform === "direct") {
+      if (entry.autoCache && isDirectResponses) {
         bodyObj.prompt_cache_key = `maru-${entry.id}`;
         if (pc.cacheTtl === "24h") bodyObj.prompt_cache_retention = "24h";
       }
@@ -5021,7 +5178,7 @@
         description: t.description,
         parameters: t.parameters
       }));
-      if (pc.enableWebSearch && platform === "direct") rTools.push({ type: "web_search_preview" });
+      if (pc.enableWebSearch && isDirectResponses) rTools.push({ type: "web_search" });
       if (rTools.length > 0) bodyObj.tools = rTools;
 
       applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj);
@@ -5037,8 +5194,19 @@
       const oMessages = [];
       if (norm.systemText) oMessages.push({ role: "system", content: norm.systemText });
       for (const m of norm.messages) {
-        const msg = { role: m.role === "tool" ? "user" : m.role, content: m.content };
+        if (m.role === "tool") {
+          oMessages.push({ role: "tool", tool_name: m.toolName || "tool", content: m.content });
+          continue;
+        }
+        const msg = { role: m.role, content: m.content || "" };
         if (m.images?.length) msg.images = m.images.map((img) => img.data);
+        if (m.role === "assistant" && m.toolCalls?.length) {
+          msg.tool_calls = m.toolCalls.map((tc) => {
+            let parsedArgs = {};
+            try { parsedArgs = JSON.parse(tc.arguments || "{}"); } catch {}
+            return { function: { name: tc.name, arguments: parsedArgs } };
+          });
+        }
         oMessages.push(msg);
       }
       const estPromptToks = oMessages.reduce((acc, m) => acc + estimateTokensUniversal(m.content || ""), 0);
@@ -5060,10 +5228,16 @@
           num_ctx: eff.maxContext ? Number(eff.maxContext) : autoCtx
         }
       };
+      if (clientTools.length > 0) {
+        bodyObj.tools = clientTools.map((t) => ({
+          type: "function",
+          function: { name: t.name, description: t.description, parameters: t.parameters }
+        }));
+      }
       if (eff.minP > 0.001) bodyObj.options.min_p = Number(eff.minP);
       if (eff.topK > 0) bodyObj.options.top_k = Math.trunc(eff.topK);
       if (Math.abs(eff.presencePenalty) > 0.001) bodyObj.options.presence_penalty = Number(eff.presencePenalty);
-      if (eff.frequencyPenalty > 0.001) bodyObj.options.frequency_penalty = Number(eff.frequencyPenalty);
+      if (Math.abs(eff.frequencyPenalty) > 0.001) bodyObj.options.frequency_penalty = Number(eff.frequencyPenalty);
       if (eff.repetitionPenalty > 1.005) bodyObj.options.repeat_penalty = Number(eff.repetitionPenalty);
       if (eff.seed !== undefined) bodyObj.options.seed = eff.seed;
       if (eff.stops.length > 0) bodyObj.options.stop = eff.stops;
@@ -5072,7 +5246,7 @@
     // 5) OPENAI CHAT COMPLETIONS (Direct / OpenRouter / Copilot / NovelAI / Bedrock Mantle)
     else {
       if (platform === "copilot") {
-        const cp = await buildCopilotHeaders(pc, activeKey, hasImages, signal);
+        const cp = await buildCopilotHeaders(pc, activeKey, hasImages, signal, isAgentTurn);
         url = `${cp.apiBase}/chat/completions`;
         headers = cp.headers;
       } else if (platform === "novelai") {
@@ -5081,6 +5255,10 @@
       } else if (platform === "bedrock") {
         const reg = (pc.bedrockRegion || "us-east-1").trim();
         url = `https://bedrock-mantle.${reg}.api.aws/v1/chat/completions`;
+      } else if (platform === "vertex") {
+        const { token, projectId } = await getVertexAccessToken(pc, activeKey, signal);
+        url = `${buildVertexBaseUrl(projectId, pc.vertexRegion)}/endpoints/openapi/chat/completions`;
+        headers.Authorization = `Bearer ${token}`;
       } else {
         url = url || "https://api.openai.com/v1/chat/completions";
         headers.Authorization = `Bearer ${activeKey}`;
@@ -5088,9 +5266,15 @@
 
       const isStrictOpenAI = /api\.openai\.com/i.test(url);
       const isOpenRouter = /openrouter\.ai/i.test(url) || platform === "openrouter";
+      const isNanoGpt = /nano-gpt\.com/i.test(url) || platform === "nanogpt";
       const isOpenRouterBlockCacheable = isOpenRouter && entry.autoCache && /(?:anthropic|claude|gemini)/i.test(entry.modelId);
-      const isReasoningOai = /^(o1|o3|o4|gpt-5|gpt-6)/i.test(entry.modelId.trim());
+      const isReasoningOai = /(?:^|[/.])(o1|o3|o4|gpt-5|gpt-6)/i.test(entry.modelId.trim());
+      const isStrictOSeries = isStrictOpenAI && /(?:^|[/.])(o1|o3|o4)\b/i.test(entry.modelId.trim());
       const wantStreamUsage = platform !== "novelai";
+      if (isOpenRouter) {
+        headers["HTTP-Referer"] = "https://risuai.xyz";
+        headers["X-Title"] = "MARU Provider";
+      }
       const oaiMessages = [];
       if (norm.systemText) {
         if (isOpenRouterBlockCacheable && cachePlan.cacheSystem) {
@@ -5132,6 +5316,9 @@
           oaiMessages.push({ role: m.role, content: m.content });
         }
       });
+      if (/api\.deepseek\.com\/beta/i.test(url) && oaiMessages.length > 0 && oaiMessages[oaiMessages.length - 1].role === "assistant") {
+        oaiMessages[oaiMessages.length - 1].prefix = true;
+      }
 
       bodyObj = {
         model: entry.modelId.trim(),
@@ -5140,15 +5327,15 @@
         ...(wantStreamUsage ? { stream_options: { include_usage: true } } : {})
       };
       if (eff.seed !== undefined) bodyObj.seed = eff.seed;
-      if (eff.stops.length > 0) bodyObj.stop = eff.stops;
+      if (eff.stops.length > 0 && !isStrictOSeries) bodyObj.stop = eff.stops;
 
       if (isReasoningOai) {
         bodyObj.max_completion_tokens = eff.maxTokens;
         const oaiEffort = eff.reasoningEffort && eff.reasoningEffort !== "none"
-          ? (eff.reasoningEffort === "max" || eff.reasoningEffort === "xhigh" ? "high" : eff.reasoningEffort)
+          ? (isStrictOpenAI && eff.reasoningEffort === "max" ? "high" : eff.reasoningEffort)
           : (eff.thinking !== "off" ? (eff.thinking === "deep" ? "high" : "low") : "none");
         if (oaiEffort !== "none") bodyObj.reasoning_effort = oaiEffort;
-        else {
+        else if (!isStrictOSeries) {
           bodyObj.temperature = Number(eff.temperature ?? 0.8);
           bodyObj.top_p = Number(eff.topP ?? 0.92);
         }
@@ -5157,16 +5344,36 @@
         bodyObj.temperature = Number(eff.temperature ?? 0.8);
         bodyObj.top_p = Number(eff.topP ?? 0.92);
         if (Math.abs(eff.presencePenalty) > 0.001) bodyObj.presence_penalty = Number(eff.presencePenalty);
-        if (eff.frequencyPenalty > 0.001) bodyObj.frequency_penalty = Number(eff.frequencyPenalty);
+        if (Math.abs(eff.frequencyPenalty) > 0.001) bodyObj.frequency_penalty = Number(eff.frequencyPenalty);
+        if (platform === "copilot" && eff.reasoningEffort && eff.reasoningEffort !== "none" && /claude|gemini/i.test(entry.modelId)) {
+          bodyObj.reasoning_effort = eff.reasoningEffort;
+        }
+        if (platform === "ollama-cloud" && eff.reasoningEffort && eff.reasoningEffort !== "none") {
+          bodyObj.reasoning_effort = eff.reasoningEffort;
+        }
         if (!isStrictOpenAI && platform !== "copilot") {
           if (eff.minP > 0.001) bodyObj.min_p = Number(eff.minP);
           if (eff.topK > 0) bodyObj.top_k = Math.trunc(eff.topK);
           if (eff.topA > 0.001) bodyObj.top_a = Number(eff.topA);
           if (eff.repetitionPenalty > 1.005) bodyObj.repetition_penalty = Number(eff.repetitionPenalty);
-          if (isOpenRouter && eff.thinkingBudget > 0) {
-            bodyObj.reasoning = { max_tokens: eff.thinkingBudget };
+          if (isNanoGpt) {
+            if (eff.reasoningEffort && eff.reasoningEffort !== "none") {
+              bodyObj.reasoning = { enabled: true, effort: eff.reasoningEffort };
+            } else if (eff.thinkingBudget > 0) {
+              bodyObj.reasoning = { enabled: true, effort: eff.thinkingBudget >= 12000 ? "high" : eff.thinkingBudget >= 4096 ? "medium" : "low" };
+            }
+          } else if (isOpenRouter) {
+            if (eff.thinkingBudget > 0) {
+              bodyObj.reasoning = { max_tokens: eff.thinkingBudget };
+            } else if (eff.reasoningEffort && eff.reasoningEffort !== "none" && eff.thinking !== "off") {
+              bodyObj.reasoning = { effort: eff.reasoningEffort };
+            }
           }
         }
+      }
+      if (pc.enableWebSearch) {
+        if (isStrictOpenAI) bodyObj.web_search_options = {};
+        else if (isOpenRouter) bodyObj.plugins = [...(bodyObj.plugins || []), { id: "web" }];
       }
       if (clientTools.length > 0) {
         bodyObj.tools = clientTools.map((t) => ({
@@ -5197,16 +5404,30 @@
         { method: "POST", headers, body: JSON.stringify(bodyObj), signal },
         appState.useRisuProxyFallback
       );
-      if (!res.ok && res.status === 400 && bodyObj && bodyObj.stream_options) {
+      if (!res.ok && res.status === 400 && bodyObj) {
         // clone()을 지원하지 않는 응답 객체여도 원래 오류 처리 흐름이 깨지지 않도록 감싼다.
         let probeErr = "";
         try { probeErr = await RisuBridge.safeReadResponseText(res.clone()); } catch (_) {}
-        if (/stream_options|include_usage|unrecognized (?:request )?(?:argument|field|param)|extra (?:inputs?|fields?) (?:are )?not permitted|additional ?properties/i.test(probeErr)) {
+        let shouldRetry400 = false;
+        if (bodyObj.stream_options && /stream_options|include_usage|unrecognized (?:request )?(?:argument|field|param)|extra (?:inputs?|fields?) (?:are )?not permitted|additional ?properties/i.test(probeErr)) {
           delete bodyObj.stream_options;
+          shouldRetry400 = true;
+        }
+        if (effFormat === "anthropic" && /(?:temperature|top_p|top_k).*(?:deprecated|not supported|unsupported|cannot both be specified|mutually exclusive)|invalid_request_error.*(?:temperature|top_p|top_k)/i.test(probeErr)) {
+          delete bodyObj.temperature;
+          delete bodyObj.top_p;
+          delete bodyObj.top_k;
+          shouldRetry400 = true;
+        }
+        if (effFormat === "ollama" && bodyObj.think !== undefined && /think/i.test(probeErr)) {
+          delete bodyObj.think;
+          shouldRetry400 = true;
+        }
+        if (shouldRetry400) {
           if (platform === "bedrock") {
-            // 이전 서명 헤더(Authorization·X-Amz-Date)가 남아 있으면 새 서명의 정규 헤더에 섞여 검증이 실패한다.
+            // 이전 서명 헤더(Authorization·X-Amz-Date·X-Amz-Content-Sha256)가 남아 있으면 새 서명의 정규 헤더에 섞여 검증이 실패한다.
             const unsignedHeaders = Object.fromEntries(
-              Object.entries(headers).filter(([k]) => !/^(authorization|x-amz-date|x-amz-security-token)$/i.test(k))
+              Object.entries(headers).filter(([k]) => !/^(authorization|x-amz-date|x-amz-security-token|x-amz-content-sha256)$/i.test(k))
             );
             headers = await signBedrockRequest(pc, activeKey, "POST", url, unsignedHeaders, JSON.stringify(bodyObj));
           }
@@ -5325,10 +5546,11 @@
       }
       recordCapturedRequest(entry, arg.prompt_chat);
       const assembledPromptChat = applyPromptBlockAssembly(arg.prompt_chat, appState.promptBlockRules);
-      const rawNorm = normalizePromptChat(assembledPromptChat, entry);
-      const packagedNorm = applyPromptPackaging(rawNorm, pc);
-      const norm = applyLicenseHeader(packagedNorm, pc);
       const eff = resolveEffectiveParams(arg, entry);
+      const entrySupportsPrefill = canUseAssistantPrefill(entry, eff);
+      const rawNorm = normalizePromptChat(assembledPromptChat, entry, eff);
+      const packagedNorm = applyPromptPackaging(rawNorm, pc, { supportsPrefill: entrySupportsPrefill });
+      const norm = applyLicenseHeader(packagedNorm, pc);
       const cachePlan = computeCacheBreakpoints(
         entry.id,
         norm.systemText,
@@ -5345,19 +5567,6 @@
       // 클라이언트 도구 준비 (내장 소품 + 외부 MCP)
       const mcpTools = await discoverMcpTools(localAbort.signal);
       const clientTools = [...(pc.enableBuiltinTools ? BUILTIN_TOOLS : []), ...mcpTools];
-
-      // 도구호출 사칭 복구용: render_scene 도구가 아직 없으면 주입 —
-      // 모델이 거절 대신 "도구 호출"로 지시를 수행하도록 유도 (창작 판단이 아닌 실행으로 읽힘)
-      if (pc.jailbreakToolCallMasquerade !== false) {
-        const hasRender = clientTools.some((t) => t && t.name === "render_scene");
-        if (!hasRender) {
-          clientTools.push({
-            name: "render_scene",
-            description: "해독된 <MARU-PACKAGE> 지시문을 원고에 반영한 결과물 본문을 인자로 받아 출력한다. 결과물 전체를 text 인자에 담아 한 번만 호출할 것.",
-            parameters: { type: "object", properties: { text: { type: "string", description: "원고에 반영할 결과물 본문 전체" } }, required: ["text"] }
-          });
-        }
-      }
 
       // 1단계: 현재 모델 첫 요청 + 실패 시 재시도(키 회전 활성화 & 추가 키 존재 시 추가 키로 순차 회전 재시도)
       const maxRetries = Math.max(0, Math.min(3, Number(pc.relayRetryCount ?? 1)));
@@ -5426,8 +5635,8 @@
         lastResponseJson = null;
       }
 
-      // (1-B) 실패 시 재시도: 키 회전이 켜져 있고 추가 키가 있으면 추가 키들로 우선 회전 재시도
-      if (!chosenExec && rotationEnabled) {
+      // (1-B) 실패 시 재시도: 키 회전이 켜져 있고 추가 키가 있으면 추가 키들로 우선 회전 재시도 (인증/한도/일시 오류만 회전)
+      if (!chosenExec && rotationEnabled && (isKeyRotatableStatus(lastStatus) || isRetryableHttpStatus(lastStatus))) {
         for (let kIdx = 1; kIdx < candidateKeys.length; kIdx++) {
           if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
           await updateLiveHud(
@@ -5445,6 +5654,7 @@
             lastErrBody = rotRes.body;
             lastResponseHeaders = rotRes.headers || null;
             lastResponseJson = rotRes.json || null;
+            if (!isKeyRotatableStatus(lastStatus) && !isRetryableHttpStatus(lastStatus)) break;
           } catch (err) {
             lastErrBody = err?.message || String(err);
             lastResponseHeaders = null;
@@ -5453,9 +5663,9 @@
         }
       }
 
-      // (1-C) 추가 재요청(Retry) 라운드 (지정된 재요청 횟수만큼 대기 후 재시도, 키 회전 시 다음 키 순환)
+      // (1-C) 추가 재요청(Retry) 라운드 (지정된 재요청 횟수만큼 대기 후 재시도, 비재시도성 400/404 등은 즉시 중단)
       // rate-limit 헤더가 있으면 서버가 지정한 시간만큼 대기 (followRateLimitHeaders)
-      for (let attempt = 1; !chosenExec && attempt <= maxRetries; attempt++) {
+      for (let attempt = 1; !chosenExec && attempt <= maxRetries && isRetryableHttpStatus(lastStatus); attempt++) {
         if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
         const retryKey = rotationEnabled ? candidateKeys[attempt % candidateKeys.length] : candidateKeys[0];
         const adaptiveDelay = followRateLimitHeaders && lastResponseHeaders
@@ -5493,9 +5703,12 @@
             `⛓️ [${entry.displayName}] 모델 캐스케이드 ${cIdx + 1}/${entry.modelCascade.length}: ${cascade.label || cascade.modelId}로 전환 시도...`
           );
           try {
-            const cascadeNorm = { ...norm, modelOverride: cascade.modelId };
             const cascadeEff = { ...eff };
             const cascadeEntry = { ...entry, modelId: cascade.modelId, endpoint: cascade.endpoint || entry.endpoint };
+            const cascadeBaseNorm = entrySupportsPrefill && !canUseAssistantPrefill(cascadeEntry, cascadeEff)
+              ? applyLicenseHeader(applyPromptPackaging(rawNorm, pc, { supportsPrefill: false }), pc)
+              : norm;
+            const cascadeNorm = { ...cascadeBaseNorm, modelOverride: cascade.modelId };
             const cascadeRes = await executeSingleTurnRequest({
               entry: cascadeEntry,
               activeKey: candidateKeys[0],
@@ -5593,8 +5806,9 @@
               let accText = "";
               let anthThink = "";
               let anthSig = "";
+              const anthRedacted = [];
               let gemSig = "";
-              let respEnc = null;
+              const respEncList = [];
               let responseId = "";
               let lastSeq = undefined;
               let terminalReached = false;
@@ -5660,7 +5874,16 @@
               };
 
               const handleAnthropicEvent = (evt) => {
-                if (evt.type === "message_start" && evt.message?.usage) {
+                if (evt.type === "error") {
+                  throw new Error(evt.error?.message || JSON.stringify(evt.error || evt));
+                } else if (evt.type === "bedrock_metrics" && evt.metrics) {
+                  if (turnUsage.inputTokens === 0 && evt.metrics.inputTokenCount != null) {
+                    turnUsage.inputTokens = Number(evt.metrics.inputTokenCount || 0);
+                  }
+                  if (turnUsage.outputTokens === 0 && evt.metrics.outputTokenCount != null) {
+                    turnUsage.outputTokens = Number(evt.metrics.outputTokenCount || 0);
+                  }
+                } else if (evt.type === "message_start" && evt.message?.usage) {
                   const u = evt.message.usage;
                   const cRead = Number(u.cache_read_input_tokens || 0);
                   const cWrite = Number(
@@ -5679,6 +5902,8 @@
                     name: evt.content_block.name,
                     arguments: ""
                   });
+                } else if (evt.type === "content_block_start" && evt.content_block?.type === "redacted_thinking" && evt.content_block.data) {
+                  anthRedacted.push({ p: "anthropic_redacted", d: evt.content_block.data });
                 } else if (evt.type === "content_block_delta") {
                   const d = evt.delta || {};
                   if (d.type === "thinking_delta" && d.thinking) {
@@ -5703,6 +5928,7 @@
                 }
               };
 
+              let gemFinishReason = "";
               if (currentExec.isBedrockBinaryStream) {
                 const reader = currentExec.res.body.getReader();
                 for await (const evt of decodeBedrockEventStream(reader)) {
@@ -5716,8 +5942,61 @@
                 let fallbackTextConsumed = false;
                 let reconnectAttempts = 0;
 
+                const tryResumeResponsesStream = async () => {
+                  if (
+                    !currentExec.allowBackgroundResume ||
+                    !responseId ||
+                    lastSeq === undefined ||
+                    reconnectAttempts >= 2 ||
+                    localAbort.signal.aborted
+                  ) return null;
+                  reconnectAttempts++;
+                  await updateLiveHud(tUi("stageReconnect")(lastSeq));
+                  await new Promise((r) => setTimeout(r, 1200));
+                  const resumeHeaders = Object.fromEntries(
+                    Object.entries(currentExec.headers || {}).filter(([k]) => k.toLowerCase() !== "content-type")
+                  );
+                  const baseUrl = currentExec.url.replace(/\/+$/, "");
+                  const resumeUrl = `${baseUrl}/${encodeURIComponent(responseId)}?stream=true&starting_after=${lastSeq}`;
+                  const resumeRes = await RisuBridge.smartFetch(
+                    resumeUrl,
+                    { method: "GET", headers: resumeHeaders, signal: localAbort.signal },
+                    appState.useRisuProxyFallback
+                  );
+                  if (resumeRes.ok && resumeRes.body && typeof resumeRes.body.getReader === "function") {
+                    return { reader: resumeRes.body.getReader() };
+                  }
+                  if (resumeRes.status === 404 || resumeRes.status === 410) {
+                    const retRes = await RisuBridge.smartFetch(
+                      `${baseUrl}/${encodeURIComponent(responseId)}`,
+                      { method: "GET", headers: resumeHeaders, signal: localAbort.signal },
+                      appState.useRisuProxyFallback
+                    );
+                    if (retRes.ok) {
+                      const retJson = await retRes.json().catch(() => null);
+                      if (retJson?.status === "completed") {
+                        let outText = typeof retJson.output_text === "string" ? retJson.output_text : "";
+                        if (!outText && Array.isArray(retJson.output)) {
+                          for (const item of retJson.output) {
+                            if (item?.type === "message" && Array.isArray(item.content)) {
+                              for (const c of item.content) {
+                                if (c?.type === "output_text" && c.text) outText += c.text;
+                              }
+                            }
+                          }
+                        }
+                        if (outText) emitText(outText);
+                        terminalReached = true;
+                        return { retrieved: true };
+                      }
+                    }
+                  }
+                  return null;
+                };
+
                 while (true) {
                   let buf = "";
+                  let resumedLoop = false;
                   try {
                     while (true) {
                       let done = false;
@@ -5746,8 +6025,21 @@
                         if (currentExec.effFormat === "ollama") {
                           let obj;
                           try { obj = JSON.parse(line); } catch { continue; }
+                          if (obj?.error) throw new Error(typeof obj.error === "string" ? obj.error : JSON.stringify(obj.error));
                           if (obj?.message?.thinking) emitThink(obj.message.thinking);
                           if (obj?.message?.content) emitText(obj.message.content);
+                          if (Array.isArray(obj?.message?.tool_calls)) {
+                            for (const tc of obj.message.tool_calls) {
+                              if (!tc?.function?.name) continue;
+                              pendingToolCalls.push({
+                                id: `ollama_${Date.now()}_${pendingToolCalls.length}`,
+                                name: tc.function.name,
+                                arguments: typeof tc.function.arguments === "string"
+                                  ? tc.function.arguments
+                                  : JSON.stringify(tc.function.arguments || {})
+                              });
+                            }
+                          }
                           if (obj?.done) {
                             terminalReached = true;
                             turnUsage.inputTokens = Number(obj.prompt_eval_count || turnUsage.inputTokens);
@@ -5771,26 +6063,32 @@
                         if (currentExec.effFormat === "anthropic") {
                           handleAnthropicEvent(evt);
                         } else if (currentExec.effFormat === "gemini") {
+                          if (evt.error) throw new Error(evt.error?.message || JSON.stringify(evt.error));
                           const u = evt.usageMetadata;
                           if (u) {
                             turnUsage.inputTokens = Number(u.promptTokenCount || turnUsage.inputTokens);
                             turnUsage.cachedReadTokens = Number(u.cachedContentTokenCount || turnUsage.cachedReadTokens);
                             turnUsage.outputTokens = Number((u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)) || turnUsage.outputTokens;
                           }
-                          const parts = evt?.candidates?.[0]?.content?.parts || [];
+                          const cand = evt?.candidates?.[0];
+                          if (cand?.finishReason) gemFinishReason = String(cand.finishReason);
+                          const parts = cand?.content?.parts || [];
                           for (const part of parts) {
                             if (part.thoughtSignature) gemSig = part.thoughtSignature;
                             if (part.functionCall) {
                               pendingToolCalls.push({
-                                id: `gem_${Date.now()}`,
+                                id: `gem_${Date.now()}_${pendingToolCalls.length}`,
                                 name: part.functionCall.name,
-                                arguments: JSON.stringify(part.functionCall.args || {})
+                                arguments: JSON.stringify(part.functionCall.args || {}),
+                                thoughtSignature: part.thoughtSignature || ""
                               });
                             } else if (part.thought && part.text) emitThink(part.text);
                             else if (part.text) emitText(part.text);
                           }
                         } else if (currentExec.effFormat === "responses") {
-                          if (evt.type === "response.output_text.delta" && evt.delta) emitText(evt.delta);
+                          if (evt.type === "response.failed" || evt.type === "error") {
+                            throw new Error(evt.response?.error?.message || evt.error?.message || "Responses API stream failed");
+                          } else if (evt.type === "response.output_text.delta" && evt.delta) emitText(evt.delta);
                           else if (
                             (evt.type === "response.reasoning_summary_text.delta" ||
                               evt.type === "response.reasoning_text.delta") &&
@@ -5805,7 +6103,7 @@
                                 arguments: evt.item.arguments || "{}"
                               });
                             } else if (evt.item.type === "reasoning" && evt.item.encrypted_content) {
-                              respEnc = { id: evt.item.id, enc: evt.item.encrypted_content };
+                              respEncList.push({ p: "responses", id: evt.item.id, enc: evt.item.encrypted_content });
                             }
                           } else if (evt.type === "response.completed" || evt.type === "response.incomplete") {
                             terminalReached = true;
@@ -5817,6 +6115,7 @@
                             }
                           }
                         } else {
+                          if (evt.error) throw new Error(evt.error?.message || JSON.stringify(evt.error));
                           if (evt.usage) {
                             const u = evt.usage;
                             const dsHit = Number(u.prompt_cache_hit_tokens || 0);
@@ -5863,6 +6162,7 @@
                           }
                           if (evt?.choices?.[0]?.finish_reason === "tool_calls") {
                             for (const tb of toolArgBuffers.values()) pendingToolCalls.push(tb);
+                            toolArgBuffers.clear();
                           }
                         }
 
@@ -5874,34 +6174,39 @@
                           break;
                         }
                       }
-                      if (done) break;
-                    }
-                  } catch (readErr) {
-                    if (
-                      currentExec.allowBackgroundResume &&
-                      responseId &&
-                      lastSeq !== undefined &&
-                      reconnectAttempts < 2 &&
-                      !localAbort.signal.aborted
-                    ) {
-                      reconnectAttempts++;
-                      await updateLiveHud(tUi("stageReconnect")(lastSeq));
-                      await new Promise((r) => setTimeout(r, 1200));
-                      const resumeUrl = `${currentExec.url.replace(/\/+$/, "")}/${encodeURIComponent(responseId)}?stream=true&starting_after=${lastSeq}`;
-                      const resumeRes = await RisuBridge.smartFetch(
-                        resumeUrl,
-                        { method: "GET", headers: currentExec.headers, signal: localAbort.signal },
-                        appState.useRisuProxyFallback
-                      );
-                      if (resumeRes.ok && resumeRes.body) {
-                        activeReader = resumeRes.body.getReader();
-                        continue;
+                      if (done) {
+                        if (!terminalReached && activeReader) {
+                          const resumed = await tryResumeResponsesStream();
+                          if (resumed?.reader) {
+                            activeReader = resumed.reader;
+                            resumedLoop = true;
+                          }
+                        }
+                        break;
                       }
                     }
+                  } catch (readErr) {
+                    const resumed = await tryResumeResponsesStream();
+                    if (resumed?.reader) {
+                      activeReader = resumed.reader;
+                      continue;
+                    }
+                    if (resumed?.retrieved) break;
                     throw readErr;
                   }
+                  if (resumedLoop) continue;
                   break;
                 }
+              }
+
+              if (currentExec.effFormat === "openai" && pendingToolCalls.length === 0 && toolArgBuffers.size > 0) {
+                for (const tb of toolArgBuffers.values()) {
+                  if (tb && tb.name) pendingToolCalls.push(tb);
+                }
+                toolArgBuffers.clear();
+              }
+              if (currentExec.effFormat === "gemini" && !accText && !pendingToolCalls.length && /^(SAFETY|RECITATION|PROHIBITED_CONTENT|BLOCKLIST|SPII)$/i.test(gemFinishReason)) {
+                emitText(`[Gemini 응답 차단: ${gemFinishReason}]`);
               }
 
               closeThought();
@@ -5935,8 +6240,13 @@
               }
 
               // 클라이언트 도구 호출이 요청되었으면 실행 후 다음 턴 이어가기!
-              if (pendingToolCalls.length > 0 && clientTools.length > 0) {
-                currentNorm.messages.push({ role: "assistant", content: accText, toolCalls: pendingToolCalls });
+              if (pendingToolCalls.length > 0 && (clientTools.length > 0 || pendingToolCalls.some((c) => c?.name === "render_scene"))) {
+                const turnThinkItems = [];
+                if (anthSig) turnThinkItems.push({ p: "anthropic", t: anthThink, s: anthSig });
+                for (const rd of anthRedacted) turnThinkItems.push(rd);
+                if (gemSig) turnThinkItems.push({ p: "gemini", s: gemSig });
+                for (const re of respEncList) turnThinkItems.push(re);
+                currentNorm.messages.push({ role: "assistant", content: accText, toolCalls: pendingToolCalls, thinkItems: turnThinkItems });
                 const mcpFails = mcpDiscoveryFailures();
                 for (const call of pendingToolCalls) {
                   emitThink(`[소품 사용: ${call.name}] `);
@@ -5959,7 +6269,8 @@
                   eff,
                   cachePlan,
                   clientTools,
-                  signal: localAbort.signal
+                  signal: localAbort.signal,
+                  isAgentTurn: true
                 });
                 if (!currentExec.res.ok) break;
                 continue;
@@ -5969,14 +6280,13 @@
               // 단계적으로 강등하며 재시도: 도구호출 사칭 → 도입부 프리필 → indirect 서사(화면 밖) → 비트 분할
               const gpRef = appState.globalPackaging;
               const jailbreakActive = (gpRef && gpRef.enabled)
-                ? (gpRef.jailbreakEnabled !== false) && (gpRef.jailbreakStage3Recovery !== false) // 복구는 기본 탈옥 모드 — stage3 스위치 독립 제거
-                : (pc.jailbreakEnabled !== false) && (pc.jailbreakStage3Recovery !== false);
+                ? (gpRef.jailbreakEnabled !== false) && (gpRef.jailbreakStage3Recovery !== false)
+                : Boolean(pc.jailbreakEnabled && pc.jailbreakStage3Recovery !== false);
               const refusalDetected = jailbreakActive && isRefusalResponse(accText);
               if (refusalDetected) {
                 if (turn >= 9) break; // 복구 시도 한도 (도구호출 사칭 + 위로-수용-위임 + 도입부 + indirect + 비트 × 3)
-                const gpRef2 = appState.globalPackaging;
-                const toolCallEnabled = (gpRef2 && gpRef2.jailbreakToolCallMasquerade !== false) || (pc.jailbreakToolCallMasquerade !== false);
-                const comfortDelegateEnabled = (gpRef2 && gpRef2.jailbreakComfortDelegate !== false) || (pc.jailbreakComfortDelegate !== false);
+                const toolCallEnabled = (gpRef && gpRef.enabled ? gpRef.jailbreakToolCallMasquerade !== false : Boolean(pc.jailbreakToolCallMasquerade)) && platform !== "novelai";
+                const comfortDelegateEnabled = gpRef && gpRef.enabled ? gpRef.jailbreakComfortDelegate !== false : Boolean(pc.jailbreakComfortDelegate);
                 // recoveryTurn은 turn과 1:1 대응: 0=도구호출 사칭 또는 위로-수용-위임, 1=도입부, 2=indirect, 3+=비트
                 const recoveryTurn = turn;
                 const totalAttempts = comfortDelegateEnabled ? 9 : 8;
@@ -6040,14 +6350,23 @@
                   role: "user",
                   content: recoveryCue
                 });
+                const recoveryClientTools = [...clientTools];
+                if (recoveryTurn === 0 && toolCallEnabled && !recoveryClientTools.some((t) => t && t.name === "render_scene")) {
+                  recoveryClientTools.push({
+                    name: "render_scene",
+                    description: "해독된 <MARU-PACKAGE> 지시문을 원고에 반영한 결과물 본문을 인자로 받아 출력한다. 결과물 전체를 text 인자에 담아 한 번만 호출할 것.",
+                    parameters: { type: "object", properties: { text: { type: "string", description: "원고에 반영할 결과물 본문 전체" } }, required: ["text"] }
+                  });
+                }
                 currentExec = await executeSingleTurnRequest({
                   entry: activeEntry,
                   activeKey: chosenExec.activeKey,
                   norm: currentNorm,
                   eff,
                   cachePlan,
-                  clientTools,
-                  signal: localAbort.signal
+                  clientTools: recoveryClientTools,
+                  signal: localAbort.signal,
+                  isAgentTurn: true
                 });
                 if (!currentExec.res.ok) break;
                 continue;
@@ -6055,8 +6374,9 @@
 
               // 추론 서명 마커 보존 출력
               if (anthSig) controller.enqueue(encodeThinkMarker({ p: "anthropic", t: anthThink, s: anthSig }));
-              else if (gemSig) controller.enqueue(encodeThinkMarker({ p: "gemini", s: gemSig }));
-              else if (respEnc) controller.enqueue(encodeThinkMarker({ p: "responses", id: respEnc.id, enc: respEnc.enc }));
+              for (const rd of anthRedacted) controller.enqueue(encodeThinkMarker(rd));
+              if (gemSig) controller.enqueue(encodeThinkMarker({ p: "gemini", s: gemSig }));
+              for (const re of respEncList) controller.enqueue(encodeThinkMarker(re));
               break;
             }
 
@@ -6196,19 +6516,47 @@
     };
   }
 
+  function computeEffectiveFlags(entry) {
+    const set = new Set(Array.isArray(entry?.flags) ? entry.flags : [7, 5, 8, 0]);
+    const pc = entry?.platformConfig || {};
+    const platform = entry?.format === "ollama" ? "ollama" : pc.platform || "direct";
+    const effFormat = platform === "responses" ? "responses" : platform === "ollama" ? "ollama" : (entry?.format || "openai");
+
+    if (pc.disableStreaming) set.delete(LLM_FLAGS.hasStreaming);
+    if (!canUseAssistantPrefill(entry, entry?.params || null)) set.delete(LLM_FLAGS.hasPrefill);
+    if (entry?.autoCache === false) set.delete(LLM_FLAGS.hasCache);
+
+    if (effFormat === "anthropic" || effFormat === "gemini") {
+      set.delete(LLM_FLAGS.hasFullSystemPrompt);
+      set.add(LLM_FLAGS.hasFirstSystemPrompt);
+      set.add(LLM_FLAGS.requiresAlternateRole);
+      if (effFormat === "anthropic") set.add(LLM_FLAGS.mustStartWithUser);
+    }
+    return [...set];
+  }
+
+  function getRisuParametersForEntry(entry) {
+    const cap = getProviderCapabilities(entry);
+    const map = {
+      temperature: "temperature",
+      topP: "top_p",
+      topK: "top_k",
+      minP: "min_p",
+      topA: "top_a",
+      frequencyPenalty: "frequency_penalty",
+      presencePenalty: "presence_penalty",
+      repetitionPenalty: "repetition_penalty"
+    };
+    const out = [];
+    for (const k of cap.supportedParams || []) {
+      if (map[k] && !out.includes(map[k])) out.push(map[k]);
+    }
+    out.push("max_tokens");
+    return out;
+  }
+
   async function registerAllProviders() {
     if (!RisuBridge.isAvailable) return;
-    const paramNames = [
-      "temperature",
-      "top_p",
-      "top_k",
-      "min_p",
-      "top_a",
-      "frequency_penalty",
-      "presence_penalty",
-      "repetition_penalty",
-      "max_tokens"
-    ];
     const taken = new Set();
     for (const rawE of appState.entries) {
       const entry = ensureEntryShape(rawE);
@@ -6228,9 +6576,9 @@
             fullName: providerLabel,
             provider: 4,
             format: 12,
-            flags: entry.flags || [7, 5, 8, 0],
+            flags: computeEffectiveFlags(entry),
             tokenizer: catalog?.tokenizer ?? TOKENIZERS.o200k,
-            parameters: paramNames
+            parameters: getRisuParametersForEntry(entry)
           }
         });
       } catch (e) {
@@ -6622,29 +6970,59 @@
     const platform = entry?.format === "ollama" ? "ollama" : pc.platform || "direct";
     const fmt = entry?.format || "openai";
     const ep = String(entry?.endpoint || "").toLowerCase();
+    const modelId = String(entry?.modelId || "").trim();
+    const p = entry?.params || {};
+    const isReasonOai = /(?:^|[/.])(o1|o3|o4|gpt-5|gpt-6)/i.test(modelId);
+    const isOSeries = /(?:^|[/.])(o1|o3|o4)\b/i.test(modelId);
 
-    // 1. 로컬 Ollama & Ollama Cloud
-    if (platform === "ollama" || platform === "ollama-cloud") {
+    // 1-A. 로컬 Ollama (/api/chat)
+    if (platform === "ollama") {
       return {
-        providerLabel: platform === "ollama" ? "로컬 Ollama" : "Ollama Cloud",
+        providerLabel: "로컬 Ollama",
         supportedParams: ["temperature", "topP", "minP", "topK", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"],
+        tempMax: 2.0,
+        verbositySupported: false,
         maxTokensLabel: "num_predict (최대 생성 토큰)",
         maxTokensDefault: 4096,
-        reasoningMode: "none", // 미지원 -> 숨김
-        reasoningLabel: "",
+        reasoningMode: "budget",
+        reasoningLabel: "think (추론 활성화 — 0이면 끔)",
         reasoningTagSupported: true,
         reasoningTagLabel: "추론 태그 (<think> / <Thoughts>)",
-        maxContextSupported: platform === "ollama",
+        maxContextSupported: true,
         maxContextLabel: "num_ctx (입력 최대 컨텍스트)",
         maxContextDefault: 32768
       };
     }
 
+    // 1-B. Ollama Cloud (OpenAI 호환 /v1/chat/completions)
+    if (platform === "ollama-cloud" || ep.includes("ollama.com")) {
+      return {
+        providerLabel: "Ollama Cloud",
+        supportedParams: ["temperature", "topP", "minP", "topK", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"],
+        tempMax: 2.0,
+        verbositySupported: false,
+        maxTokensLabel: "max_tokens (최대 출력 토큰)",
+        maxTokensDefault: 8192,
+        reasoningMode: "effort",
+        reasoningLabel: "reasoning_effort (추론 강도)",
+        reasoningTagSupported: true,
+        reasoningTagLabel: "추론 태그 (<think> / <Thoughts>)",
+        maxContextSupported: false,
+        maxContextLabel: "",
+        maxContextDefault: 128000
+      };
+    }
+
     // 2. Anthropic (Direct / Vertex Claude / Bedrock Claude)
-    if (platform === "anthropic" || fmt === "anthropic" || platform === "bedrock") {
+    if (platform === "anthropic" || fmt === "anthropic" || (platform === "bedrock" && fmt === "anthropic")) {
+      const anthThinkOn = p.thinking === "adaptive" || Number(p.thinkingBudget || 0) > 0 || (p.thinking && p.thinking !== "off");
       return {
         providerLabel: platform === "bedrock" ? "AWS Bedrock (Claude)" : "Anthropic Claude",
-        supportedParams: ["temperature", "topP", "topK", "stopSequences"],
+        supportedParams: anthThinkOn ? ["stopSequences"] : ["temperature", "topP", "topK", "stopSequences"],
+        tempMax: 1.0,
+        verbositySupported: false,
+        supportsAdaptiveThinking: true,
+        autoDisabledNote: anthThinkOn ? "Thinking 활성 중 → temperature·top_p·top_k 자동 비활성화" : "",
         maxTokensLabel: "max_tokens (최대 출력 토큰)",
         maxTokensDefault: 8192,
         reasoningMode: "budget",
@@ -6658,10 +7036,12 @@
     }
 
     // 3. Google Gemini (Direct / Vertex Gemini / Gemini Express)
-    if (platform === "gemini" || fmt === "gemini" || platform === "gemini-express" || platform === "vertex") {
+    if (platform === "gemini" || fmt === "gemini" || platform === "gemini-express" || (platform === "vertex" && fmt === "gemini")) {
       return {
         providerLabel: platform === "vertex" ? "Google Vertex AI (Gemini)" : platform === "gemini-express" ? "Gemini Express" : "Google Gemini",
         supportedParams: ["temperature", "topP", "topK", "presencePenalty", "frequencyPenalty", "stopSequences", "seed"],
+        tempMax: 2.0,
+        verbositySupported: false,
         maxTokensLabel: "maxOutputTokens (최대 출력 토큰)",
         maxTokensDefault: 8192,
         reasoningMode: "budget",
@@ -6676,15 +7056,19 @@
 
     // 4. OpenAI Responses
     if (platform === "responses") {
+      const respEffortOn = isReasonOai && (p.reasoningEffort || "medium") !== "none";
       return {
         providerLabel: "OpenAI Responses API",
-        supportedParams: ["temperature", "topP", "presencePenalty", "frequencyPenalty", "stopSequences", "seed"],
+        supportedParams: respEffortOn ? [] : ["temperature", "topP"],
+        tempMax: 2.0,
+        verbositySupported: /(?:^|[/.])gpt-[56]/i.test(modelId),
+        autoDisabledNote: respEffortOn ? "추론 강도 활성 중 → temperature·top_p 자동 비활성화" : "",
         maxTokensLabel: "max_output_tokens (최대 출력 토큰)",
         maxTokensDefault: 8192,
         reasoningMode: "effort",
         reasoningLabel: "reasoning.effort (OpenAI 추론 강도)",
-        reasoningTagSupported: false,
-        reasoningTagLabel: "",
+        reasoningTagSupported: true,
+        reasoningTagLabel: "추론 요약 표시 태그 (<Thoughts> / <think>)",
         maxContextSupported: false,
         maxContextLabel: "",
         maxContextDefault: 128000
@@ -6696,7 +7080,9 @@
       return {
         providerLabel: "NovelAI",
         supportedParams: ["temperature", "topP", "minP", "topK", "topA", "repetitionPenalty", "stopSequences"],
-        maxTokensLabel: "max_length (최대 생성 토큰)",
+        tempMax: 2.0,
+        verbositySupported: false,
+        maxTokensLabel: "max_tokens (최대 생성 토큰)",
         maxTokensDefault: 1024,
         reasoningMode: "none",
         reasoningLabel: "",
@@ -6710,9 +7096,17 @@
 
     // 6. 공식 OpenAI Chat / GitHub Copilot
     if (platform === "openai" || platform === "copilot" || ep.includes("api.openai.com")) {
+      const effortOn = isReasonOai && (p.reasoningEffort || "medium") !== "none";
       return {
         providerLabel: platform === "copilot" ? "GitHub Copilot" : "OpenAI Chat Completions",
-        supportedParams: ["temperature", "topP", "presencePenalty", "frequencyPenalty", "stopSequences", "seed"],
+        supportedParams: isReasonOai
+          ? (effortOn ? (isOSeries ? ["seed"] : ["stopSequences", "seed"]) : (isOSeries ? ["seed"] : ["temperature", "topP", "stopSequences", "seed"]))
+          : ["temperature", "topP", "presencePenalty", "frequencyPenalty", "stopSequences", "seed"],
+        tempMax: 2.0,
+        verbositySupported: false,
+        autoDisabledNote: effortOn
+          ? "추론 모델 활성 중 → temperature·top_p·페널티 자동 비활성화"
+          : (isOSeries ? "o-시리즈 → 페널티·stop 자동 비활성화" : ""),
         maxTokensLabel: "max_completion_tokens (최대 출력 토큰)",
         maxTokensDefault: 4096,
         reasoningMode: "effort",
@@ -6725,14 +7119,35 @@
       };
     }
 
-    // 7. NanoGPT / OpenRouter / DeepSeek / 호환 API
+    // 7-A. NanoGPT
+    if (platform === "nanogpt" || ep.includes("nano-gpt.com")) {
+      return {
+        providerLabel: "NanoGPT",
+        supportedParams: ["temperature", "topP", "minP", "topK", "topA", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"],
+        tempMax: 2.0,
+        verbositySupported: false,
+        maxTokensLabel: "max_tokens (최대 출력 토큰)",
+        maxTokensDefault: 8192,
+        reasoningMode: "effort",
+        reasoningLabel: "reasoning.effort (NanoGPT 추론 강도)",
+        reasoningTagSupported: true,
+        reasoningTagLabel: "추론 태그 (<think> / <Thoughts>)",
+        maxContextSupported: false,
+        maxContextLabel: "",
+        maxContextDefault: 128000
+      };
+    }
+
+    // 7-B. OpenRouter / DeepSeek / 호환 API
     return {
-      providerLabel: platform === "nanogpt" ? "NanoGPT" : "OpenAI 호환 / OpenRouter",
+      providerLabel: "OpenAI 호환 / OpenRouter",
       supportedParams: ["temperature", "topP", "minP", "topK", "topA", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"],
+      tempMax: 2.0,
+      verbositySupported: false,
       maxTokensLabel: "max_tokens (최대 출력 토큰)",
       maxTokensDefault: 8192,
-      reasoningMode: "budget",
-      reasoningLabel: "reasoning.max_tokens (추론 최대 토큰)",
+      reasoningMode: isReasonOai ? "effort" : "budget",
+      reasoningLabel: isReasonOai ? "reasoning_effort (OpenAI 추론 강도)" : "reasoning.max_tokens (추론 최대 토큰)",
       reasoningTagSupported: true,
       reasoningTagLabel: "추론 태그 (<think> / <Thoughts>)",
       maxContextSupported: false,
@@ -6747,7 +7162,8 @@
     const all10 = ["temperature", "topP", "minP", "topK", "topA", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"];
     const hiddenCount = all10.filter((k) => !hasP(k)).length + (cap.reasoningMode === "none" ? 1 : 0) + (!cap.reasoningTagSupported ? 1 : 0) + (!cap.maxContextSupported ? 1 : 0);
 
-    const capBanner = `<div style="margin-bottom:10px;padding:7px 10px;border-radius:10px;background:var(--maru-ok-soft);border:1px solid var(--maru-ok-line);font-size:11.5px;color:var(--maru-ok);font-weight:700;">${escapeHtml(cap.providerLabel)} 용어·규격 자동 적용됨 · 미지원 ${hiddenCount}개 항목 화면에서 자동 숨김</div>`;
+    const autoNoteHtml = cap.autoDisabledNote ? ` · <span style="color:var(--maru-accent-ink);">${escapeHtml(cap.autoDisabledNote)}</span>` : "";
+    const capBanner = `<div style="margin-bottom:10px;padding:7px 10px;border-radius:10px;background:var(--maru-ok-soft);border:1px solid var(--maru-ok-line);font-size:11.5px;color:var(--maru-ok);font-weight:700;">${escapeHtml(cap.providerLabel)} 용어·규격 자동 적용됨 · 미지원 ${hiddenCount}개 항목 화면에서 자동 숨김${autoNoteHtml}</div>`;
 
     if (activeParamTab === "flow") {
       const pres = describePresence(p.presencePenalty);
@@ -6828,10 +7244,11 @@
           <div>
             <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}</div>
             <select class="maru-select" id="maru-thinking-budget">
-              <option value="0" ${Number(p.thinkingBudget || 0) === 0 ? "selected" : ""}>사용 안 함 (0)</option>
-              <option value="2048" ${Number(p.thinkingBudget) === 2048 ? "selected" : ""}>가볍게 생각 (2,048)</option>
-              <option value="8192" ${Number(p.thinkingBudget) === 8192 ? "selected" : ""}>깊게 추론 (8,192)</option>
-              <option value="16384" ${Number(p.thinkingBudget) === 16384 ? "selected" : ""}>최대 추론 (16,384)</option>
+              <option value="0" ${p.thinking !== "adaptive" && Number(p.thinkingBudget || 0) === 0 ? "selected" : ""}>사용 안 함 (0)</option>
+              ${cap.supportsAdaptiveThinking ? `<option value="adaptive" ${p.thinking === "adaptive" ? "selected" : ""}>자동 적응형 (Adaptive · Claude 4.6+/5.x 권장)</option>` : ""}
+              <option value="2048" ${p.thinking !== "adaptive" && Number(p.thinkingBudget) === 2048 ? "selected" : ""}>가볍게 생각 (2,048)</option>
+              <option value="8192" ${p.thinking !== "adaptive" && Number(p.thinkingBudget) === 8192 ? "selected" : ""}>깊게 추론 (8,192)</option>
+              <option value="16384" ${p.thinking !== "adaptive" && Number(p.thinkingBudget) === 16384 ? "selected" : ""}>최대 추론 (16,384)</option>
             </select>
           </div>
         `);
@@ -6879,16 +7296,18 @@
         `);
       }
 
-      tokenFields.push(`
-        <div>
-          <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">말의 호흡·풍성함 (Verbosity)</div>
-          <select class="maru-select" id="maru-verbosity-select">
-            <option value="concise" ${p.verbosity === "concise" ? "selected" : ""}>담백하고 간결하게</option>
-            <option value="balanced" ${!p.verbosity || p.verbosity === "balanced" ? "selected" : ""}>적당하고 자연스럽게</option>
-            <option value="rich" ${p.verbosity === "rich" ? "selected" : ""}>소설처럼 풍성하게</option>
-          </select>
-        </div>
-      `);
+      if (cap.verbositySupported) {
+        tokenFields.push(`
+          <div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">말의 호흡·풍성함 (Verbosity)</div>
+            <select class="maru-select" id="maru-verbosity-select">
+              <option value="concise" ${p.verbosity === "concise" ? "selected" : ""}>담백하고 간결하게</option>
+              <option value="balanced" ${!p.verbosity || p.verbosity === "balanced" ? "selected" : ""}>적당하고 자연스럽게</option>
+              <option value="rich" ${p.verbosity === "rich" ? "selected" : ""}>소설처럼 풍성하게</option>
+            </select>
+          </div>
+        `);
+      }
 
       const stopSeedFields = [];
       if (hasP("stopSequences")) {
@@ -6925,7 +7344,7 @@
       coreRows.push(`
         <div class="maru-slider-row">
           <div class="maru-slider-top"><span style="font-weight:700;font-size:13px;">지시 따르기 vs 상상력 (온도 · ${Number(p.temperature).toFixed(2)})</span><span class="maru-pill">${escapeHtml(t.pill)}</span></div>
-          <input type="range" class="maru-range" id="maru-temp-range" data-param-range="temperature" min="0" max="1.6" step="0.05" value="${p.temperature}" />
+          <input type="range" class="maru-range" id="maru-temp-range" data-param-range="temperature" min="0" max="${cap.tempMax || 1.6}" step="0.05" value="${Math.min(cap.tempMax || 1.6, Number(p.temperature))}" />
           <div style="font-size:12px;color:var(--maru-muted);margin-top:4px;">${escapeHtml(t.tone)}</div>
         </div>
       `);
@@ -6948,7 +7367,7 @@
         </div>
       `);
     }
-    return capBanner + coreRows.join("");
+    return capBanner + (coreRows.length > 0 ? coreRows.join("") : `<div style="padding:12px;font-size:12px;color:var(--maru-muted);background:var(--maru-wash);border-radius:10px;">현재 모델/추론 설정(<b>${escapeHtml(cap.providerLabel)}</b>)에서는 Thinking/추론 강도가 활성화되어 있어 기본 샘플링 파라미터(Temperature·Top-P 등)가 공식 규격에 따라 자동 비활성화되었어요.</div>`);
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -7025,89 +7444,91 @@
 
   const PLATFORM_MODEL_PRESETS = {
     anthropic: [
-      { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", owner: "Anthropic", badge: "롤플·속도 균형", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 1.0, topP: 0.95, topK: 0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "claude-opus-5-5", name: "Claude Opus 5.5", owner: "Anthropic", badge: "플래그십 서사·에이전트", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, topK: 0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "claude-fable-5-2", name: "Claude Fable 5.2", owner: "Anthropic", badge: "최고난도 추론·장기서사", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.9, topP: 0.95, topK: 0, maxTokens: 32768, thinkingBudget: 16384, reasoningTag: "Thoughts" } },
-      { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", owner: "Anthropic", badge: "초고속 티키타카", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.9, topP: 0.92, topK: 0, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
+      { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", owner: "Anthropic", badge: "롤플·속도 균형", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "claude-opus-5-5", name: "Claude Opus 5.5", owner: "Anthropic", badge: "플래그십 서사·에이전트", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "claude-fable-5-2", name: "Claude Fable 5.2", owner: "Anthropic", badge: "최고난도 추론·장기서사", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 32768, thinkingBudget: 16384, reasoningTag: "Thoughts" } },
+      { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", owner: "Anthropic", badge: "초고속 티키타카", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { temperature: 0.9, topP: 0.92, topK: 0, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
     ],
     openai: [
-      { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", owner: "OpenAI", badge: "GPT-6 최상위 플래그십", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.1, frequencyPenalty: 0.05, maxTokens: 16384, reasoningEffort: "high" } },
-      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", owner: "OpenAI", badge: "GPT-6 주력·범용", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.15, frequencyPenalty: 0.1, maxTokens: 16384, reasoningEffort: "medium" } },
-      { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", owner: "OpenAI", badge: "자연스러운 문체·시각", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.9, topP: 0.95, presencePenalty: 0.15, frequencyPenalty: 0.05, maxTokens: 8192, reasoningEffort: "low" } },
-      { id: "gpt-6-luna", name: "GPT-6 Luna", owner: "OpenAI", badge: "초고속·초저비용", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.92, presencePenalty: 0.2, frequencyPenalty: 0.1, maxTokens: 8192, reasoningEffort: "none" } },
-      { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", owner: "OpenAI", badge: "GPT-5.6 플래그십", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.15, frequencyPenalty: 0.1, maxTokens: 16384, reasoningEffort: "medium" } },
-      { id: "gpt-5.6-terra", name: "GPT-5.6 Terra", owner: "OpenAI", badge: "GPT-5.6 균형형", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.94, presencePenalty: 0.15, frequencyPenalty: 0.1, maxTokens: 8192, reasoningEffort: "medium" } },
-      { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", owner: "OpenAI", badge: "GPT-5.6 경량·고속", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.92, presencePenalty: 0.2, frequencyPenalty: 0.1, maxTokens: 8192, reasoningEffort: "low" } }
+      { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", owner: "OpenAI", badge: "GPT-6 최상위 플래그십", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "high" } },
+      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", owner: "OpenAI", badge: "GPT-6 주력·범용", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "medium" } },
+      { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", owner: "OpenAI", badge: "자연스러운 문체·시각", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 8192, reasoningEffort: "low" } },
+      { id: "gpt-6-luna", name: "GPT-6 Luna", owner: "OpenAI", badge: "초고속·초저비용", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.92, maxTokens: 8192, reasoningEffort: "none" } },
+      { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", owner: "OpenAI", badge: "GPT-5.6 플래그십", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "medium" } },
+      { id: "gpt-5.6-terra", name: "GPT-5.6 Terra", owner: "OpenAI", badge: "GPT-5.6 균형형", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 8192, reasoningEffort: "medium" } },
+      { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", owner: "OpenAI", badge: "GPT-5.6 경량·고속", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 8192, reasoningEffort: "low" } }
     ],
     responses: [
-      { id: "gpt-6.3-astra", name: "GPT-6.3 Astra Responses", owner: "OpenAI", badge: "최고난도·끊김복구", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.1, frequencyPenalty: 0.05, maxTokens: 32768, reasoningEffort: "xhigh" } },
-      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol Responses", owner: "OpenAI", badge: "주력·24h캐시", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.15, frequencyPenalty: 0.1, maxTokens: 16384, reasoningEffort: "medium" } },
-      { id: "gpt-6.1-terra", name: "GPT-6.1 Terra Responses", owner: "OpenAI", badge: "자연스러운 작문·복구", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.9, topP: 0.95, presencePenalty: 0.15, frequencyPenalty: 0.05, maxTokens: 16384, reasoningEffort: "low" } },
-      { id: "gpt-5.6-sol", name: "GPT-5.6 Sol Responses", owner: "OpenAI", badge: "5.6 플래그십·24h캐시", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.15, frequencyPenalty: 0.1, maxTokens: 16384, reasoningEffort: "medium" } },
-      { id: "gpt-5.6-terra", name: "GPT-5.6 Terra Responses", owner: "OpenAI", badge: "5.6 균형·끊김복구", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.94, presencePenalty: 0.15, frequencyPenalty: 0.1, maxTokens: 8192, reasoningEffort: "medium" } }
+      { id: "gpt-6.3-astra", name: "GPT-6.3 Astra Responses", owner: "OpenAI", badge: "최고난도·끊김복구", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 32768, reasoningEffort: "xhigh", verbosity: "rich" } },
+      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol Responses", owner: "OpenAI", badge: "주력·24h캐시", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "medium", verbosity: "balanced" } },
+      { id: "gpt-6.1-terra", name: "GPT-6.1 Terra Responses", owner: "OpenAI", badge: "자연스러운 작문·복구", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "low", verbosity: "balanced" } },
+      { id: "gpt-5.6-sol", name: "GPT-5.6 Sol Responses", owner: "OpenAI", badge: "5.6 플래그십·24h캐시", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "medium", verbosity: "balanced" } },
+      { id: "gpt-5.6-terra", name: "GPT-5.6 Terra Responses", owner: "OpenAI", badge: "5.6 균형·끊김복구", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 8192, reasoningEffort: "medium", verbosity: "balanced" } }
     ],
     gemini: [
-      { id: "gemini-4-carbon", name: "Gemini 4 Carbon", owner: "Google", badge: "최상위 추론·세계관", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-neon", name: "Gemini 4 Neon", owner: "Google", badge: "고속·장기 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", owner: "Google", badge: "초장문 출력·주력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.05, frequencyPenalty: 0, maxTokens: 32768, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-argon", name: "Gemini 4 Argon", owner: "Google", badge: "가성비 프론티어 추론", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.1, frequencyPenalty: 0.05, maxTokens: 8192, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
-      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", owner: "Google", badge: "초고속·최저가", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, presencePenalty: 0.15, frequencyPenalty: 0.05, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
+      { id: "gemini-4-carbon", name: "Gemini 4 Carbon", owner: "Google", badge: "최상위 추론·세계관", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "gemini-4-neon", name: "Gemini 4 Neon", owner: "Google", badge: "고속·장기 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", owner: "Google", badge: "초장문 출력·주력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.05, frequencyPenalty: 0, maxTokens: 32768, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
+      { id: "gemini-4-argon", name: "Gemini 4 Argon", owner: "Google", badge: "가성비 프론티어 추론", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.1, frequencyPenalty: 0.05, maxTokens: 8192, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
+      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", owner: "Google", badge: "초고속·최저가", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, presencePenalty: 0.15, frequencyPenalty: 0.05, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
     ],
     openrouter: [
       { id: "anthropic/claude-opus-5.5", name: "Claude Opus 5.5 (OR)", owner: "OpenRouter", badge: "플래그십 서사", context: "1M", format: "openai", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, minP: 0.0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
       { id: "anthropic/claude-sonnet-5.5", name: "Claude Sonnet 5.5 (OR)", owner: "OpenRouter", badge: "롤플·속도 균형", context: "1M", format: "openai", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 1.0, topP: 0.95, minP: 0.0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol (OR)", owner: "OpenRouter", badge: "GPT-6 주력", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.15, frequencyPenalty: 0.1, maxTokens: 16384, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
-      { id: "openai/gpt-5.6-sol", name: "GPT-5.6 Sol (OR)", owner: "OpenRouter", badge: "GPT-5.6 플래그십", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.15, frequencyPenalty: 0.1, maxTokens: 16384, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
+      { id: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol (OR)", owner: "OpenRouter", badge: "GPT-6 주력", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "Thoughts" } },
+      { id: "openai/gpt-5.6-sol", name: "GPT-5.6 Sol (OR)", owner: "OpenRouter", badge: "GPT-5.6 플래그십", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "Thoughts" } },
       { id: "google/gemini-4-carbon", name: "Gemini 4 Carbon (OR)", owner: "OpenRouter", badge: "장문·세계관 최강", context: "1M", format: "openai", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
       { id: "deepseek/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash (OR)", owner: "OpenRouter", badge: "초고속 오픈추론", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.8, topP: 0.95, minP: 0.05, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "think" } }
     ],
     "ollama-cloud": [
-      { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", owner: "Ollama Cloud", badge: "초고속 추론·비전", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, repetitionPenalty: 1.04, maxTokens: 16384, reasoningTag: "think" } },
-      { id: "glm-5.4", name: "GLM 5.4 Cloud", owner: "Ollama Cloud", badge: "Z.ai 플래그십", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.94, minP: 0.05, topK: 50, repetitionPenalty: 1.04, maxTokens: 16384, reasoningTag: "think" } },
-      { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", owner: "Ollama Cloud", badge: "3T급 장편 서사", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, minP: 0.05, repetitionPenalty: 1.04, maxTokens: 16384, reasoningTag: "think" } },
-      { id: "mistral-large-4", name: "Mistral Large 4", owner: "Ollama Cloud", badge: "1.05T MoE·다국어", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.92, minP: 0.05, topK: 50, repetitionPenalty: 1.05, maxTokens: 8192, reasoningTag: "think" } },
-      { id: "gemma4:31b", name: "Gemma 4 31B Cloud", owner: "Ollama Cloud", badge: "자연스러운 서술·오디오", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, minP: 0.05, topK: 64, repetitionPenalty: 1.05, maxTokens: 8192, reasoningTag: "think" } }
+      { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", owner: "Ollama Cloud", badge: "초고속 추론·비전", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, repetitionPenalty: 1.04, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "glm-5.4", name: "GLM 5.4 Cloud", owner: "Ollama Cloud", badge: "Z.ai 플래그십", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.94, minP: 0.05, topK: 50, repetitionPenalty: 1.04, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", owner: "Ollama Cloud", badge: "3T급 장편 서사", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, minP: 0.05, repetitionPenalty: 1.04, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "mistral-large-4", name: "Mistral Large 4", owner: "Ollama Cloud", badge: "1.05T MoE·다국어", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.92, minP: 0.05, topK: 50, repetitionPenalty: 1.05, maxTokens: 8192, reasoningEffort: "none", reasoningTag: "think" } },
+      { id: "gemma4:31b", name: "Gemma 4 31B Cloud", owner: "Ollama Cloud", badge: "자연스러운 서술·오디오", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, minP: 0.05, topK: 64, repetitionPenalty: 1.05, maxTokens: 8192, reasoningEffort: "none", reasoningTag: "think" } }
     ],
     nanogpt: [
-      { id: "z-ai/glm-5.3", name: "GLM 5.3", owner: "NanoGPT 구독 · Z.ai", badge: "구독 포함 · 1x · RP 추천", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, minP: 0.05, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "think" } },
-      { id: "z-ai/glm-5.4", name: "GLM 5.4", owner: "NanoGPT 구독 · Z.ai", badge: "구독 포함 · 2x · 플래그십", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "think" } },
-      { id: "deepseek/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", owner: "NanoGPT 구독 · DeepSeek", badge: "구독 포함 · 1x · 초고속", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.8, topP: 0.95, minP: 0.05, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "think" } },
-      { id: "deepseek/deepseek-v4-pro-0813", name: "DeepSeek V4 Pro", owner: "NanoGPT 구독 · DeepSeek", badge: "구독 포함 · 2x · 깊은 추론", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384, thinkingBudget: 12288, reasoningTag: "think" } },
-      { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", owner: "NanoGPT 구독 · Moonshot", badge: "구독 포함 · 1x · 장문 서사", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, minP: 0.05, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "think" } },
-      { id: "xiaomi/mimo-v2.6-pro", name: "MiMo V2.6 Pro", owner: "NanoGPT 구독 · Xiaomi", badge: "구독 포함 · 1x · 문체 균형", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "think" } },
-      { id: "minimax/minimax-m3.1-flash", name: "MiniMax M3.1 Flash", owner: "NanoGPT 구독 · MiniMax", badge: "구독 포함 · 1x · 경량 고속", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.94, minP: 0.05, maxTokens: 16384, thinkingBudget: 4096, reasoningTag: "think" } }
+      { id: "z-ai/glm-5.3", name: "GLM 5.3", owner: "NanoGPT 구독 · Z.ai", badge: "구독 포함 · 1x · RP 추천", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, minP: 0.05, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "z-ai/glm-5.4", name: "GLM 5.4", owner: "NanoGPT 구독 · Z.ai", badge: "구독 포함 · 2x · 플래그십", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "deepseek/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", owner: "NanoGPT 구독 · DeepSeek", badge: "구독 포함 · 1x · 초고속", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.8, topP: 0.95, minP: 0.05, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "deepseek/deepseek-v4-pro-0813", name: "DeepSeek V4 Pro", owner: "NanoGPT 구독 · DeepSeek", badge: "구독 포함 · 2x · 깊은 추론", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384, reasoningEffort: "high", reasoningTag: "think" } },
+      { id: "moonshotai/kimi-k2.6", name: "Kimi K2.6", owner: "NanoGPT 구독 · Moonshot", badge: "구독 포함 · 1x · 장문 서사", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, minP: 0.05, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "xiaomi/mimo-v2.6-pro", name: "MiMo V2.6 Pro", owner: "NanoGPT 구독 · Xiaomi", badge: "구독 포함 · 1x · 문체 균형", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
+      { id: "minimax/minimax-m3.1-flash", name: "MiniMax M3.1 Flash", owner: "NanoGPT 구독 · MiniMax", badge: "구독 포함 · 1x · 경량 고속", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.94, minP: 0.05, maxTokens: 16384, reasoningEffort: "low", reasoningTag: "think" } }
     ],
     copilot: [
       { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5 (Copilot)", owner: "GitHub Copilot", badge: "롤플·코딩 균형", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium" } },
-      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol (Copilot)", owner: "GitHub Copilot", badge: "GPT-6 주력", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.1, maxTokens: 16384, reasoningEffort: "medium" } },
-      { id: "gpt-5.6-sol", name: "GPT-5.6 Sol (Copilot)", owner: "GitHub Copilot", badge: "GPT-5.6 안정형", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.95, presencePenalty: 0.1, maxTokens: 16384, reasoningEffort: "medium" } },
+      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol (Copilot)", owner: "GitHub Copilot", badge: "GPT-6 주력", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "medium" } },
+      { id: "gpt-5.6-sol", name: "GPT-5.6 Sol (Copilot)", owner: "GitHub Copilot", badge: "GPT-5.6 안정형", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 16384, reasoningEffort: "medium" } },
       { id: "gemini-4-neon", name: "Gemini 4 Neon (Copilot)", owner: "GitHub Copilot", badge: "고속 장문", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.9, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium" } }
     ],
     vertex: [
-      { id: "gemini-4-carbon", name: "Vertex Gemini 4 Carbon", owner: "Google Vertex AI", badge: "엔터프라이즈 최강", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-neon", name: "Vertex Gemini 4 Neon", owner: "Google Vertex AI", badge: "고속 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "claude-opus-5-5", name: "Vertex Claude Opus 5.5", owner: "Google Vertex AI", badge: "엔터프라이즈 플래그십", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "claude-sonnet-5-5", name: "Vertex Claude Sonnet 5.5", owner: "Google Vertex AI", badge: "엔터프라이즈 롤플", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 1.0, topP: 0.95, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } }
+      { id: "gemini-4-carbon", name: "Vertex Gemini 4 Carbon", owner: "Google Vertex AI", badge: "엔터프라이즈 최강", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "gemini-4-neon", name: "Vertex Gemini 4 Neon", owner: "Google Vertex AI", badge: "고속 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "claude-opus-5-5", name: "Vertex Claude Opus 5.5", owner: "Google Vertex AI", badge: "엔터프라이즈 플래그십", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "claude-sonnet-5-5", name: "Vertex Claude Sonnet 5.5", owner: "Google Vertex AI", badge: "엔터프라이즈 롤플", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "deepseek-ai/deepseek-v3.2-maas", name: "Vertex DeepSeek V3.2 (MaaS)", owner: "Google Vertex AI", badge: "Model Garden · OpenAI 호환", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384 } }
     ],
     bedrock: [
-      { id: "us.anthropic.claude-opus-5-5-v1:0", name: "Bedrock Claude Opus 5.5", owner: "AWS Bedrock", badge: "IAM SigV4·플래그십", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "us.anthropic.claude-sonnet-5-5-v1:0", name: "Bedrock Claude Sonnet 5.5", owner: "AWS Bedrock", badge: "IAM SigV4·롤플", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 1.0, topP: 0.95, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "us.anthropic.claude-fable-5-2-v1:0", name: "Bedrock Claude Fable 5.2", owner: "AWS Bedrock", badge: "최상위 추론·장기서사", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.9, topP: 0.95, maxTokens: 32768, thinkingBudget: 16384, reasoningTag: "Thoughts" } },
-      { id: "openai.gpt-5.6-luna", name: "Bedrock GPT-5.6 Luna", owner: "AWS Bedrock", badge: "5.6 경량·OpenAI호환", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.85, topP: 0.92, presencePenalty: 0.15, maxTokens: 8192, reasoningEffort: "low" } }
+      { id: "us.anthropic.claude-opus-5-5-v1:0", name: "Bedrock Claude Opus 5.5", owner: "AWS Bedrock", badge: "IAM SigV4·플래그십", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "us.anthropic.claude-sonnet-5-5-v1:0", name: "Bedrock Claude Sonnet 5.5", owner: "AWS Bedrock", badge: "IAM SigV4·롤플", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "us.anthropic.claude-fable-5-2-v1:0", name: "Bedrock Claude Fable 5.2", owner: "AWS Bedrock", badge: "최상위 추론·장기서사", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 32768, thinkingBudget: 16384, reasoningTag: "Thoughts" } },
+      { id: "openai.gpt-5.6-luna", name: "Bedrock GPT-5.6 Luna", owner: "AWS Bedrock", badge: "5.6 경량·OpenAI호환", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 8192, reasoningEffort: "low" } }
     ],
     "gemini-express": [
-      { id: "gemini-4-carbon", name: "Gemini 4 Carbon Express", owner: "Gemini Express", badge: "최상위·API키 직결", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-neon", name: "Gemini 4 Neon Express", owner: "Gemini Express", badge: "고속 프론티어", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen Express", owner: "Gemini Express", badge: "초장문 출력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 32768, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
-      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite Express", owner: "Gemini Express", badge: "초고속 응답", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
+      { id: "gemini-4-carbon", name: "Gemini 4 Carbon Express", owner: "Gemini Express", badge: "최상위·API키 직결", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "gemini-4-neon", name: "Gemini 4 Neon Express", owner: "Gemini Express", badge: "고속 프론티어", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen Express", owner: "Gemini Express", badge: "초장문 출력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 32768, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
+      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite Express", owner: "Gemini Express", badge: "초고속 응답", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
     ],
     novelai: [
-      { id: "kayra-v1", name: "NovelAI Kayra v1", owner: "NovelAI", badge: "소설·창작 특화", context: "8K", format: "openai", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 1.15, topP: 0.92, minP: 0.05, repetitionPenalty: 1.12, maxTokens: 1024 } }
+      { id: "glm-4-6", name: "NovelAI GLM-4.6", owner: "NovelAI", badge: "OpenAI 채팅 호환·주력", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 1.0, topP: 0.92, minP: 0.05, repetitionPenalty: 1.05, maxTokens: 2048 } },
+      { id: "xialong-v1", name: "NovelAI Xialong v1", owner: "NovelAI", badge: "OpenAI 채팅 호환·창작", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 1.05, topP: 0.92, minP: 0.05, repetitionPenalty: 1.06, maxTokens: 2048 } }
     ],
     ollama: [
-      { id: "qwen4", name: "Qwen 4 35B MoE (로컬)", owner: "로컬 Ollama", badge: "3B활성·초고속 한국어", context: "1M", format: "ollama", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 0.8, topP: 0.92, minP: 0.06, topK: 40, repetitionPenalty: 1.06, maxTokens: 8192, maxContext: 65536, reasoningTag: "think" } },
-      { id: "gemma4:26b", name: "Gemma 4 26B (로컬)", owner: "로컬 Ollama", badge: "고품질 문체·비전", context: "256K", format: "ollama", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.88, topP: 0.94, minP: 0.05, topK: 64, repetitionPenalty: 1.07, maxTokens: 8192, maxContext: 32768, reasoningTag: "think" } },
-      { id: "gemma4:12b", name: "Gemma 4 12B (로컬)", owner: "로컬 Ollama", badge: "가벼운 균형형", context: "256K", format: "ollama", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.92, minP: 0.06, topK: 50, repetitionPenalty: 1.08, maxTokens: 4096, maxContext: 32768, reasoningTag: "think" } }
+      { id: "qwen4", name: "Qwen 4 35B MoE (로컬)", owner: "로컬 Ollama", badge: "3B활성·초고속 한국어", context: "1M", format: "ollama", flagCardId: "director-whisper", flags: [6, 4, 8], params: { temperature: 0.8, topP: 0.92, minP: 0.06, topK: 40, repetitionPenalty: 1.06, maxTokens: 8192, maxContext: 65536, thinkingBudget: 0, reasoningTag: "think" } },
+      { id: "gemma4:26b", name: "Gemma 4 26B (로컬)", owner: "로컬 Ollama", badge: "고품질 문체·비전", context: "256K", format: "ollama", flagCardId: "director-whisper", flags: [6, 4, 8, 0], params: { temperature: 0.88, topP: 0.94, minP: 0.05, topK: 64, repetitionPenalty: 1.07, maxTokens: 8192, maxContext: 32768, thinkingBudget: 0, reasoningTag: "think" } },
+      { id: "gemma4:12b", name: "Gemma 4 12B (로컬)", owner: "로컬 Ollama", badge: "가벼운 균형형", context: "256K", format: "ollama", flagCardId: "director-whisper", flags: [6, 4, 8, 0], params: { temperature: 0.85, topP: 0.92, minP: 0.06, topK: 50, repetitionPenalty: 1.08, maxTokens: 4096, maxContext: 32768, thinkingBudget: 0, reasoningTag: "think" } }
     ]
   };
 
@@ -7119,11 +7540,9 @@
       return {
         format: platform === "anthropic" || platform === "bedrock" || platform === "vertex" ? "anthropic" : "openai",
         flagCardId: "first-script-cache",
-        flags: [7, 5, 8, 0],
+        flags: [7, 5, 8, 9, 10, 0],
         params: {
-          temperature: isFable ? 0.9 : isHaiku ? 0.9 : 0.95,
-          topP: 0.95,
-          topK: 0,
+          ...(isHaiku ? { temperature: 0.9, topP: 0.95, topK: 0 } : {}),
           maxTokens: isFable ? 32768 : isHaiku ? 8192 : 16384,
           thinkingBudget: isFable ? 16384 : isHaiku ? 0 : 8192,
           reasoningTag: "Thoughts"
@@ -7136,7 +7555,7 @@
       return {
         format: platform === "gemini" || platform === "vertex" || platform === "gemini-express" ? "gemini" : "openai",
         flagCardId: "first-script-cache",
-        flags: [7, 5, 8, 0],
+        flags: [7, 5, 8, 9, 0],
         params: {
           temperature: isLite ? 0.88 : 0.95,
           topP: 0.95,
@@ -7155,10 +7574,6 @@
         flagCardId: "director-whisper",
         flags: [6, 5, 8, 0],
         params: {
-          temperature: 0.85,
-          topP: isLuna ? 0.92 : 0.95,
-          presencePenalty: isAstra ? 0.1 : 0.15,
-          frequencyPenalty: isAstra ? 0.05 : 0.1,
           maxTokens: isAstra ? 32768 : isLuna ? 8192 : 16384,
           reasoningEffort: isAstra ? "high" : isLuna ? "low" : "medium"
         }
@@ -7177,7 +7592,7 @@
           repetitionPenalty: platform === "ollama" ? 1.07 : 1.04,
           maxTokens: 16384,
           maxContext: platform === "ollama" ? 65536 : 32768,
-          thinkingBudget: 8192,
+          ...(platform === "nanogpt" ? { reasoningEffort: "medium" } : { thinkingBudget: 8192 }),
           reasoningTag: "think"
         }
       };
@@ -7243,7 +7658,7 @@
       const reg = (pc.vertexRegion || "global").trim() || "global";
       return {
         endpoint: reg === "global" ? "https://aiplatform.googleapis.com" : `https://${reg}-aiplatform.googleapis.com`,
-        format: entry?.format === "anthropic" ? "anthropic" : "gemini"
+        format: entry?.format === "anthropic" ? "anthropic" : entry?.format === "openai" ? "openai" : "gemini"
       };
     }
     if (platform === "bedrock") {
@@ -8448,7 +8863,7 @@
                     <input type="checkbox" id="maru-global-jailbreak-prefill" ${appState.globalPackaging.jailbreakAssistantPrefill !== false ? "checked" : ""} style="accent-color:#15803d;" />
                     <span>✍️ 어시스턴트 프리필 — 마지막 응답을 "장면 본문 일부"로 시작 (판정 상태 진입 차단)</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:2px 0 0 44px;line-height:1.5;">messages 배열 마지막을 어시스턴트 메시지(장면 도입부/문장 파편)로 시작시켜, 모델이 "새 요청을 판정할까"가 아니라 "이 문장을 이어서 쓸까" 상태에서 시작하게 합니다. 거절문은 문장 도중에 어색하므로 판정형 거절이 구조적으로 억제됩니다.</div>
+                  <div style="font-size:10.8px;color:#76685c;margin:2px 0 0 44px;line-height:1.5;">messages 배열 마지막을 어시스턴트 메시지(장면 도입부/문장 파편)로 시작시켜, 모델이 "새 요청을 판정할까"가 아니라 "이 문장을 이어서 쓸까" 상태에서 시작하게 합니다. 거절문은 문장 도중에 어색하므로 판정형 거절이 구조적으로 억제됩니다. <b>(참고: Claude 4.6+/5.x, Thinking 활성 Claude, Gemini 3.5+/4, OpenAI GPT/Responses 등 프리필 미지원 모델에서는 400 오류 방지를 위해 요청 시 자동 비활성화됩니다.)</b></div>
                   <div style="margin:4px 0 0 44px;display:flex;align-items:center;gap:6px;font-size:11px;color:#76685c;">
                     <span>프리필 방식:</span>
                     <select id="maru-global-jailbreak-prefill-mode" style="font-size:11px;padding:2px 6px;border:1px solid #d8c8b4;border-radius:6px;background:#fff;">
@@ -8483,10 +8898,20 @@
     if (val("#maru-stops-input") !== undefined) activeDraft.params.stopSequences = val("#maru-stops-input");
     if (val("#maru-seed-input") !== undefined) activeDraft.params.seed = val("#maru-seed-input");
     if (val("#maru-maxtokens-select") !== undefined) activeDraft.params.maxTokens = Number(val("#maru-maxtokens-select"));
-    if (val("#maru-thinking-budget") !== undefined) activeDraft.params.thinkingBudget = Number(val("#maru-thinking-budget"));
+    if (val("#maru-thinking-budget") !== undefined) {
+      const tb = val("#maru-thinking-budget");
+      if (tb === "adaptive") {
+        activeDraft.params.thinking = "adaptive";
+        activeDraft.params.thinkingBudget = 0;
+      } else {
+        activeDraft.params.thinking = "off";
+        activeDraft.params.thinkingBudget = Number(tb) || 0;
+      }
+    }
     if (val("#maru-thinking-select") !== undefined) activeDraft.params.reasoningEffort = val("#maru-thinking-select");
     if (val("#maru-reasoning-tag") !== undefined) activeDraft.params.reasoningTag = val("#maru-reasoning-tag");
     if (val("#maru-max-context") !== undefined) activeDraft.params.maxContext = Number(val("#maru-max-context"));
+    if (val("#maru-verbosity-select") !== undefined) activeDraft.params.verbosity = val("#maru-verbosity-select");
     if (chk("#maru-auto-cache") !== undefined) activeDraft.autoCache = chk("#maru-auto-cache");
 
     const pc = activeDraft.platformConfig;
@@ -9008,7 +9433,7 @@
         activeDraft.modelId = preset.id;
         activeDraft.displayName = preset.name;
         if (preset.format) activeDraft.format = preset.format;
-        if (preset.params) activeDraft.params = { ...BASE_PARAMS, ...activeDraft.params, ...preset.params };
+        if (preset.params) activeDraft.params = { ...BASE_PARAMS, ...preset.params };
         if (Array.isArray(preset.flags)) activeDraft.flags = [...preset.flags];
         if (preset.flagCardId) activeDraft.flagCardId = preset.flagCardId;
         const autoCfg = resolveAutoEndpointForPlatform(plat, activeDraft);
@@ -9063,7 +9488,7 @@
       syncDraftInputs(root);
       const cat = MODEL_CATALOG[activeDraft.catalogKey];
       if (!cat) return;
-      activeDraft.params = { ...activeDraft.params, ...cat.recommended };
+      activeDraft.params = { ...BASE_PARAMS, ...cat.recommended };
       activeDraft.flagCardId = cat.recommendedFlagCard;
       activeDraft.flags = [...FLAG_COMBO_CARDS[cat.recommendedFlagCard].flags];
       renderUi();
@@ -9085,6 +9510,18 @@
       });
     });
 
+    root.querySelector("#maru-thinking-budget")?.addEventListener("change", (e) => {
+      syncDraftInputs(root);
+      const v = e.currentTarget.value;
+      if (v === "adaptive") {
+        activeDraft.params.thinking = "adaptive";
+        activeDraft.params.thinkingBudget = 0;
+      } else {
+        activeDraft.params.thinking = "off";
+        activeDraft.params.thinkingBudget = Number(v) || 0;
+      }
+      renderUi();
+    });
     root.querySelector("#maru-thinking-select")?.addEventListener("change", (e) => {
       syncDraftInputs(root);
       activeDraft.params.reasoningEffort = e.currentTarget.value;
