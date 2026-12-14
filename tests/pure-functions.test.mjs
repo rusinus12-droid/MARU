@@ -740,7 +740,7 @@ test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI �
   });
   assert.equal(fetchCalls[0].url.includes("key="), false, "Gemini 키는 URL 쿼리가 아닌 헤더로 전송");
   assert.equal(fetchCalls[0].headers["x-goog-api-key"], "gem-key");
-  assert.equal(fetchCalls[0].body.generationConfig.thinkingConfig.thinkingLevel, "high");
+  assert.equal(fetchCalls[0].body.generationConfig.thinkingConfig.thinkingLevel, "HIGH");
   assert.equal(fetchCalls[0].body.contents[1].parts[0].thoughtSignature, "sig-fc");
   assert.equal(fetchCalls[0].body.contents.length, 3, "병렬 functionResponse 2개 단일 user 턴 병합");
   assert.equal(fetchCalls[0].body.contents[2].parts.length, 2);
@@ -2124,8 +2124,25 @@ test("특수 모델: 전역 탈옥 미적용 · 추론 강제 해제 · 별도 �
     clientTools: []
   });
   assert.equal(fetchCalls.length, 2, "Gemini 400 thinking 오류 시 thinkingConfig 제거 재시도");
-  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: false, thinkingLevel: "minimal" });
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: false, thinkingLevel: "LOW" });
   assert.equal("thinkingConfig" in fetchCalls[1].body.generationConfig, false);
+
+  fetchResponder = async () => ({ ok: true, status: 200, headers: new Headers(), clone: () => ({ text: async () => "" }), text: async () => "" });
+  fetchCalls.length = 0;
+  const spGem35 = S.buildSpecialModelEntry({
+    format: "gemini", modelId: "gemini-3.5-flash-lite", apiKey: "gk",
+    params: { thinking: "deep", thinkingBudget: 4096 },
+    platformConfig: { platform: "gemini" }
+  }, { existingEntries: [] });
+  await S.executeSingleTurnRequest({
+    entry: spGem35,
+    activeKey: "gk",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff: S.resolveEffectiveParams({}, spGem35),
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: false, thinkingLevel: "MINIMAL" });
 
   fetchResponder = async () => ({ ok: true, status: 200, headers: new Headers(), clone: () => ({ text: async () => "" }), text: async () => "" });
   fetchCalls.length = 0;
@@ -3834,4 +3851,360 @@ test("HUD 세션 누적 절약액: 캐시 쓰기 턴의 추가 비용(음수)도
   ctx.liveDash.cacheWriteTokens = 0;
   H.finishLiveDashboard({ inputTokens: 10000, cachedReadTokens: 10000, outputTokens: 1 });
   assert.ok(Math.abs(H.sessionTokenTotals.savedUsd - (0.027 - 0.0075)) < 1e-9);
+});
+
+test("Google 3개 제공사(AIS·Vertex·Express) Gemini 추론 옵션: thinkingBudget 대신 thinkingLevel 사용", async () => {
+  // 1) getProviderCapabilities: AIS / Vertex Gemini / Vertex Express 모두 reasoningMode === 'level'
+  const capCtx = { console };
+  vm.createContext(capCtx);
+  vm.runInContext(
+    `${["getProviderCapabilities"].map(grab).join("\n")}\n;globalThis.__cap = getProviderCapabilities;`,
+    capCtx
+  );
+  for (const entry of [
+    { format: "gemini", modelId: "gemini-4-carbon", platformConfig: { platform: "gemini" } },
+    { format: "gemini", modelId: "gemini-4-neon", platformConfig: { platform: "direct" } },
+    { format: "gemini", modelId: "gemini-4-carbon", platformConfig: { platform: "vertex" } },
+    { format: "gemini", modelId: "gemini-4-neon", platformConfig: { platform: "gemini-express" } },
+    { format: "openai", modelId: "gemini-4-neon", platformConfig: { platform: "gemini-express" } }
+  ]) {
+    const cap = capCtx.__cap(entry);
+    assert.equal(cap.reasoningMode, "level", `${entry.platformConfig.platform} (${entry.format})는 level 모드`);
+    assert.match(cap.reasoningLabel, /thinkingLevel/);
+    assert.doesNotMatch(cap.reasoningLabel, /thinkingBudget/);
+  }
+  const vertexClaudeCap = capCtx.__cap({ format: "anthropic", modelId: "claude-sonnet-5-5", platformConfig: { platform: "vertex" } });
+  assert.equal(vertexClaudeCap.reasoningMode, "budget", "Vertex Claude는 계속 budget 모드");
+  const vertexMaasCap = capCtx.__cap({ format: "openai", modelId: "deepseek-ai/deepseek-v3.2-maas", platformConfig: { platform: "vertex" } });
+  assert.notEqual(vertexMaasCap.providerLabel, "Google Vertex AI (Gemini)");
+
+  // 2) buildParamTabHtml: reasoningMode === 'level' UI 렌더
+  const uiCtx = {
+    activeDraft: { platformConfig: { platform: "gemini", disableReasoning: false } },
+    getProviderCapabilities: capCtx.__cap,
+    describeTopK: () => ({ pill: "", tone: "" }),
+    describeTopA: () => ({ pill: "", tone: "" }),
+    describePresence: () => ({ pill: "", tone: "" }),
+    describeFrequency: () => ({ pill: "", tone: "" }),
+    describeRepetition: () => ({ pill: "", tone: "" }),
+    describeTemperature: () => ({ pill: "", tone: "" }),
+    describeTopP: () => ({ pill: "", tone: "" }),
+    describeMinP: () => ({ pill: "", tone: "" })
+  };
+  vm.createContext(uiCtx);
+  vm.runInContext(
+    `${["escapeHtml", "activeParamTab", "buildParamTabHtml"].map(grab).join("\n")}\n;globalThis.__ui = { build: buildParamTabHtml, setTab: (t) => { activeParamTab = t; } };`,
+    uiCtx
+  );
+  uiCtx.__ui.setTab("think");
+  const gemEntry = { format: "gemini", modelId: "gemini-4-carbon", platformConfig: { platform: "vertex", disableReasoning: false } };
+  const htmlLevel = uiCtx.__ui.build({ maxTokens: 16384, thinkingLevel: "medium", thinkingBudget: 0, thinking: "off", reasoningTag: "Thoughts" }, gemEntry);
+  assert.match(htmlLevel, /id="maru-thinking-level"/);
+  assert.doesNotMatch(htmlLevel, /id="maru-thinking-budget"/);
+  assert.doesNotMatch(htmlLevel, /value="minimal"/, "Gemini 4는 MINIMAL 미지원이므로 UI에서 숨김");
+  for (const lv of ["low", "medium", "high", "xhigh"]) {
+    assert.match(htmlLevel, new RegExp(`value="${lv}"`));
+  }
+  assert.match(htmlLevel, /value="medium" selected/);
+
+  const htmlLegacy = uiCtx.__ui.build({ maxTokens: 16384, thinkingLevel: "", thinkingBudget: 8192, thinking: "off", reasoningTag: "Thoughts" }, gemEntry);
+  assert.match(htmlLegacy, /value="high" selected/, "옛 thinkingBudget: 8192도 UI에서 high로 환산 표시");
+
+  const htmlDisabledGem4 = uiCtx.__ui.build(
+    { maxTokens: 16384, thinkingLevel: "high", thinkingBudget: 0, thinking: "off", reasoningTag: "none" },
+    { format: "gemini", modelId: "gemini-4-carbon", platformConfig: { platform: "gemini-express", disableReasoning: true } }
+  );
+  assert.match(htmlDisabledGem4, /id="maru-thinking-level" disabled/);
+  assert.match(htmlDisabledGem4, /value="low" selected/, "Gemini 4 추론 강제 해제 시 UI 최저 단계 low 선택");
+
+  const gem35Entry = { format: "gemini", modelId: "gemini-3.5-flash-lite", platformConfig: { platform: "gemini-express", disableReasoning: false } };
+  const htmlGem35 = uiCtx.__ui.build({ maxTokens: 8192, thinkingLevel: "minimal", thinkingBudget: 0, thinking: "off", reasoningTag: "Thoughts" }, gem35Entry);
+  assert.match(htmlGem35, /value="minimal" selected/);
+  assert.match(htmlGem35, /value="xhigh"/);
+
+  const htmlDisabledGem35 = uiCtx.__ui.build(
+    { maxTokens: 8192, thinkingLevel: "high", thinkingBudget: 0, thinking: "off", reasoningTag: "none" },
+    { format: "gemini", modelId: "gemini-3.5-flash-lite", platformConfig: { platform: "gemini-express", disableReasoning: true } }
+  );
+  assert.match(htmlDisabledGem35, /id="maru-thinking-level" disabled/);
+  assert.match(htmlDisabledGem35, /value="minimal" selected/);
+
+  // 3) PLATFORM_MODEL_PRESETS / MODEL_CATALOG / inferPresetTuningForModel 정합성
+  const presetCtx = { console, TOKENIZERS: { o200k: 2, claude: 6, llama3: 8, gemini: 10, deepseek: 13 }, remoteModelCatalogState: { platform: "", models: [] } };
+  vm.createContext(presetCtx);
+  vm.runInContext(
+    `${["MODEL_CATALOG", "DIRECT_LLM_PROVIDERS", "PLATFORM_MODEL_PRESETS", "inferPresetTuningForModel"].map(grab).join("\n")}\n;globalThis.__pr = { MODEL_CATALOG, PLATFORM_MODEL_PRESETS, inferPresetTuningForModel };`,
+    presetCtx
+  );
+  const PR = presetCtx.__pr;
+  for (const p of PR.PLATFORM_MODEL_PRESETS.gemini) {
+    assert.ok(["minimal", "low", "medium", "high"].includes(p.params.thinkingLevel), `AIS 프리셋(${p.id})은 thinkingLevel 사용`);
+    assert.equal("thinkingBudget" in p.params, false, `AIS 프리셋(${p.id})에 thinkingBudget 금지`);
+  }
+  for (const p of PR.PLATFORM_MODEL_PRESETS.vertex.filter((x) => x.format === "gemini")) {
+    assert.ok(["minimal", "low", "medium", "high"].includes(p.params.thinkingLevel), `Vertex Gemini 프리셋(${p.id})은 thinkingLevel 사용`);
+    assert.equal("thinkingBudget" in p.params, false, `Vertex Gemini 프리셋(${p.id})에 thinkingBudget 금지`);
+  }
+  for (const p of PR.PLATFORM_MODEL_PRESETS["gemini-express"]) {
+    assert.ok(["minimal", "low", "medium", "high"].includes(p.params.thinkingLevel), `Express 프리셋(${p.id})은 thinkingLevel 사용`);
+    assert.equal("thinkingBudget" in p.params, false, `Express 프리셋(${p.id})에 thinkingBudget 금지`);
+  }
+  assert.equal(PR.MODEL_CATALOG["gemini-3-5-pro"].recommended.thinkingLevel, "medium");
+  assert.equal("thinkingBudget" in PR.MODEL_CATALOG["gemini-3-5-pro"].recommended, false);
+  assert.equal(PR.MODEL_CATALOG["gemini-3-5-flash"].recommended.thinkingLevel, "minimal");
+  assert.equal("thinkingBudget" in PR.MODEL_CATALOG["gemini-3-5-flash"].recommended, false);
+  for (const plat of ["gemini", "vertex", "gemini-express"]) {
+    const tuned = PR.inferPresetTuningForModel("gemini-4-carbon", plat);
+    assert.ok(["minimal", "low", "medium", "high"].includes(tuned.params.thinkingLevel));
+    assert.equal("thinkingBudget" in tuned.params, false);
+  }
+
+  // 4) executeSingleTurnRequest: AIS / Vertex AI / Vertex AI Express 페이로드 & 400 재시도
+  const fetchCalls = [];
+  let nextFetchImpl = async () => ({ ok: true, status: 200, headers: new Headers(), clone: () => ({ text: async () => "" }), text: async () => "" });
+  const execCtx = {
+    BASE_PARAMS: {
+      temperature: 0.95, topP: 0.95, minP: 0, topK: 0, topA: 0,
+      presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1,
+      verbosity: "balanced", maxTokens: 4096, thinkingBudget: 0, thinkingLevel: "",
+      reasoningEffort: "medium", reasoningTag: "Thoughts", maxContext: 32768,
+      thinking: "off", stopSequences: "", seed: ""
+    },
+    BASE_PLATFORM_CONFIG: { platform: "direct" },
+    appState: { parameterPriority: "maru", useRisuProxyFallback: false },
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    RisuBridge: {
+      smartFetch: async (url, init) => {
+        fetchCalls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        return nextFetchImpl(url, init);
+      },
+      safeReadResponseText: async (r) => (typeof r.text === "function" ? r.text() : "")
+    },
+    VERTEX_AI_URL_RE: /^https:\/\/(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com(?:[/?#]|$)/i,
+    normalizeVertexRegion: (r) => r || "global",
+    getVertexHost: (r) => (r && r !== "global" ? `https://${r}-aiplatform.googleapis.com` : "https://aiplatform.googleapis.com"),
+    buildVertexBaseUrl: (p, r) => `https://${r === "global" ? "" : r + "-"}aiplatform.googleapis.com/v1/projects/${p}/locations/${r || "global"}`,
+    getVertexAccessToken: async () => ({ token: "vt", projectId: "p1" }),
+    tryPrepareGeminiServerCache: async () => null,
+    applyServiceTierToRequest: () => {},
+    recordApiRequestLog: () => {},
+    safePayloadJsonForLog: () => "",
+    fullPayloadJsonForLog: () => "",
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => s,
+    console
+  };
+  vm.createContext(execCtx);
+  vm.runInContext(
+    `${[
+      "isVertexAiEndpoint",
+      "normalizeEntryRouters", "normalizeModelCascade", "isSpecialModelEntry",
+      "buildSpecialModelDisplayName", "buildSpecialModelEntry", "ensureEntryShape",
+      "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
+      "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest", "executeSingleTurnRequest"
+    ].map(grab).join("\n")}\n;globalThis.__ex = { ensureEntryShape, resolveEffectiveParams, buildSpecialModelEntry, executeSingleTurnRequest };`,
+    execCtx
+  );
+  const EX = execCtx.__ex;
+  const emptyCache = { cacheSystem: false, messageBreakpointIndices: new Set() };
+  const norm = { systemText: "", messages: [{ role: "user", content: "hi" }] };
+
+  for (const [plat, urlHint] of [
+    ["gemini", "generativelanguage.googleapis.com"],
+    ["vertex", "aiplatform.googleapis.com/v1/projects/p1/locations/global/publishers/google/models/gemini-4-neon"],
+    ["gemini-express", "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-4-neon"]
+  ]) {
+    fetchCalls.length = 0;
+    const entry = EX.ensureEntryShape({
+      id: `e-${plat}`, format: "gemini", modelId: "gemini-4-neon",
+      params: { thinkingLevel: "medium", reasoningTag: "Thoughts" },
+      platformConfig: { platform: plat, vertexRegion: "global" }
+    });
+    await EX.executeSingleTurnRequest({
+      entry, activeKey: "k", norm, eff: EX.resolveEffectiveParams({}, entry), cachePlan: emptyCache, clientTools: []
+    });
+    assert.ok(fetchCalls[0].url.includes(urlHint), `${plat} 엔드포인트 확인`);
+    assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: true, thinkingLevel: "MEDIUM" });
+    assert.equal("thinkingBudget" in fetchCalls[0].body.generationConfig.thinkingConfig, false);
+  }
+
+  // minimal -> includeThoughts: false, thinkingLevel: "MINIMAL" (3.5 Flash-Lite)
+  fetchCalls.length = 0;
+  const minEntry = EX.ensureEntryShape({
+    id: "e-min", format: "gemini", modelId: "gemini-3.5-flash-lite",
+    params: { thinkingLevel: "minimal", reasoningTag: "Thoughts" },
+    platformConfig: { platform: "gemini-express" }
+  });
+  await EX.executeSingleTurnRequest({
+    entry: minEntry, activeKey: "k", norm, eff: EX.resolveEffectiveParams({}, minEntry), cachePlan: emptyCache, clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: false, thinkingLevel: "MINIMAL" });
+
+  // gemini-4-neon + xhigh -> XHIGH 전송
+  fetchCalls.length = 0;
+  const xhighEntry = EX.ensureEntryShape({
+    id: "e-xh", format: "gemini", modelId: "gemini-4-neon",
+    params: { thinkingLevel: "xhigh", reasoningTag: "Thoughts" },
+    platformConfig: { platform: "vertex", vertexRegion: "global" }
+  });
+  await EX.executeSingleTurnRequest({
+    entry: xhighEntry, activeKey: "k", norm, eff: EX.resolveEffectiveParams({}, xhighEntry), cachePlan: emptyCache, clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: true, thinkingLevel: "XHIGH" });
+
+  // "" (모델 기본값) -> thinkingConfig 생략
+  fetchCalls.length = 0;
+  const autoEntry = EX.ensureEntryShape({
+    id: "e-auto", format: "gemini", modelId: "gemini-4-carbon",
+    params: { thinkingLevel: "", thinkingBudget: 0, thinking: "off" },
+    platformConfig: { platform: "gemini" }
+  });
+  await EX.executeSingleTurnRequest({
+    entry: autoEntry, activeKey: "k", norm, eff: EX.resolveEffectiveParams({}, autoEntry), cachePlan: emptyCache, clientTools: []
+  });
+  assert.equal("thinkingConfig" in fetchCalls[0].body.generationConfig, false, "모델 기본값일 때는 thinkingConfig 생략");
+
+  // gemini-4-carbon에 직접 minimal이 들어와도 LOW (includeThoughts: false)로 클램프 전송
+  fetchCalls.length = 0;
+  await EX.executeSingleTurnRequest({
+    entry: autoEntry,
+    activeKey: "k",
+    norm,
+    eff: { ...EX.resolveEffectiveParams({}, autoEntry), thinkingLevel: "minimal" },
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: false, thinkingLevel: "LOW" });
+
+  // reasoningTag === 'none' + thinkingLevel: 'high' -> includeThoughts: false, HIGH
+  fetchCalls.length = 0;
+  const noTagEntry = EX.ensureEntryShape({
+    id: "e-notag", format: "gemini", modelId: "gemini-4-carbon",
+    params: { thinkingLevel: "high", reasoningTag: "none" },
+    platformConfig: { platform: "vertex", vertexRegion: "global" }
+  });
+  await EX.executeSingleTurnRequest({
+    entry: noTagEntry, activeKey: "k", norm, eff: EX.resolveEffectiveParams({}, noTagEntry), cachePlan: emptyCache, clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: false, thinkingLevel: "HIGH" });
+
+  // 옛 eff(thinkingBudget: 8192, thinkingLevel: "")가 Gemini 4에 직접 전달되어도 thinkingLevel: "HIGH"로 변환
+  fetchCalls.length = 0;
+  await EX.executeSingleTurnRequest({
+    entry: autoEntry,
+    activeKey: "k",
+    norm,
+    eff: { ...EX.resolveEffectiveParams({}, autoEntry), thinkingBudget: 8192, thinkingLevel: "" },
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: true, thinkingLevel: "HIGH" });
+  assert.equal("thinkingBudget" in fetchCalls[0].body.generationConfig.thinkingConfig, false);
+
+  // 구형 gemini-2.5-pro에서 thinkingLevel: "medium" 지정 시 thinkingBudget: 8192 호환 변환
+  fetchCalls.length = 0;
+  const gem25Entry = EX.ensureEntryShape({
+    id: "e-25", format: "gemini", modelId: "gemini-2.5-pro",
+    params: { thinkingLevel: "medium", reasoningTag: "Thoughts" },
+    platformConfig: { platform: "gemini" }
+  });
+  await EX.executeSingleTurnRequest({
+    entry: gem25Entry, activeKey: "k", norm, eff: EX.resolveEffectiveParams({}, gem25Entry), cachePlan: emptyCache, clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: true, thinkingBudget: 8192 });
+
+  // disableReasoning: false 상태에서 MINIMAL이 400 오류 받으면 LOW로 1회 재시도
+  fetchCalls.length = 0;
+  let minRetryCalls = 0;
+  nextFetchImpl = async () => {
+    minRetryCalls += 1;
+    if (minRetryCalls === 1) {
+      return {
+        ok: false, status: 400, headers: new Headers(),
+        clone: () => ({ text: async () => "thinkingLevel MINIMAL is not supported for this model" }),
+        text: async () => "thinkingLevel MINIMAL is not supported for this model"
+      };
+    }
+    return { ok: true, status: 200, headers: new Headers(), clone: () => ({ text: async () => "" }), text: async () => "" };
+  };
+  await EX.executeSingleTurnRequest({
+    entry: minEntry, activeKey: "k", norm, eff: EX.resolveEffectiveParams({}, minEntry), cachePlan: emptyCache, clientTools: []
+  });
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[0].body.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
+  assert.equal(fetchCalls[1].body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
+
+  // gemini-4-carbon에서 XHIGH가 400 거절 시 HIGH로 1회 하향 재시도
+  fetchCalls.length = 0;
+  let xhRetryCalls = 0;
+  nextFetchImpl = async () => {
+    xhRetryCalls += 1;
+    if (xhRetryCalls === 1) {
+      return {
+        ok: false, status: 400, headers: new Headers(),
+        clone: () => ({ text: async () => "thinkingLevel XHIGH is not supported" }),
+        text: async () => "thinkingLevel XHIGH is not supported"
+      };
+    }
+    return { ok: true, status: 200, headers: new Headers(), clone: () => ({ text: async () => "" }), text: async () => "" };
+  };
+  const carbonXhigh = EX.ensureEntryShape({
+    id: "e-cxh", format: "gemini", modelId: "gemini-4-carbon",
+    params: { thinkingLevel: "xhigh", reasoningTag: "Thoughts" },
+    platformConfig: { platform: "gemini" }
+  });
+  await EX.executeSingleTurnRequest({
+    entry: carbonXhigh, activeKey: "k", norm, eff: EX.resolveEffectiveParams({}, carbonXhigh), cachePlan: emptyCache, clientTools: []
+  });
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[0].body.generationConfig.thinkingConfig.thinkingLevel, "XHIGH");
+  assert.equal(fetchCalls[1].body.generationConfig.thinkingConfig.thinkingLevel, "HIGH");
+
+  // 5) ensureEntryShape 마이그레이션 & buildSpecialModelEntry 검증
+  const migratedGem4 = EX.ensureEntryShape({
+    id: "mig-1", format: "gemini", modelId: "gemini-4-carbon",
+    params: { thinkingBudget: 8192 },
+    platformConfig: { platform: "gemini" }
+  });
+  assert.equal(migratedGem4.params.thinkingLevel, "high");
+  assert.equal(migratedGem4.params.thinkingBudget, 0);
+
+  const clampedGem4 = EX.ensureEntryShape({
+    id: "mig-1m", format: "gemini", modelId: "gemini-4-carbon",
+    params: { thinkingLevel: "minimal" },
+    platformConfig: { platform: "gemini" }
+  });
+  assert.equal(clampedGem4.params.thinkingLevel, "low", "Gemini 4의 minimal은 low로 정규화");
+
+  const keptXhigh = EX.ensureEntryShape({
+    id: "mig-1x", format: "gemini", modelId: "gemini-4-neon",
+    params: { thinkingLevel: "xhigh" },
+    platformConfig: { platform: "vertex" }
+  });
+  assert.equal(keptXhigh.params.thinkingLevel, "xhigh");
+
+  const keptGem25 = EX.ensureEntryShape({
+    id: "mig-25", format: "gemini", modelId: "gemini-2.5-pro",
+    params: { thinkingBudget: 8192 },
+    platformConfig: { platform: "gemini" }
+  });
+  assert.equal(keptGem25.params.thinkingBudget, 8192, "구형 Gemini 2.5의 thinkingBudget은 유지");
+
+  const keptVertexClaude = EX.ensureEntryShape({
+    id: "mig-vc", format: "anthropic", modelId: "claude-sonnet-5-5",
+    params: { thinkingBudget: 8192 },
+    platformConfig: { platform: "vertex" }
+  });
+  assert.equal(keptVertexClaude.params.thinkingBudget, 8192, "Vertex Claude의 thinkingBudget은 유지");
+
+  const spGem4Special = EX.buildSpecialModelEntry(migratedGem4, { existingEntries: [migratedGem4] });
+  assert.equal(spGem4Special.params.thinkingLevel, "low");
+  assert.equal(spGem4Special.params.thinkingBudget, 0);
+
+  const spGem35Special = EX.buildSpecialModelEntry(minEntry, { existingEntries: [minEntry] });
+  assert.equal(spGem35Special.params.thinkingLevel, "minimal");
+  assert.equal(spGem35Special.params.thinkingBudget, 0);
 });

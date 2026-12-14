@@ -1,6 +1,6 @@
 //@name maru-provider-hub
-//@display-name 마루 프로바이더 허브 v0.3.0
-//@version 0.3.0
+//@display-name 마루 프로바이더 허브 v0.3.1
+//@version 0.3.1
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
 
@@ -28,6 +28,7 @@
     verbosity: "balanced",
     maxTokens: 4096,
     thinkingBudget: 0,
+    thinkingLevel: "",
     reasoningEffort: "medium",
     reasoningTag: "Thoughts",
     maxContext: 32768,
@@ -4695,7 +4696,7 @@
           params: {
             protocolVersion: "2025-03-26",
             capabilities: {},
-            clientInfo: { name: "maru-provider-hub", version: "0.3.0" }
+            clientInfo: { name: "maru-provider-hub", version: "0.3.1" }
           }
         })
       },
@@ -5077,7 +5078,7 @@
       defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta/models",
       tokenizer: TOKENIZERS.gemini,
       recommendedFlagCard: "first-script-cache",
-      recommended: { temperature: 1.0, topP: 0.95, minP: 0, topK: 64, topA: 0, presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1, verbosity: "balanced", thinking: "off", thinkingBudget: 2048 },
+      recommended: { temperature: 1.0, topP: 0.95, minP: 0, topK: 64, topA: 0, presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1, verbosity: "balanced", thinking: "off", thinkingLevel: "medium" },
       supportsPrefill: true,
       supportedParamsNote: "Vertex 급행(Priority)/알뜰(Flex) 티어 및 서버 명시적 캐시(cachedContents) 자동 손익 계산 지원",
       guideTip: "두꺼운 세계관 설정집을 쓰신다면 연결 설정에서 'Gemini 서버 책갈피(cachedContents)'를 켜보세요!"
@@ -5090,7 +5091,7 @@
       defaultEndpoint: "https://generativelanguage.googleapis.com/v1beta/models",
       tokenizer: TOKENIZERS.gemini,
       recommendedFlagCard: "first-script-cache",
-      recommended: { temperature: 0.9, topP: 0.93, minP: 0, topK: 40, topA: 0, presencePenalty: 0.1, frequencyPenalty: 0.05, repetitionPenalty: 1, verbosity: "concise", thinking: "off" },
+      recommended: { temperature: 0.9, topP: 0.93, minP: 0, topK: 40, topA: 0, presencePenalty: 0.1, frequencyPenalty: 0.05, repetitionPenalty: 1, verbosity: "concise", thinking: "off", thinkingLevel: "minimal" },
       supportsPrefill: true,
       supportedParamsNote: "일상 티키타카에 최적화된 저지연 플래시 모델",
       guideTip: "프리센스 0.10을 살짝 곁들이면 일상 대화에서 매번 신선한 리액션을 던져줍니다."
@@ -5239,6 +5240,7 @@
         ...clonedParams,
         thinking: "off",
         thinkingBudget: 0,
+        thinkingLevel: "minimal",
         reasoningEffort: "none",
         reasoningTag: "none"
       },
@@ -5306,6 +5308,34 @@
     entry.platformConfig.specialModel = Boolean(entry.platformConfig.specialModel);
     entry.platformConfig.bypassGlobalJailbreak = Boolean(entry.platformConfig.bypassGlobalJailbreak);
     entry.platformConfig.disableReasoning = Boolean(entry.platformConfig.disableReasoning);
+    // Google Gemini (AIS / Vertex / Express) 최신 모델: 옛 thinkingBudget 저장값을 thinkingLevel로 자동 이행
+    {
+      const plat = entry.platformConfig.platform;
+      const isGoogleGemini = entry.format === "gemini" || plat === "gemini" || plat === "gemini-express";
+      const cleanMid = String(entry.modelId || "").trim().replace(/^models\//, "");
+      const isGem2Legacy = /^gemini-2(?:\.|-|$)/i.test(cleanMid);
+      const isGem4 = /^gemini-4(?:\.|-|$)/i.test(cleanMid);
+      if (isGoogleGemini && !isGem2Legacy) {
+        const rawLvl = typeof entry.params.thinkingLevel === "string" ? entry.params.thinkingLevel.trim().toLowerCase() : "";
+        if (rawLvl === "minimal" || rawLvl === "low" || rawLvl === "medium" || rawLvl === "high" || rawLvl === "xhigh") {
+          entry.params.thinkingLevel = isGem4 && rawLvl === "minimal" ? "low" : rawLvl;
+          entry.params.thinkingBudget = 0;
+        } else {
+          entry.params.thinkingLevel = "";
+          if (entry.platformConfig.disableReasoning) {
+            entry.params.thinkingLevel = isGem4 ? "low" : "minimal";
+            entry.params.thinkingBudget = 0;
+          } else if (Number(entry.params.thinkingBudget) > 0) {
+            const tb = Number(entry.params.thinkingBudget);
+            entry.params.thinkingLevel = tb >= 8192 ? "high" : tb >= 4096 ? "medium" : "low";
+            entry.params.thinkingBudget = 0;
+          } else if (entry.params.thinking && entry.params.thinking !== "off") {
+            entry.params.thinkingLevel = entry.params.thinking === "deep" ? "high" : "low";
+            entry.params.thinking = "off";
+          }
+        }
+      }
+    }
     // 제거된 모델별 라이선스 설정의 옛 저장값 정리
     for (const k of ["licenseEnabled", "licenseAuthor", "licenseContactMethod", "licenseGrantInRequest", "licenseGrantScope", "licenseGrantCode"]) {
       delete entry.platformConfig[k];
@@ -5680,6 +5710,7 @@
       maxTokens: preferMaru ? (p.maxTokens || arg.max_tokens || 4096) : (arg.max_tokens || p.maxTokens || 4096),
       maxContext: Number(p.maxContext) || 32768,
       thinkingBudget: disableReasoning ? 0 : (Number(p.thinkingBudget) || 0),
+      thinkingLevel: disableReasoning ? "minimal" : (typeof p.thinkingLevel === "string" ? p.thinkingLevel.trim().toLowerCase() : ""),
       reasoningEffort: disableReasoning ? "none" : (p.reasoningEffort || "medium"),
       reasoningTag: disableReasoning ? "none" : (p.reasoningTag || "Thoughts"),
       thinking: disableReasoning ? "off" : (p.thinking || "off"),
@@ -5745,6 +5776,8 @@
         ? "openai"
         : platform === "ollama"
         ? "ollama"
+        : platform === "gemini" || platform === "gemini-express"
+        ? "gemini"
         : entry.format;
 
     let url = (entry.endpoint || "").trim();
@@ -5931,17 +5964,38 @@
       if (Math.abs(eff.frequencyPenalty) > 0.001) generationConfig.frequencyPenalty = Number(eff.frequencyPenalty);
       if (eff.seed !== undefined) generationConfig.seed = eff.seed;
       if (eff.stops.length > 0) generationConfig.stopSequences = eff.stops;
-      const isGem34 = /^gemini-[34]/i.test(modelPath);
+      const isGem2Legacy = /^gemini-2(?:\.|-|$)/i.test(modelPath);
+      const isGem4 = /^gemini-4(?:\.|-|$)/i.test(modelPath);
+      const wireLevels = { minimal: "MINIMAL", low: "LOW", medium: "MEDIUM", high: "HIGH", xhigh: "XHIGH" };
+      const rawLevel = typeof eff.thinkingLevel === "string" ? eff.thinkingLevel.trim().toLowerCase() : "";
+      const explicitLevel = wireLevels[rawLevel] ? rawLevel : "";
+      const wantThoughts = eff.reasoningTag !== "none";
       if (disableReasoning) {
-        generationConfig.thinkingConfig = isGem34
-          ? { includeThoughts: false, thinkingLevel: "minimal" }
-          : { includeThoughts: false, thinkingBudget: 0 };
+        generationConfig.thinkingConfig = isGem2Legacy
+          ? { includeThoughts: false, thinkingBudget: 0 }
+          : { includeThoughts: false, thinkingLevel: isGem4 ? "LOW" : "MINIMAL" };
+      } else if (!isGem2Legacy) {
+        const resolvedLevel = explicitLevel
+          || (eff.thinking && eff.thinking !== "off"
+            ? (eff.thinking === "deep" ? "high" : "low")
+            : eff.thinkingBudget > 0
+            ? (eff.thinkingBudget >= 8192 ? "high" : eff.thinkingBudget >= 4096 ? "medium" : "low")
+            : "");
+        if (resolvedLevel) {
+          const wireLevel = isGem4 && resolvedLevel === "minimal" ? "LOW" : wireLevels[resolvedLevel];
+          generationConfig.thinkingConfig = {
+            includeThoughts: resolvedLevel !== "minimal" && wantThoughts,
+            thinkingLevel: wireLevel
+          };
+        }
+      } else if (explicitLevel) {
+        const levelToBudget = { minimal: 0, low: 2048, medium: 8192, high: 16384, xhigh: 24576 };
+        const b = levelToBudget[explicitLevel];
+        generationConfig.thinkingConfig = { includeThoughts: b > 0 && wantThoughts, thinkingBudget: b };
       } else if (eff.thinkingBudget > 0) {
-        generationConfig.thinkingConfig = { includeThoughts: true, thinkingBudget: eff.thinkingBudget };
+        generationConfig.thinkingConfig = { includeThoughts: wantThoughts, thinkingBudget: eff.thinkingBudget };
       } else if (eff.thinking !== "off") {
-        generationConfig.thinkingConfig = isGem34
-          ? { includeThoughts: true, thinkingLevel: eff.thinking === "deep" ? "high" : "low" }
-          : { includeThoughts: true, thinkingBudget: eff.thinking === "deep" ? 4096 : 1024 };
+        generationConfig.thinkingConfig = { includeThoughts: wantThoughts, thinkingBudget: eff.thinking === "deep" ? 4096 : 1024 };
       }
 
       const gemTools = [];
@@ -6421,9 +6475,27 @@
           delete bodyObj.think;
           shouldRetry400 = true;
         }
-        if (disableReasoning && effFormat === "gemini" && bodyObj.generationConfig?.thinkingConfig && /thinking|budget|level/i.test(probeErr)) {
-          delete bodyObj.generationConfig.thinkingConfig;
-          shouldRetry400 = true;
+        if (effFormat === "gemini" && bodyObj.generationConfig?.thinkingConfig && /thinking|budget|level/i.test(probeErr)) {
+          const curWireLvl = String(bodyObj.generationConfig.thinkingConfig.thinkingLevel || "").toUpperCase();
+          if (disableReasoning) {
+            delete bodyObj.generationConfig.thinkingConfig;
+            shouldRetry400 = true;
+          } else if (curWireLvl === "XHIGH") {
+            bodyObj.generationConfig.thinkingConfig = {
+              ...bodyObj.generationConfig.thinkingConfig,
+              thinkingLevel: "HIGH"
+            };
+            shouldRetry400 = true;
+          } else if (curWireLvl === "MINIMAL") {
+            bodyObj.generationConfig.thinkingConfig = {
+              ...bodyObj.generationConfig.thinkingConfig,
+              thinkingLevel: "LOW"
+            };
+            shouldRetry400 = true;
+          } else if (curWireLvl) {
+            delete bodyObj.generationConfig.thinkingConfig;
+            shouldRetry400 = true;
+          }
         }
         if (disableReasoning && effFormat !== "anthropic" && effFormat !== "gemini" && effFormat !== "ollama" && /thinking|reasoning/i.test(probeErr)) {
           if (bodyObj.thinking !== undefined) { delete bodyObj.thinking; shouldRetry400 = true; }
@@ -7833,7 +7905,7 @@
     { id: "dark", label: "다크", swatch: ["#12151B", "#F0A35E"] },
     { id: "pastel", label: "파스텔", swatch: ["#F7F4FB", "#8B5CC7"] }
   ];
-  const UI_STYLE_VERSION = "0.3.0";
+  const UI_STYLE_VERSION = "0.3.1";
 
   function resolveUiTheme(raw = appState?.uiTheme) {
     return UI_THEMES.some((t) => t.id === raw) ? raw : "light";
@@ -8260,8 +8332,8 @@
         verbositySupported: false,
         maxTokensLabel: "maxOutputTokens (최대 출력 토큰)",
         maxTokensDefault: 8192,
-        reasoningMode: "budget",
-        reasoningLabel: "thinkingConfig.thinkingBudget (사고 토큰 예산)",
+        reasoningMode: "level",
+        reasoningLabel: "thinkingConfig.thinkingLevel (추론 깊이)",
         reasoningTagSupported: true,
         reasoningTagLabel: "사고 파트 표시 태그 (<Thoughts> / <think>)",
         maxContextSupported: false,
@@ -8486,6 +8558,31 @@
             </div>
           `);
         }
+      } else if (cap.reasoningMode === "level") {
+        const cleanUiMid = String((entry || activeDraft)?.modelId || "").trim().replace(/^models\//, "");
+        const isGem4Ui = /^gemini-4(?:\.|-|$)/i.test(cleanUiMid);
+        const rawLvl = typeof p.thinkingLevel === "string" ? p.thinkingLevel.trim().toLowerCase() : "";
+        const validLvl = rawLvl === "minimal" || rawLvl === "low" || rawLvl === "medium" || rawLvl === "high" || rawLvl === "xhigh" ? rawLvl : "";
+        const legacyLvl = p.thinking && p.thinking !== "off"
+          ? (p.thinking === "deep" ? "high" : "low")
+          : Number(p.thinkingBudget) > 0
+          ? (Number(p.thinkingBudget) >= 8192 ? "high" : Number(p.thinkingBudget) >= 4096 ? "medium" : "low")
+          : "";
+        let curLvl = disableReasoning ? (isGem4Ui ? "low" : "minimal") : (validLvl || legacyLvl);
+        if (isGem4Ui && curLvl === "minimal") curLvl = "low";
+        fields.push(`
+          <div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}${off}</div>
+            <select class="maru-select" id="maru-thinking-level" ${disableReasoning ? "disabled" : ""}>
+              <option value="" ${!disableReasoning && !curLvl ? "selected" : ""}>모델 기본값 (자동)</option>
+              ${!isGem4Ui ? `<option value="minimal" ${curLvl === "minimal" ? "selected" : ""}>minimal (최소 추론 · 초고속)</option>` : ""}
+              <option value="low" ${curLvl === "low" ? "selected" : ""}>low (가볍게 생각 · 빠름)</option>
+              <option value="medium" ${curLvl === "medium" ? "selected" : ""}>medium (균형 잡힌 추론)</option>
+              <option value="high" ${curLvl === "high" ? "selected" : ""}>high (깊고 치밀하게)</option>
+              <option value="xhigh" ${curLvl === "xhigh" ? "selected" : ""}>xhigh (초고난도 확장 추론 · Neon/Hydrogen)</option>
+            </select>
+          </div>
+        `);
       } else if (cap.reasoningMode === "effort") {
         fields.push(`
           <div>
@@ -8521,6 +8618,8 @@
         notes.push("특수 모델 설정으로 추론이 강제 해제되어 있어요. '추론 해제' 설정을 끄면 다시 조절할 수 있어요.");
       } else if (cap.supportsAdaptiveThinking) {
         notes.push("Claude는 생각 예산을 켜면 max_tokens가 '예산 + 2,048' 이상으로 자동으로 늘어나고, 온도·Top-P·Top-K는 공식 규격에 따라 꺼져요.");
+      } else if (cap.reasoningMode === "level") {
+        notes.push("Gemini는 토큰 예산(thinkingBudget) 대신 추론 깊이(thinkingLevel: MINIMAL·LOW·MEDIUM·HIGH·XHIGH)로 사고량을 조절해요. Gemini 4 계열은 LOW부터 지원하며(Neon·Hydrogen은 XHIGH 지원), 미지원 단계가 선택되면 자동으로 호환 단계로 조정해 재시도합니다.");
       } else {
         notes.push("추론에 쓰인 토큰도 최대 출력 토큰 안에서 소비될 수 있어요. 답이 중간에 잘리면 '정밀 필터 & 호흡' 탭에서 최대 출력 토큰을 늘려 주세요.");
       }
@@ -9214,11 +9313,11 @@
       { id: "gpt-5.6-terra", name: "GPT-5.6 Terra Responses", owner: "OpenAI", badge: "5.6 균형·끊김복구", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 8192, reasoningEffort: "medium", verbosity: "balanced" } }
     ],
     gemini: [
-      { id: "gemini-4-carbon", name: "Gemini 4 Carbon", owner: "Google", badge: "최상위 추론·세계관", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-neon", name: "Gemini 4 Neon", owner: "Google", badge: "고속·장기 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", owner: "Google", badge: "초장문 출력·주력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.05, frequencyPenalty: 0, maxTokens: 32768, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-argon", name: "Gemini 4 Argon", owner: "Google", badge: "가성비 프론티어 추론", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.1, frequencyPenalty: 0.05, maxTokens: 8192, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
-      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", owner: "Google", badge: "초고속·최저가", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, presencePenalty: 0.15, frequencyPenalty: 0.05, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
+      { id: "gemini-4-carbon", name: "Gemini 4 Carbon", owner: "Google", badge: "최상위 추론·세계관", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingLevel: "high", reasoningTag: "Thoughts" } },
+      { id: "gemini-4-neon", name: "Gemini 4 Neon", owner: "Google", badge: "고속·장기 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingLevel: "medium", reasoningTag: "Thoughts" } },
+      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", owner: "Google", badge: "초장문 출력·주력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.05, frequencyPenalty: 0, maxTokens: 32768, thinkingLevel: "low", reasoningTag: "Thoughts" } },
+      { id: "gemini-4-argon", name: "Gemini 4 Argon", owner: "Google", badge: "가성비 프론티어 추론", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.1, frequencyPenalty: 0.05, maxTokens: 8192, thinkingLevel: "low", reasoningTag: "Thoughts" } },
+      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", owner: "Google", badge: "초고속·최저가", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, presencePenalty: 0.15, frequencyPenalty: 0.05, maxTokens: 8192, thinkingLevel: "minimal", reasoningTag: "Thoughts" } }
     ],
     openrouter: [
       { id: "anthropic/claude-opus-5.5", name: "Claude Opus 5.5 (OR)", owner: "OpenRouter", badge: "플래그십 서사", context: "1M", format: "openai", flagCardId: "first-script-cache", flags: [7, 5, 8, 0], params: { temperature: 0.95, topP: 0.95, minP: 0.0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
@@ -9251,8 +9350,8 @@
       { id: "gemini-4-neon", name: "Gemini 4 Neon (Copilot)", owner: "GitHub Copilot", badge: "고속 장문", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { temperature: 0.9, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium" } }
     ],
     vertex: [
-      { id: "gemini-4-carbon", name: "Vertex Gemini 4 Carbon", owner: "Google Vertex AI", badge: "엔터프라이즈 최강", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-neon", name: "Vertex Gemini 4 Neon", owner: "Google Vertex AI", badge: "고속 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "gemini-4-carbon", name: "Vertex Gemini 4 Carbon", owner: "Google Vertex AI", badge: "엔터프라이즈 최강", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingLevel: "high", reasoningTag: "Thoughts" } },
+      { id: "gemini-4-neon", name: "Vertex Gemini 4 Neon", owner: "Google Vertex AI", badge: "고속 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingLevel: "medium", reasoningTag: "Thoughts" } },
       { id: "claude-opus-5-5", name: "Vertex Claude Opus 5.5", owner: "Google Vertex AI", badge: "엔터프라이즈 플래그십", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
       { id: "claude-sonnet-5-5", name: "Vertex Claude Sonnet 5.5", owner: "Google Vertex AI", badge: "엔터프라이즈 롤플", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 10, 0], params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
       { id: "deepseek-ai/deepseek-v3.2-maas", name: "Vertex DeepSeek V3.2 (MaaS)", owner: "Google Vertex AI", badge: "Model Garden · OpenAI 호환", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384 } }
@@ -9264,10 +9363,10 @@
       { id: "openai.gpt-5.6-luna", name: "Bedrock GPT-5.6 Luna", owner: "AWS Bedrock", badge: "5.6 경량·OpenAI호환", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 8192, reasoningEffort: "low" } }
     ],
     "gemini-express": [
-      { id: "gemini-4-carbon", name: "Gemini 4 Carbon Express", owner: "Vertex AI Express", badge: "최상위·API키 직결", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-neon", name: "Gemini 4 Neon Express", owner: "Vertex AI Express", badge: "고속 프론티어", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen Express", owner: "Vertex AI Express", badge: "초장문 출력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 32768, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
-      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite Express", owner: "Vertex AI Express", badge: "초고속 응답", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
+      { id: "gemini-4-carbon", name: "Gemini 4 Carbon Express", owner: "Vertex AI Express", badge: "최상위·API키 직결", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingLevel: "high", reasoningTag: "Thoughts" } },
+      { id: "gemini-4-neon", name: "Gemini 4 Neon Express", owner: "Vertex AI Express", badge: "고속 프론티어", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingLevel: "medium", reasoningTag: "Thoughts" } },
+      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen Express", owner: "Vertex AI Express", badge: "초장문 출력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 32768, thinkingLevel: "low", reasoningTag: "Thoughts" } },
+      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite Express", owner: "Vertex AI Express", badge: "초고속 응답", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, maxTokens: 8192, thinkingLevel: "minimal", reasoningTag: "Thoughts" } }
     ],
     novelai: [
       { id: "glm-4-6", name: "NovelAI GLM-4.6", owner: "NovelAI", badge: "OpenAI 채팅 호환·주력", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 1.0, topP: 0.92, minP: 0.05, repetitionPenalty: 1.05, maxTokens: 2048 } },
@@ -9349,8 +9448,15 @@
     if (id.includes("gemini")) {
       const isLite = id.includes("lite") || id.includes("flash");
       const isHydro = id.includes("hydrogen");
+      const isGoogleNative = platform === "gemini" || platform === "vertex" || platform === "gemini-express";
+      const gemLevel = isLite ? "minimal" : isHydro || id.includes("argon") ? "low" : id.includes("neon") ? "medium" : "high";
+      const reasonParam = isGoogleNative
+        ? { thinkingLevel: gemLevel }
+        : platform === "copilot" || platform === "nanogpt"
+        ? { reasoningEffort: gemLevel === "minimal" ? "none" : gemLevel }
+        : { thinkingBudget: isLite ? 0 : isHydro || id.includes("argon") ? 2048 : 8192 };
       return {
-        format: platform === "gemini" || platform === "vertex" || platform === "gemini-express" ? "gemini" : "openai",
+        format: isGoogleNative ? "gemini" : "openai",
         flagCardId: "first-script-cache",
         flags: [7, 5, 8, 9, 0],
         params: {
@@ -9358,7 +9464,7 @@
           topP: 0.95,
           topK: isLite ? 40 : 64,
           maxTokens: isHydro ? 32768 : isLite ? 8192 : 16384,
-          thinkingBudget: isLite ? 0 : isHydro || id.includes("argon") ? 2048 : 8192,
+          ...reasonParam,
           reasoningTag: "Thoughts"
         }
       };
@@ -11234,7 +11340,7 @@
               <div>
                 <div class="maru-title-row">
                   <h1 class="maru-title">마루 프로바이더 허브</h1>
-                  <span class="maru-version">v0.3.0</span>
+                  <span class="maru-version">v0.3.1</span>
                 </div>
                 <p class="maru-sub">멀티 플랫폼 직결 · 공식 규격 자동 보정 · 캐시 방어 · MCP</p>
               </div>
@@ -11543,6 +11649,11 @@
         activeDraft.params.thinkingBudget = Number(tb) || 0;
       }
     }
+    if (val("#maru-thinking-level") !== undefined) {
+      activeDraft.params.thinkingLevel = val("#maru-thinking-level");
+      activeDraft.params.thinkingBudget = 0;
+      activeDraft.params.thinking = "off";
+    }
     if (val("#maru-thinking-select") !== undefined) activeDraft.params.reasoningEffort = val("#maru-thinking-select");
     if (val("#maru-reasoning-tag") !== undefined) activeDraft.params.reasoningTag = val("#maru-reasoning-tag");
     if (val("#maru-max-context") !== undefined) activeDraft.params.maxContext = Number(val("#maru-max-context"));
@@ -11580,6 +11691,7 @@
     if (pc.disableReasoning) {
       activeDraft.params.thinking = "off";
       activeDraft.params.thinkingBudget = 0;
+      activeDraft.params.thinkingLevel = "minimal";
       activeDraft.params.reasoningEffort = "none";
       activeDraft.params.reasoningTag = "none";
     }
@@ -12314,6 +12426,7 @@
       if (activeDraft.platformConfig?.disableReasoning) {
         activeDraft.params.thinking = "off";
         activeDraft.params.thinkingBudget = 0;
+        activeDraft.params.thinkingLevel = "minimal";
         activeDraft.params.reasoningEffort = "none";
         activeDraft.params.reasoningTag = "none";
       }
@@ -12374,6 +12487,7 @@
       if (activeDraft.platformConfig?.disableReasoning) {
         activeDraft.params.thinking = "off";
         activeDraft.params.thinkingBudget = 0;
+        activeDraft.params.thinkingLevel = "minimal";
         activeDraft.params.reasoningEffort = "none";
         activeDraft.params.reasoningTag = "none";
       }
@@ -12408,6 +12522,13 @@
         activeDraft.params.thinking = "off";
         activeDraft.params.thinkingBudget = Number(v) || 0;
       }
+      renderUi();
+    });
+    root.querySelector("#maru-thinking-level")?.addEventListener("change", (e) => {
+      syncDraftInputs(root);
+      activeDraft.params.thinkingLevel = e.currentTarget.value;
+      activeDraft.params.thinkingBudget = 0;
+      activeDraft.params.thinking = "off";
       renderUi();
     });
     root.querySelector("#maru-thinking-select")?.addEventListener("change", (e) => {
@@ -12688,6 +12809,7 @@
         activeDraft.platformConfig.promptPackaging = "off";
         activeDraft.params.thinking = "off";
         activeDraft.params.thinkingBudget = 0;
+        activeDraft.params.thinkingLevel = "minimal";
         activeDraft.params.reasoningEffort = "none";
         activeDraft.params.reasoningTag = "none";
         if (!/(?:\(특수(?:\s+\d+)?\)|특수)/i.test(String(activeDraft.displayName || ""))) {
@@ -12819,6 +12941,6 @@
     await registerAllProviders();
     await syncFloatingQuickButton();
     void startModelListDedupeObserver();
-    console.info(`[${DISPLAY_NAME} v0.3.0] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
+    console.info(`[${DISPLAY_NAME} v0.3.1] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
   })();
 })();
