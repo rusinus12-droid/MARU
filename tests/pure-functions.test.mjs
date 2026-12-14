@@ -22,7 +22,7 @@ const NAMES = [
   "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
   "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
   "lookupModelPricing", "computeDiscountReceipt", "formatUsd", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash",
-  "SERVICE_TIER_META", "getServiceTierCapabilities", "normalizeServiceTierForPlatform", "normalizeReportedServiceTier", "getServiceTierPricingMultiplier", "applyServiceTierToRequest",
+  "SERVICE_TIER_META", "getServiceTierCapabilities", "getServiceTierOptionLabel", "normalizeServiceTierForPlatform", "normalizeReportedServiceTier", "getServiceTierPricingMultiplier", "applyServiceTierToRequest",
   "diagnoseBreakCause", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "fmtTok",
   "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
   "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
@@ -5182,29 +5182,50 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
 test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑 · 400 폴백 · 단가 배율 · 실제 응답 수집", async () => {
   const { A } = load();
 
-  // 1) 플랫폼·포맷별 지원 매트릭스 및 정규화
+  // 1) 플랫폼·포맷별 지원 매트릭스 및 정규화 (전 제공사 공식 규격 반영)
   assert.deepEqual([...A.getServiceTierCapabilities("openai", "openai").tiers], ["auto", "priority", "flex", "standard_only"]);
   assert.deepEqual([...A.getServiceTierCapabilities("responses", "responses").tiers], ["auto", "priority", "flex", "standard_only"]);
   assert.deepEqual([...A.getServiceTierCapabilities("anthropic", "anthropic").tiers], ["auto", "standard_only"]);
   assert.deepEqual([...A.getServiceTierCapabilities("gemini", "gemini").tiers], ["auto", "priority", "flex", "standard_only"]);
-  assert.deepEqual([...A.getServiceTierCapabilities("gemini-express", "gemini").tiers], ["auto", "priority", "flex"]);
-  assert.deepEqual([...A.getServiceTierCapabilities("vertex", "gemini").tiers], ["auto", "priority", "flex"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("gemini-express", "gemini").tiers], ["auto", "priority", "flex", "standard_only"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("vertex", "gemini").tiers], ["auto", "priority", "flex", "standard_only"]);
   assert.equal(A.getServiceTierCapabilities("vertex", "anthropic").supported, false);
   assert.equal(A.getServiceTierCapabilities("vertex", "openai").supported, false);
   assert.equal(A.getServiceTierCapabilities("bedrock", "anthropic").mode, "bedrock-header");
+  assert.deepEqual([...A.getServiceTierCapabilities("bedrock", "anthropic").tiers], ["auto", "priority", "flex", "standard_only"]);
   assert.equal(A.getServiceTierCapabilities("bedrock", "responses").mode, "openai-body");
-  assert.equal(A.getServiceTierCapabilities("openrouter", "openai").supported, false);
+  assert.deepEqual([...A.getServiceTierCapabilities("azure-openai", "openai").tiers], ["auto", "priority", "flex", "standard_only"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("openrouter", "openai").tiers], ["auto", "priority", "flex", "standard_only"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("vercel-ai-gateway", "openai").tiers], ["auto", "priority", "flex", "standard_only"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("cerebras", "openai").tiers], ["auto", "priority", "standard_only"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("fireworks", "openai").tiers], ["auto", "priority", "flex"]);
+  assert.equal(A.getServiceTierCapabilities("fireworks", "openai").mode, "fireworks-body");
   assert.equal(A.getServiceTierCapabilities("copilot", "openai").supported, false);
   assert.equal(A.getServiceTierCapabilities("copilot", "anthropic").supported, false);
   assert.equal(A.getServiceTierCapabilities("ollama", "ollama").supported, false);
   assert.equal(A.getServiceTierCapabilities("deepseek", "openai").supported, false);
+  assert.equal(A.getServiceTierCapabilities("together", "openai").supported, false);
+  assert.equal(A.getServiceTierCapabilities("venice-ai", "openai").supported, false);
   assert.equal(A.getServiceTierCapabilities("direct", "openai", "https://my-proxy.example.com/v1/chat/completions").supported, false);
 
+  // GUI 드롭다운 옵션 라벨이 플랫폼별 공식 전송값을 반영하는지 확인
+  assert.match(A.getServiceTierOptionLabel("flex", A.getServiceTierCapabilities("fireworks", "openai")), /Spot/i);
+  assert.match(A.getServiceTierOptionLabel("standard_only", A.getServiceTierCapabilities("openai", "openai")), /default/);
+  assert.match(A.getServiceTierOptionLabel("standard_only", A.getServiceTierCapabilities("gemini", "gemini")), /standard/);
+  assert.match(A.getServiceTierOptionLabel("standard_only", A.getServiceTierCapabilities("vertex", "gemini")), /shared/);
+  assert.match(A.getServiceTierOptionLabel("standard_only", A.getServiceTierCapabilities("anthropic", "anthropic")), /standard_only/);
+
   assert.equal(A.normalizeServiceTierForPlatform("flex", "anthropic", "anthropic"), "auto");
-  assert.equal(A.normalizeServiceTierForPlatform("priority", "openrouter", "openai"), "auto");
-  assert.equal(A.normalizeServiceTierForPlatform("standard_only", "bedrock", "anthropic"), "auto");
+  assert.equal(A.normalizeServiceTierForPlatform("flex", "cerebras", "openai"), "auto");
+  assert.equal(A.normalizeServiceTierForPlatform("standard_only", "fireworks", "openai"), "auto");
+  assert.equal(A.normalizeServiceTierForPlatform("priority", "copilot", "openai"), "auto");
+  assert.equal(A.normalizeServiceTierForPlatform("priority", "openrouter", "openai"), "priority");
+  assert.equal(A.normalizeServiceTierForPlatform("standard_only", "bedrock", "anthropic"), "standard_only");
   assert.equal(A.normalizeServiceTierForPlatform("priority", "gemini-express", "gemini"), "priority");
   assert.equal(A.normalizeReportedServiceTier("FAST"), "priority");
+  assert.equal(A.normalizeReportedServiceTier("ON_DEMAND_PRIORITY"), "priority");
+  assert.equal(A.normalizeReportedServiceTier("ON_DEMAND_FLEX"), "flex");
+  assert.equal(A.normalizeReportedServiceTier("ON_DEMAND"), "standard");
 
   // 2) applyServiceTierToRequest 직접 매핑 검증
   {
@@ -5218,8 +5239,33 @@ test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑
     const h = {}; const b = {};
     A.applyServiceTierToRequest("priority", "copilot", "anthropic", h, b);
     A.applyServiceTierToRequest("standard_only", "copilot", "anthropic", h, b);
-    A.applyServiceTierToRequest("priority", "openrouter", "openai", h, b);
-    assert.equal(b.service_tier, undefined, "Copilot/OpenRouter에는 service_tier 미전송");
+    A.applyServiceTierToRequest("priority", "together", "openai", h, b);
+    assert.equal(b.service_tier, undefined, "Copilot/Together에는 service_tier 미전송");
+  }
+  {
+    const h = {}; const b = {};
+    A.applyServiceTierToRequest("flex", "fireworks", "openai", h, b);
+    assert.equal(b.service_tier, "spot", "Fireworks 알뜰석은 공식 spot으로 매핑");
+    A.applyServiceTierToRequest("priority", "fireworks", "openai", h, b);
+    assert.equal(b.service_tier, "priority");
+  }
+  {
+    const h = {}; const b = {};
+    A.applyServiceTierToRequest("flex", "cerebras", "openai", h, b);
+    assert.equal(b.service_tier, undefined, "Cerebras는 Flex 미지원");
+    A.applyServiceTierToRequest("priority", "cerebras", "openai", h, b);
+    assert.equal(b.service_tier, "priority");
+  }
+  {
+    const h = {}; const b = {};
+    A.applyServiceTierToRequest("standard_only", "vertex", "gemini", h, b);
+    assert.equal(h["X-Vertex-AI-LLM-Request-Type"], "shared");
+    assert.equal(h["X-Vertex-AI-LLM-Shared-Request-Type"], undefined);
+  }
+  {
+    const h = {}; const b = {};
+    A.applyServiceTierToRequest("standard_only", "bedrock", "anthropic", h, b);
+    assert.equal(h["x-amzn-bedrock-service-tier"], "default");
   }
 
   // 3) executeSingleTurnRequest 실제 요청 구성 + 400 폴백 + Bedrock SigV4 재서명
@@ -5319,7 +5365,7 @@ test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑
     "BASE_PARAMS", "BASE_PLATFORM_CONFIG",
     "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "formatTimeAt", "detectTextLanguage", "resolvePromptLang",
     "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
-    "SERVICE_TIER_META", "getServiceTierCapabilities", "normalizeServiceTierForPlatform", "normalizeReportedServiceTier", "getServiceTierPricingMultiplier", "applyServiceTierToRequest",
+    "SERVICE_TIER_META", "getServiceTierCapabilities", "getServiceTierOptionLabel", "normalizeServiceTierForPlatform", "normalizeReportedServiceTier", "getServiceTierPricingMultiplier", "applyServiceTierToRequest",
     "lookupModelPricing", "computeDiscountReceipt",
     "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
     "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
@@ -5351,13 +5397,14 @@ test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑
   await S.executeSingleTurnRequest({ entry: gemEntry, activeKey: "AIza-test", norm: baseNorm, eff: S.resolveEffectiveParams({}, gemEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
   assert.equal(fetchCalls.at(-1).body.serviceTier, "flex");
 
-  // Vertex Express -> X-Vertex-AI-LLM-Shared-Request-Type
+  // Vertex Express -> X-Vertex-AI-LLM-Request-Type: shared + X-Vertex-AI-LLM-Shared-Request-Type
   fetchCalls.length = 0;
   const expEntry = S.ensureEntryShape({
     id: "st-exp", displayName: "Express", format: "gemini", modelId: "gemini-3.5-flash", apiKey: "AIza-exp",
     platformConfig: { platform: "gemini-express", serviceTier: "priority" }
   });
   await S.executeSingleTurnRequest({ entry: expEntry, activeKey: "AIza-exp", norm: baseNorm, eff: S.resolveEffectiveParams({}, expEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).headers["X-Vertex-AI-LLM-Request-Type"], "shared");
   assert.equal(fetchCalls.at(-1).headers["X-Vertex-AI-LLM-Shared-Request-Type"], "priority");
 
   // Bedrock Claude -> x-amzn-bedrock-service-tier + SigV4 SignedHeaders에 포함
@@ -5380,15 +5427,44 @@ test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑
   assert.equal(fetchCalls.at(-1).body.service_tier, "priority");
   assert.match(fetchCalls.at(-1).headers.Authorization, /^AWS4-HMAC-SHA256 /);
 
-  // OpenRouter & Copilot -> service_tier 미전송
+  // OpenRouter · Azure OpenAI · Vercel AI Gateway · Cerebras · Fireworks -> 공식 규격대로 body.service_tier 전송
   fetchCalls.length = 0;
   const orEntry = S.ensureEntryShape({
     id: "st-or", displayName: "OR", format: "openai", modelId: "openai/gpt-5", endpoint: "https://openrouter.ai/api/v1/chat/completions", apiKey: "sk-or",
     platformConfig: { platform: "openrouter", serviceTier: "priority" }
   });
   await S.executeSingleTurnRequest({ entry: orEntry, activeKey: "sk-or", norm: baseNorm, eff: S.resolveEffectiveParams({}, orEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
-  assert.equal(fetchCalls.at(-1).body.service_tier, undefined);
+  assert.equal(fetchCalls.at(-1).body.service_tier, "priority");
 
+  const azEntry = S.ensureEntryShape({
+    id: "st-az", displayName: "Azure", format: "openai", modelId: "gpt-5", endpoint: "https://myres.openai.azure.com/openai/v1/chat/completions", apiKey: "az-1",
+    platformConfig: { platform: "azure-openai", serviceTier: "flex" }
+  });
+  await S.executeSingleTurnRequest({ entry: azEntry, activeKey: "az-1", norm: baseNorm, eff: S.resolveEffectiveParams({}, azEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).body.service_tier, "flex");
+
+  const fwEntry = S.ensureEntryShape({
+    id: "st-fw", displayName: "Fireworks", format: "openai", modelId: "accounts/fireworks/models/deepseek-v3", endpoint: "https://api.fireworks.ai/inference/v1/chat/completions", apiKey: "fw-1",
+    platformConfig: { platform: "fireworks", serviceTier: "flex" }
+  });
+  await S.executeSingleTurnRequest({ entry: fwEntry, activeKey: "fw-1", norm: baseNorm, eff: S.resolveEffectiveParams({}, fwEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).body.service_tier, "spot");
+
+  const cerEntry = S.ensureEntryShape({
+    id: "st-cer", displayName: "Cerebras", format: "openai", modelId: "qwen-3-32b", endpoint: "https://api.cerebras.ai/v1/chat/completions", apiKey: "cer-1",
+    platformConfig: { platform: "cerebras", serviceTier: "priority" }
+  });
+  await S.executeSingleTurnRequest({ entry: cerEntry, activeKey: "cer-1", norm: baseNorm, eff: S.resolveEffectiveParams({}, cerEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).body.service_tier, "priority");
+
+  const vgwEntry = S.ensureEntryShape({
+    id: "st-vgw", displayName: "Vercel", format: "openai", modelId: "openai/gpt-5", endpoint: "https://ai-gateway.vercel.sh/v1/chat/completions", apiKey: "vgw-1",
+    platformConfig: { platform: "vercel-ai-gateway", serviceTier: "standard_only" }
+  });
+  await S.executeSingleTurnRequest({ entry: vgwEntry, activeKey: "vgw-1", norm: baseNorm, eff: S.resolveEffectiveParams({}, vgwEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).body.service_tier, "default");
+
+  // Copilot -> service_tier 미전송
   const cpEntry = S.ensureEntryShape({
     id: "st-cp", displayName: "CP", format: "anthropic", modelId: "claude-sonnet-4-6",
     platformConfig: { platform: "copilot", serviceTier: "standard_only" }
@@ -5560,6 +5636,45 @@ test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑
   while (!(await respReader.read()).done) {}
   assert.equal(detectiveLogs.at(-1).actualServiceTier, "priority");
   assert.equal(detectiveLogs.at(-1).receipt.tierMultiplier, 2.0);
+
+  // Vertex AI usageMetadata.trafficType ("ON_DEMAND_PRIORITY" / "ON_DEMAND") 파싱 및 다운그레이드 반영
+  const vtxHandlerEntry = S.ensureEntryShape({
+    id: "st-h-vtx", displayName: "Vertex Gem", format: "gemini", modelId: "gemini-3.5-flash",
+    endpoint: "https://global-aiplatform.googleapis.com",
+    platformConfig: { platform: "vertex", vertexProjectId: "p1", vertexRegion: "global", serviceTier: "priority", disableStreaming: true }
+  });
+  ctx.appState.entries.push(vtxHandlerEntry);
+  nextRespFn = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    clone: () => ({ text: async () => "" }),
+    text: async () => JSON.stringify({
+      modelVersion: "gemini-3.5-flash",
+      candidates: [{ content: { parts: [{ text: "VTX_OK" }] }, finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 10, trafficType: "ON_DEMAND_PRIORITY" }
+    })
+  });
+  const vtxRes = await S.createProviderHandler("st-h-vtx")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(vtxRes.success, true);
+  assert.equal(detectiveLogs.at(-1).actualServiceTier, "priority");
+  assert.equal(detectiveLogs.at(-1).receipt.tierMultiplier, 1.8);
+
+  nextRespFn = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    clone: () => ({ text: async () => "" }),
+    text: async () => JSON.stringify({
+      modelVersion: "gemini-3.5-flash",
+      candidates: [{ content: { parts: [{ text: "VTX_DOWN" }] }, finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 10, trafficType: "ON_DEMAND" }
+    })
+  });
+  await S.createProviderHandler("st-h-vtx")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(detectiveLogs.at(-1).requestedServiceTier, "priority");
+  assert.equal(detectiveLogs.at(-1).actualServiceTier, "standard");
+  assert.equal(detectiveLogs.at(-1).receipt.tierMultiplier, 1.0);
 });
 
 test("외부 확장 연결 가이드 사이드 패널 렌더링·열기/닫기·복사·이름채우기·테마·언로드 정리 및 결함 격리", async () => {

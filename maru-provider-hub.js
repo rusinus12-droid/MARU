@@ -1,6 +1,6 @@
 //@name maru-provider-hub
-//@display-name 마루 프로바이더 허브 v0.3.5
-//@version 0.3.5
+//@display-name 마루 프로바이더 허브 v0.3.6
+//@version 0.3.6
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
 //@allowed-ipc libra_world_manager
@@ -2544,8 +2544,9 @@
       return {
         supported: true,
         mode: "vertex-header",
-        tiers: ["auto", "priority", "flex"],
-        note: "Vertex AI Express: 급행(Priority · ~1.8배) / 알뜰석(Flex · 50% 할인) 헤더 적용"
+        tiers: ["auto", "priority", "flex", "standard_only"],
+        labels: { standard_only: "정가 안전석 (shared · PT 우회 표준 요금)" },
+        note: "Vertex AI Express: 급행(priority · ~1.8배) / 알뜰석(flex · 50% 할인) / 정가 안전석(shared · PT 우회) 헤더를 전송해요."
       };
     }
     if (rawPlat === "vertex" || (rawPlat === "direct" && ep.includes("aiplatform.googleapis.com"))) {
@@ -2553,8 +2554,9 @@
         return {
           supported: true,
           mode: "vertex-header",
-          tiers: ["auto", "priority", "flex"],
-          note: "Vertex AI Gemini PayGo: 급행(Priority · ~1.8배) / 알뜰석(Flex · 50% 할인) 헤더 적용"
+          tiers: ["auto", "priority", "flex", "standard_only"],
+          labels: { standard_only: "정가 안전석 (shared · PT 우회 표준 요금)" },
+          note: "Vertex AI Gemini PayGo: 급행(priority · ~1.8배) / 알뜰석(flex · 50% 할인) / 정가 안전석(shared · PT 우회) 헤더를 전송해요."
         };
       }
       return {
@@ -2570,14 +2572,16 @@
           supported: true,
           mode: "openai-body",
           tiers: ["auto", "priority", "flex", "standard_only"],
-          note: "AWS Bedrock Mantle: 바디 service_tier(priority · flex · default) 적용"
+          labels: { standard_only: "정가 안전석 (default · 표준 요금 고정)" },
+          note: "AWS Bedrock Mantle: 바디 service_tier(priority · flex · default)를 지원해요."
         };
       }
       return {
         supported: true,
         mode: "bedrock-header",
-        tiers: ["auto", "priority", "flex"],
-        note: "AWS Bedrock: 급행(Priority) / 알뜰석(Flex) 헤더(x-amzn-bedrock-service-tier) 적용"
+        tiers: ["auto", "priority", "flex", "standard_only"],
+        labels: { standard_only: "정가 안전석 (default · 표준 요금 고정)" },
+        note: "AWS Bedrock: x-amzn-bedrock-service-tier 헤더(priority · flex · default)를 전송해요."
       };
     }
     if (rawPlat === "gemini" || (rawPlat === "direct" && (ep.includes("generativelanguage.googleapis.com") || (!ep && fmt === "gemini")))) {
@@ -2585,6 +2589,7 @@
         supported: true,
         mode: "gemini-body",
         tiers: ["auto", "priority", "flex", "standard_only"],
+        labels: { standard_only: "정가 안전석 (standard · 표준 요금 고정)" },
         note: "Google AI Studio (Gemini API): 급행(priority · ~1.8배) / 알뜰석(flex · 50% 할인) / 정가 안전석(standard) 지원"
       };
     }
@@ -2593,7 +2598,53 @@
         supported: true,
         mode: "anthropic-body",
         tiers: ["auto", "standard_only"],
+        labels: { standard_only: "정가 안전석 (standard_only · 우선 용량 차단)" },
         note: "Anthropic 공식 API는 일반석(auto)과 정가 안전석(standard_only · Priority 용량 차단)만 지원해요."
+      };
+    }
+    if (rawPlat === "azure-openai" || (rawPlat === "direct" && ep.includes("openai.azure.com"))) {
+      return {
+        supported: true,
+        mode: "openai-body",
+        tiers: ["auto", "priority", "flex", "standard_only"],
+        labels: { standard_only: "정가 안전석 (default · 표준 요금 고정)" },
+        note: "Azure OpenAI / Foundry v1: 바디 service_tier(priority · flex · default)를 지원해요."
+      };
+    }
+    if (rawPlat === "openrouter" || (rawPlat === "direct" && ep.includes("openrouter.ai"))) {
+      return {
+        supported: true,
+        mode: "openai-body",
+        tiers: ["auto", "priority", "flex", "standard_only"],
+        labels: { standard_only: "정가 안전석 (default · 표준 요금 고정)" },
+        note: "OpenRouter: 업스트림 지원 모델에 바디 service_tier(priority · flex · default)를 전달해요."
+      };
+    }
+    if (rawPlat === "vercel-ai-gateway" || (rawPlat === "direct" && ep.includes("ai-gateway.vercel.sh"))) {
+      return {
+        supported: true,
+        mode: "openai-body",
+        tiers: ["auto", "priority", "flex", "standard_only"],
+        labels: { standard_only: "정가 안전석 (default · 표준 요금 고정)" },
+        note: "Vercel AI Gateway: 업스트림 지원 모델에 바디 service_tier(priority · flex · default)를 전달해요."
+      };
+    }
+    if (rawPlat === "cerebras" || (rawPlat === "direct" && ep.includes("api.cerebras.ai"))) {
+      return {
+        supported: true,
+        mode: "openai-body",
+        tiers: ["auto", "priority", "standard_only"],
+        labels: { standard_only: "정가 안전석 (default · 표준 우선순위)" },
+        note: "Cerebras 공식 API: 바디 service_tier(priority · default)를 지원해요. (Flex 미지원)"
+      };
+    }
+    if (rawPlat === "fireworks" || (rawPlat === "direct" && ep.includes("fireworks.ai"))) {
+      return {
+        supported: true,
+        mode: "fireworks-body",
+        tiers: ["auto", "priority", "flex"],
+        labels: { flex: "여유 알뜰석 (Spot · 지연 허용·할인)" },
+        note: "Fireworks AI Serverless: 급행(priority) / 알뜰석(spot · 할인) 바디 service_tier를 지원해요."
       };
     }
     if (rawPlat === "openai" || rawPlat === "responses" || (rawPlat === "direct" && (ep.includes("api.openai.com") || (!ep && (fmt === "openai" || fmt === "responses"))))) {
@@ -2601,6 +2652,7 @@
         supported: true,
         mode: "openai-body",
         tiers: ["auto", "priority", "flex", "standard_only"],
+        labels: { standard_only: "정가 안전석 (default · 표준 요금 고정)" },
         note: "OpenAI 공식 API: 급행(priority · 2배) / 알뜰석(flex · 50% 할인) / 정가 안전석(default) 지원"
       };
     }
@@ -2610,6 +2662,10 @@
       tiers: ["auto"],
       note: "이 플랫폼은 좌석 등급(Service Tier)을 지원하지 않아 기본값으로 요청돼요."
     };
+  }
+
+  function getServiceTierOptionLabel(tier, cap) {
+    return cap?.labels?.[tier] || SERVICE_TIER_META[tier]?.label || SERVICE_TIER_META.auto.label;
   }
 
   function normalizeServiceTierForPlatform(tier, platform, format, url = "") {
@@ -2622,18 +2678,24 @@
     if (typeof raw !== "string") return "";
     const s = raw.trim().toLowerCase();
     if (!s) return "";
-    if (s === "fast") return "priority";
+    if (s === "fast" || s === "on_demand_priority") return "priority";
+    if (s === "on_demand_flex") return "flex";
+    if (s === "on_demand") return "standard";
+    if (s === "provisioned_throughput") return "dedicated";
     return s;
   }
 
   function getServiceTierPricingMultiplier(serviceTier, platform, format, url = "") {
     const raw = normalizeReportedServiceTier(serviceTier);
-    if (!raw || raw === "auto" || raw === "default" || raw === "standard" || raw === "standard_only") {
+    if (!raw || raw === "auto" || raw === "default" || raw === "standard" || raw === "standard_only" || raw === "shared") {
       return { mult: 1.0, label: "", appliedTier: raw || "auto" };
     }
     const cap = getServiceTierCapabilities(platform, format, url);
     if (!cap.supported) return { mult: 1.0, label: "", appliedTier: raw };
-    if (raw === "flex" && cap.tiers.includes("flex")) {
+    if ((raw === "flex" || raw === "spot") && cap.tiers.includes("flex")) {
+      if (cap.mode === "fireworks-body" || raw === "spot") {
+        return { mult: 0.5, label: "Spot ~0.5×", appliedTier: raw === "spot" ? "spot" : "flex" };
+      }
       return { mult: 0.5, label: "Flex 0.5×", appliedTier: "flex" };
     }
     if (raw === "priority" && cap.tiers.includes("priority")) {
@@ -2655,12 +2717,17 @@
       return { applied: false, mode: cap.mode, wireValue: "" };
     }
     if (cap.mode === "vertex-header") {
-      headers["X-Vertex-AI-LLM-Shared-Request-Type"] = tier;
-      return { applied: true, mode: cap.mode, wireValue: tier };
+      headers["X-Vertex-AI-LLM-Request-Type"] = "shared";
+      if (tier === "priority" || tier === "flex") {
+        headers["X-Vertex-AI-LLM-Shared-Request-Type"] = tier;
+        return { applied: true, mode: cap.mode, wireValue: tier };
+      }
+      return { applied: true, mode: cap.mode, wireValue: "shared" };
     }
     if (cap.mode === "bedrock-header") {
-      headers["x-amzn-bedrock-service-tier"] = tier;
-      return { applied: true, mode: cap.mode, wireValue: tier };
+      const wireVal = tier === "standard_only" ? "default" : tier;
+      headers["x-amzn-bedrock-service-tier"] = wireVal;
+      return { applied: true, mode: cap.mode, wireValue: wireVal };
     }
     if (cap.mode === "gemini-body") {
       const wireVal = tier === "standard_only" ? "standard" : tier;
@@ -2673,6 +2740,11 @@
         return { applied: true, mode: cap.mode, wireValue: "standard_only" };
       }
       return { applied: false, mode: cap.mode, wireValue: "" };
+    }
+    if (cap.mode === "fireworks-body") {
+      const wireVal = tier === "flex" ? "spot" : tier;
+      bodyObj.service_tier = wireVal;
+      return { applied: true, mode: cap.mode, wireValue: wireVal };
     }
     if (cap.mode === "openai-body") {
       const wireVal = tier === "standard_only" ? "default" : tier;
@@ -3086,7 +3158,7 @@
     if (msg.type === "libra-hello") {
       libraBridgeState.linked = true;
       libraBridgeState.coreVersion = String(msg.version || "");
-      if (!msg.ack) void postLibraBridgeMessage({ type: "maru-hello", version: "0.3.5", ack: true });
+      if (!msg.ack) void postLibraBridgeMessage({ type: "maru-hello", version: "0.3.6", ack: true });
       return true;
     }
     if (msg.type === "libra-bye") {
@@ -3196,7 +3268,7 @@
         handleLibraBridgeMessage(msg, meta);
       });
       libraBridgeState.listenerBound = true;
-      void postLibraBridgeMessage({ type: "maru-hello", version: "0.3.5" });
+      void postLibraBridgeMessage({ type: "maru-hello", version: "0.3.6" });
       return true;
     } catch {
       return false;
@@ -3903,7 +3975,7 @@
           if (!msg.ack) {
             void postMessage(sender, {
               type: "maru-hub-hello",
-              version: "0.3.5",
+              version: "0.3.6",
               ack: true,
               reqId,
               permissions: perms,
@@ -4126,7 +4198,7 @@
           ...normalizeCustomIpcAllow(appState?.externalIpc?.allowedPlugins || [])
         ]);
         for (const name of targets) {
-          void postMessage(name, { type: "maru-hub-hello", version: "0.3.5" });
+          void postMessage(name, { type: "maru-hub-hello", version: "0.3.6" });
         }
         return true;
       }, false);
@@ -4142,7 +4214,7 @@
         } catch {}
         if (maruHubPeers.size > 0) {
           for (const peerName of maruHubPeers.keys()) {
-            void postMessage(peerName, { type: "maru-hub-bye", version: "0.3.5" });
+            void postMessage(peerName, { type: "maru-hub-bye", version: "0.3.6" });
           }
           maruHubPeers.clear();
         }
@@ -7291,7 +7363,7 @@
           params: {
             protocolVersion: "2025-03-26",
             capabilities: {},
-            clientInfo: { name: "maru-provider-hub", version: "0.3.5" }
+            clientInfo: { name: "maru-provider-hub", version: "0.3.6" }
           }
         })
       },
@@ -9230,12 +9302,14 @@
         if (
           (bodyObj.service_tier !== undefined ||
             bodyObj.serviceTier !== undefined ||
+            headers["X-Vertex-AI-LLM-Request-Type"] !== undefined ||
             headers["X-Vertex-AI-LLM-Shared-Request-Type"] !== undefined ||
             headers["x-amzn-bedrock-service-tier"] !== undefined) &&
-          /service[_\s-]?tier|shared[_\s-]?request[_\s-]?type|x-amzn-bedrock-service-tier|(?:unrecognized|unknown|unsupported|invalid|extra).*(?:service_tier|serviceTier|tier)/i.test(probeErr)
+          /service[_\s-]?tier|shared[_\s-]?request[_\s-]?type|request[_\s-]?type|x-amzn-bedrock-service-tier|(?:unrecognized|unknown|unsupported|invalid|extra).*(?:service_tier|serviceTier|tier)/i.test(probeErr)
         ) {
           if (bodyObj.service_tier !== undefined) { delete bodyObj.service_tier; shouldRetry400 = true; }
           if (bodyObj.serviceTier !== undefined) { delete bodyObj.serviceTier; shouldRetry400 = true; }
+          if (headers["X-Vertex-AI-LLM-Request-Type"] !== undefined) { delete headers["X-Vertex-AI-LLM-Request-Type"]; shouldRetry400 = true; }
           if (headers["X-Vertex-AI-LLM-Shared-Request-Type"] !== undefined) { delete headers["X-Vertex-AI-LLM-Shared-Request-Type"]; shouldRetry400 = true; }
           if (headers["x-amzn-bedrock-service-tier"] !== undefined) { delete headers["x-amzn-bedrock-service-tier"]; shouldRetry400 = true; }
         }
@@ -9898,7 +9972,7 @@
                     turnUsage.inputTokens = Number(u.promptTokenCount || turnUsage.inputTokens);
                     turnUsage.cachedReadTokens = Number(u.cachedContentTokenCount || turnUsage.cachedReadTokens);
                     turnUsage.outputTokens = Number((u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)) || turnUsage.outputTokens;
-                    if (u.serviceTier || u.service_tier) setTurnServiceTier(u.serviceTier || u.service_tier);
+                                        if (u.serviceTier || u.service_tier || u.trafficType) setTurnServiceTier(u.serviceTier || u.service_tier || u.trafficType);
                   }
                   const cand = evt?.candidates?.[0];
                   if (cand?.finishReason) gemFinishReason = String(cand.finishReason);
@@ -10049,7 +10123,7 @@
                           turnUsage.inputTokens = Number(u.promptTokenCount || turnUsage.inputTokens);
                           turnUsage.cachedReadTokens = Number(u.cachedContentTokenCount || turnUsage.cachedReadTokens);
                           turnUsage.outputTokens = Number((u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)) || turnUsage.outputTokens;
-                          if (u.serviceTier || u.service_tier) setTurnServiceTier(u.serviceTier || u.service_tier);
+                                              if (u.serviceTier || u.service_tier || u.trafficType) setTurnServiceTier(u.serviceTier || u.service_tier || u.trafficType);
                         }
                         const cand = g?.candidates?.[0];
                         if (cand?.finishReason) gemFinishReason = String(cand.finishReason);
@@ -10930,7 +11004,7 @@
     { id: "dark", label: "다크", swatch: ["#12151B", "#F0A35E"] },
     { id: "pastel", label: "파스텔", swatch: ["#F7F4FB", "#8B5CC7"] }
   ];
-  const UI_STYLE_VERSION = "0.3.5";
+  const UI_STYLE_VERSION = "0.3.6";
 
   function resolveUiTheme(raw = appState?.uiTheme) {
     return UI_THEMES.some((t) => t.id === raw) ? raw : "light";
@@ -11227,6 +11301,7 @@
       .maru-input:focus, .maru-select:focus, .maru-textarea:focus { outline: none; border-color: var(--maru-accent); box-shadow: 0 0 0 3px var(--maru-focus-ring); }
       .maru-input::placeholder, .maru-textarea::placeholder { color: var(--maru-placeholder); }
       .maru-input[readonly] { background: var(--maru-wash); color: var(--maru-ink-3); cursor: default; }
+      .maru-input:disabled, .maru-select:disabled, .maru-textarea:disabled { opacity: 0.55; cursor: not-allowed; background: var(--maru-wash); color: var(--maru-muted); }
       .maru-preview-quote { background: var(--maru-code-bg); color: var(--maru-code-ink); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; line-height: 1.65; white-space: pre-line; margin-top: 10px; }
 
       /* 영수증 · 탐정 */
@@ -14054,11 +14129,11 @@
                 <div>
                   <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">좌석 등급 (Service Tier)</div>
                   <select class="maru-select" id="maru-tier-select" ${tierCap.supported ? "" : "disabled"}>
-                    ${tierCap.tiers.map((t) => `<option value="${t}" ${effectiveDraftTier === t ? "selected" : ""}>${escapeHtml((SERVICE_TIER_META[t] || SERVICE_TIER_META.auto).label)}</option>`).join("")}
+                    ${tierCap.tiers.map((t) => `<option value="${t}" ${effectiveDraftTier === t ? "selected" : ""}>${escapeHtml(getServiceTierOptionLabel(t, tierCap))}</option>`).join("")}
                   </select>
                 </div>
               </div>
-              <div style="font-size:11px;color:var(--maru-muted);margin-top:5px;">${escapeHtml(tierCap.note)}</div>
+              <div id="maru-tier-note" style="font-size:11px;color:var(--maru-muted);margin-top:5px;">${escapeHtml(tierCap.note)}</div>
 
               ${buildPlatformExtraHtml(pc)}
 
@@ -14385,7 +14460,7 @@
               <div>
                 <div class="maru-title-row">
                   <h1 class="maru-title">마루 프로바이더 허브</h1>
-                  <span class="maru-version">v0.3.5</span>
+                  <span class="maru-version">v0.3.6</span>
                 </div>
                 <p class="maru-sub">멀티 플랫폼 직결 · 공식 규격 자동 보정 · 캐시 방어 · MCP</p>
               </div>
@@ -15432,6 +15507,12 @@
       activeDraft.endpoint = cat.defaultEndpoint;
       if (cat.format === "responses") activeDraft.platformConfig.platform = "responses";
       else if (cat.format === "ollama") activeDraft.platformConfig.platform = "ollama";
+      activeDraft.platformConfig.serviceTier = normalizeServiceTierForPlatform(
+        activeDraft.platformConfig.serviceTier,
+        normalizePlatformId(activeDraft.platformConfig.platform, activeDraft.format, activeDraft.endpoint),
+        activeDraft.format,
+        activeDraft.endpoint
+      );
       activeDraft.flagCardId = cat.recommendedFlagCard;
       activeDraft.flags = getRecommendedFlagsForEntry(activeDraft);
       activeDraft.displayName = (activeDraft.displayName || "").trim() || cat.defaultModelId;
@@ -15535,6 +15616,12 @@
       if (preset.flagCardId) activeDraft.flagCardId = preset.flagCardId;
       const autoCfg = resolveAutoEndpointForPlatform(plat, activeDraft);
       activeDraft.endpoint = autoCfg.endpoint;
+      activeDraft.platformConfig.serviceTier = normalizeServiceTierForPlatform(
+        activeDraft.platformConfig.serviceTier,
+        plat,
+        activeDraft.format,
+        activeDraft.endpoint
+      );
       renderUi();
     });
 
@@ -16101,6 +16188,6 @@
     void MaruCompatModule.refreshState();
     await syncFloatingQuickButton();
     void startModelListDedupeObserver();
-    console.info(`[${DISPLAY_NAME} v0.3.5] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
+    console.info(`[${DISPLAY_NAME} v0.3.6] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
   })();
 })();
