@@ -928,6 +928,8 @@ test("GCP Vertex AI: ya29 검증 · 명시적 캐시 · Claude 1h 베타 · Open
   };
   const deps = [
     "b64UrlBytes", "b64UrlStr", "awsEncode", "sha256Hex", "hmacSha256",
+    "ENC_PREFIX", "isEncryptedSecret", "VERTEX_AI_URL_RE", "isVertexAiEndpoint", "normalizeVertexRegion", "getVertexHost",
+    "parseVertexServiceAccount",
     "getVertexAccessToken", "buildVertexBaseUrl", "signBedrockRequest",
     "estimateTokenWeight", "estimateTokensUniversal", "fastHash",
     "tryPrepareGeminiServerCache", "executeSingleTurnRequest", "getProviderCapabilities"
@@ -3119,4 +3121,292 @@ test("무성적 요약: EXPLICIT_HINT_RE 행위·해부학·자세·그룹·도�
   // 비성적 문장은 미감지 (false positive 방지)
   assert.ok(!hit("그는 학교에 갔다"), "비성적 문장 미감지");
   assert.ok(!hit("empty room was cold"), "비성적 영문 미감지 (cold — 성적 신호 없음)");
+});
+
+// ─────────────────────────────────────────────────────────────
+// Vertex AI 서비스 계정 JSON · 전용 키 회전 · 주소 고정
+// ─────────────────────────────────────────────────────────────
+async function makeServiceAccount(email, projectId, keyId) {
+  const pair = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", pair.privateKey)).toString("base64");
+  const pem = `-----BEGIN PRIVATE KEY-----\n${pkcs8.match(/.{1,64}/g).join("\n")}\n-----END PRIVATE KEY-----\n`;
+  return {
+    type: "service_account",
+    project_id: projectId,
+    private_key_id: keyId,
+    private_key: pem,
+    client_email: email,
+    token_uri: "https://oauth2.googleapis.com/token"
+  };
+}
+
+function loadVertexHelpers(extraCtx = {}) {
+  const ctx = {
+    console,
+    URL,
+    atob: globalThis.atob,
+    btoa: globalThis.btoa,
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    appState: { useRisuProxyFallback: false },
+    vertexTokenCache: new Map(),
+    keyRoundRobinCursor: new Map(),
+    ...extraCtx
+  };
+  const names = [
+    "fastHash", "ENC_PREFIX", "isEncryptedSecret", "b64UrlBytes", "b64UrlStr",
+    "VERTEX_AI_URL_RE", "isVertexAiEndpoint", "normalizeVertexRegion", "getVertexHost", "isVertexEntry",
+    "parseVertexServiceAccount", "parseVertexServiceAccountPool", "serializeVertexServiceAccountPool",
+    "vertexAccountSignature", "getVertexCredentialList", "getVertexAccessToken", "buildVertexBaseUrl",
+    "parseKeyList", "getAllEntryKeys", "getRotationCredentials", "describeRotationCount", "pickRotatedKeys",
+    "addVertexServiceAccountsToDraft", "summarizeVertexAddResult", "resolveRetryMethodOrder"
+  ];
+  vm.createContext(ctx);
+  vm.runInContext(`${names.map(grab).join("\n")}\n;globalThis.__v = { ${names.join(", ")} };`, ctx);
+  return { V: ctx.__v, ctx };
+}
+
+test("Vertex 주소 고정: aiplatform 전용 · 리전 정리 · AI Studio 주소 차단", () => {
+  const { V } = loadVertexHelpers();
+  assert.equal(V.normalizeVertexRegion(""), "global");
+  assert.equal(V.normalizeVertexRegion("  US-East5 "), "us-east5");
+  assert.equal(V.normalizeVertexRegion("https://europe-west1-aiplatform.googleapis.com/v1/projects/p/locations/europe-west1/publishers"), "europe-west1");
+  assert.equal(V.normalizeVertexRegion("https://asia-northeast3-aiplatform.googleapis.com"), "asia-northeast3");
+  assert.equal(V.normalizeVertexRegion("https://aiplatform.googleapis.com"), "global");
+  assert.equal(V.getVertexHost("global"), "https://aiplatform.googleapis.com");
+  assert.equal(V.getVertexHost("us-central1"), "https://us-central1-aiplatform.googleapis.com");
+  // 리전 칸에 엉뚱한 주소를 넣어도 호스트는 여전히 aiplatform
+  assert.ok(V.isVertexAiEndpoint(V.getVertexHost("generativelanguage.googleapis.com")));
+
+  assert.ok(V.isVertexAiEndpoint("https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/google/models/x:generateContent"));
+  assert.ok(V.isVertexAiEndpoint("https://us-east5-aiplatform.googleapis.com/v1/projects/p"));
+  assert.ok(!V.isVertexAiEndpoint("https://generativelanguage.googleapis.com/v1beta/models/gemini:generateContent"), "AI Studio 주소 거부");
+  assert.ok(!V.isVertexAiEndpoint("https://aiplatform.googleapis.com.evil.example/v1"), "도메인 꼬리 위장 거부");
+  assert.ok(!V.isVertexAiEndpoint("https://evil.example/aiplatform.googleapis.com/v1"), "경로 위장 거부");
+  assert.ok(!V.isVertexAiEndpoint("http://aiplatform.googleapis.com/v1"), "평문 http 거부");
+  assert.ok(!V.isVertexAiEndpoint(""));
+
+  assert.equal(
+    V.buildVertexBaseUrl("Proj-1", "US-East5"),
+    "https://us-east5-aiplatform.googleapis.com/v1/projects/Proj-1/locations/us-east5"
+  );
+});
+
+test("Vertex 서비스 계정 JSON 해석 · 회전 후보 · 초안 추가", async () => {
+  const { V } = loadVertexHelpers();
+  const a = await makeServiceAccount("a@p1.iam.gserviceaccount.com", "p1", "kid-a");
+  const b = await makeServiceAccount("b@p2.iam.gserviceaccount.com", "p2", "kid-b");
+  const c = await makeServiceAccount("c@p3.iam.gserviceaccount.com", "p3", "kid-c");
+
+  // 해석·검증
+  const okInfo = V.parseVertexServiceAccount(`﻿${JSON.stringify(a)}`);
+  assert.equal(okInfo.ok, true, "BOM 붙은 파일도 읽음");
+  assert.equal(okInfo.clientEmail, a.client_email);
+  assert.equal(okInfo.projectId, "p1");
+  assert.match(V.parseVertexServiceAccount("").error, /비어/);
+  assert.match(V.parseVertexServiceAccount("{oops").error, /JSON/);
+  assert.match(V.parseVertexServiceAccount(JSON.stringify({ type: "authorized_user", client_email: "x" })).error, /서비스 계정 키가 아니/);
+  assert.match(V.parseVertexServiceAccount(JSON.stringify({ type: "service_account", client_email: "x@y" })).error, /private_key/);
+  assert.match(V.parseVertexServiceAccount("maru_enc_v1:abc").error, /금고/);
+
+  // 회전 후보: 기본 → 예비(중복 제거) → ya29 토큰(일반 API 키는 무시)
+  const entry = {
+    id: "vx",
+    format: "gemini",
+    apiKey: "ya29.tok1, AIzaNotForVertex",
+    platformConfig: {
+      platform: "vertex",
+      keyRotation: "on-error",
+      vertexServiceAccountJson: JSON.stringify(a),
+      vertexExtraServiceAccountsJson: JSON.stringify([b, a, c])
+    }
+  };
+  assert.equal(V.isVertexEntry(entry), true);
+  assert.equal(V.isVertexEntry({ ...entry, format: "ollama" }), false);
+  const creds = V.getRotationCredentials(entry);
+  assert.equal(creds.length, 4, "a·b·c + ya29 1개 (a 중복·AIza 키 제외)");
+  assert.equal(JSON.parse(creds[0]).client_email, a.client_email);
+  assert.equal(JSON.parse(creds[1]).client_email, b.client_email);
+  assert.equal(JSON.parse(creds[2]).client_email, c.client_email);
+  assert.equal(creds[3], "ya29.tok1");
+  assert.equal(V.describeRotationCount(entry), "총 4개 계정");
+  assert.equal(V.describeRotationCount({ apiKey: "k1,k2", platformConfig: { platform: "direct", extraApiKeys: "k3" } }), "총 3개 키");
+
+  // 순환(round-robin): 요청마다 시작 계정이 바뀐다
+  const rr = { ...entry, platformConfig: { ...entry.platformConfig, keyRotation: "round-robin" } };
+  const first = V.pickRotatedKeys(rr);
+  const second = V.pickRotatedKeys(rr);
+  assert.equal(first.length, 4);
+  assert.equal(second[0], first[1], "두 번째 요청은 다음 계정부터");
+  assert.deepEqual(V.pickRotatedKeys({ ...entry, platformConfig: { ...entry.platformConfig, keyRotation: "off" } }).length, 1);
+
+  // 기본 JSON이 깨져 있으면 원문을 첫 후보로 남겨 요청 시 원인이 드러나게
+  const broken = { ...entry, apiKey: "", platformConfig: { ...entry.platformConfig, vertexServiceAccountJson: "{broken", vertexExtraServiceAccountsJson: "" } };
+  assert.deepEqual([...V.getVertexCredentialList(broken)], ["{broken"]);
+
+  // 초안 추가: 기본이 비어 있으면 첫 계정이 기본, 배열 붙여넣기 펼침, 중복 건너뜀
+  const draft = { apiKey: "", platformConfig: { platform: "vertex", vertexServiceAccountJson: "", vertexExtraServiceAccountsJson: "" } };
+  const r1 = V.addVertexServiceAccountsToDraft(draft, [
+    { name: "a.json", text: JSON.stringify(a) },
+    { name: "pasted", text: JSON.stringify([b, a]) },
+    { name: "bad.json", text: "nope" },
+    { name: "big.json", text: "", error: "파일이 너무 커요" }
+  ], "pool");
+  assert.equal(r1.primary, 1);
+  assert.equal(r1.pool, 1);
+  assert.equal(r1.duplicates, 1);
+  assert.equal(r1.errors.length, 2);
+  assert.equal(JSON.parse(draft.platformConfig.vertexServiceAccountJson).client_email, a.client_email);
+  assert.equal(V.parseVertexServiceAccountPool(draft.platformConfig.vertexExtraServiceAccountsJson).length, 1);
+  const sum = V.summarizeVertexAddResult(r1);
+  assert.equal(sum.tone, "ok");
+  assert.match(sum.text, /예비 계정 1개 추가/);
+
+  // target "primary": 새 계정이 기본을 교체하고, 예비 목록에 같은 계정이 있으면 빠진다
+  const r2 = V.addVertexServiceAccountsToDraft(draft, [{ name: "b.json", text: JSON.stringify(b) }], "primary");
+  assert.equal(r2.primary, 1);
+  assert.equal(JSON.parse(draft.platformConfig.vertexServiceAccountJson).client_email, b.client_email);
+  assert.equal(draft.platformConfig.vertexExtraServiceAccountsJson, "", "b가 기본으로 올라가며 예비 목록에서 빠짐 (a는 덮어써짐)");
+
+  // 금고가 잠겨 있으면 손대지 않는다
+  const locked = { platformConfig: { vertexServiceAccountJson: "maru_enc_v1:xyz", vertexExtraServiceAccountsJson: "" } };
+  const r3 = V.addVertexServiceAccountsToDraft(locked, [{ text: JSON.stringify(c) }], "pool");
+  assert.equal(r3.errors.length, 1);
+  assert.equal(locked.platformConfig.vertexServiceAccountJson, "maru_enc_v1:xyz");
+});
+
+test("Vertex 액세스 토큰: 회전이 고른 서비스 계정 JSON으로 서명 · 계정별 프로젝트", async () => {
+  const tokenCalls = [];
+  const { V } = loadVertexHelpers({
+    RisuBridge: {
+      smartFetch: async (url, init) => {
+        tokenCalls.push({ url, body: init.body });
+        const assertion = decodeURIComponent(/assertion=([^&]+)/.exec(init.body)[1]);
+        const claim = JSON.parse(Buffer.from(assertion.split(".")[1], "base64url").toString("utf8"));
+        return { ok: true, status: 200, json: async () => ({ access_token: `tok-for-${claim.iss}`, expires_in: 3600 }) };
+      }
+    }
+  });
+  const a = await makeServiceAccount("a@p1.iam.gserviceaccount.com", "p1", "kid-a");
+  const b = await makeServiceAccount("b@p2.iam.gserviceaccount.com", "p2", "kid-b");
+  const pc = { vertexProjectId: "", vertexServiceAccountJson: JSON.stringify(a) };
+
+  const viaPrimary = await V.getVertexAccessToken(pc, "");
+  assert.equal(viaPrimary.token, `tok-for-${a.client_email}`);
+  assert.equal(viaPrimary.projectId, "p1");
+  assert.equal(tokenCalls[0].url, "https://oauth2.googleapis.com/token");
+
+  const viaPool = await V.getVertexAccessToken(pc, JSON.stringify(b));
+  assert.equal(viaPool.token, `tok-for-${b.client_email}`, "예비 계정 JSON으로 따로 서명");
+  assert.equal(viaPool.projectId, "p2", "프로젝트 ID 칸이 비면 계정마다 자기 project_id");
+
+  await V.getVertexAccessToken(pc, JSON.stringify(b));
+  assert.equal(tokenCalls.length, 2, "같은 계정은 캐시된 토큰 재사용");
+
+  const pinned = await V.getVertexAccessToken({ ...pc, vertexProjectId: "shared-proj" }, JSON.stringify(b));
+  assert.equal(pinned.projectId, "shared-proj", "프로젝트 ID를 적으면 모든 계정이 그 프로젝트로");
+
+  await assert.rejects(() => V.getVertexAccessToken({ vertexServiceAccountJson: "{nope" }, ""), /서비스 계정 JSON을 읽지 못했어요/);
+  await assert.rejects(() => V.getVertexAccessToken({ vertexServiceAccountJson: "" }, ""), /입력해 주세요/);
+  // ya29 토큰은 프로젝트 ID가 없으면 기본 JSON의 project_id를 빌려 쓴다
+  const viaToken = await V.getVertexAccessToken(pc, "ya29.abc");
+  assert.deepEqual({ ...viaToken }, { token: "ya29.abc", projectId: "p1" });
+});
+
+test("Vertex 엔트리 정규화: 옛 AI Studio 주소가 남아 있어도 aiplatform으로 바로잡음", () => {
+  const { V } = loadVertexHelpers();
+  const { A } = load();
+  const ctx = {
+    BASE_PARAMS: { temperature: 0.9 },
+    BASE_PLATFORM_CONFIG: { platform: "direct" },
+    normalizeEntryRouters: A.normalizeEntryRouters,
+    normalizeModelCascade: A.normalizeModelCascade,
+    filterScheduledPricing: A.filterScheduledPricing,
+    normalizeVertexRegion: V.normalizeVertexRegion,
+    getVertexHost: V.getVertexHost
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${grab("ensureEntryShape")}\n;globalThis.__ensure = ensureEntryShape;`, ctx);
+  const shaped = ctx.__ensure({
+    id: "v1",
+    format: "gemini",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta",
+    platformConfig: { platform: "vertex", vertexRegion: "US-EAST5" }
+  });
+  assert.equal(shaped.endpoint, "https://us-east5-aiplatform.googleapis.com");
+  assert.equal(shaped.platformConfig.vertexRegion, "us-east5");
+  const other = ctx.__ensure({ id: "d1", format: "openai", endpoint: "https://api.example.com/v1", platformConfig: { platform: "direct" } });
+  assert.equal(other.endpoint, "https://api.example.com/v1", "다른 플랫폼 주소는 그대로");
+});
+
+test("전역 탈옥 재시도 방법 순서: 저장된 순서 유지 · 새 방법은 뒤에", () => {
+  const { V } = loadVertexHelpers();
+  const all = ["persona", "draft", "prefill", "cot"];
+  const order = (...args) => [...V.resolveRetryMethodOrder(...args)];
+  assert.deepEqual(order(["cot", "persona"], ["draft"], all), ["cot", "persona", "draft", "prefill"]);
+  assert.deepEqual(order([], ["prefill", "persona"], all), ["prefill", "persona", "draft", "cot"]);
+  assert.deepEqual(order(["gone", "cot", "cot"], null, all), ["cot", "persona", "draft", "prefill"], "없어진 방법·중복 제거");
+});
+
+test("파라미터 탭: 추론 설정은 '생각하기' 탭으로 분리", () => {
+  const capFor = (mode) => ({
+    providerLabel: "테스트",
+    supportedParams: ["topK", "topA", "stopSequences", "seed"],
+    reasoningMode: mode,
+    reasoningLabel: mode === "budget" ? "thinking.budget_tokens" : "reasoning_effort",
+    reasoningTagSupported: mode !== "none",
+    reasoningTagLabel: "추론 태그",
+    supportsAdaptiveThinking: mode === "budget",
+    maxTokensLabel: "max_tokens",
+    maxContextSupported: false,
+    verbositySupported: false
+  });
+  let cap = capFor("budget");
+  const ctx = {
+    activeDraft: { platformConfig: { disableReasoning: false } },
+    getProviderCapabilities: () => cap,
+    describeTopK: () => ({ pill: "", tone: "" }),
+    describeTopA: () => ({ pill: "", tone: "" }),
+    describePresence: () => ({ pill: "", tone: "" }),
+    describeFrequency: () => ({ pill: "", tone: "" }),
+    describeRepetition: () => ({ pill: "", tone: "" }),
+    describeTemperature: () => ({ pill: "", tone: "" }),
+    describeTopP: () => ({ pill: "", tone: "" }),
+    describeMinP: () => ({ pill: "", tone: "" })
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${["escapeHtml", "activeParamTab", "buildParamTabHtml"].map(grab).join("\n")}\n;globalThis.__p = { build: buildParamTabHtml, setTab: (t) => { activeParamTab = t; } };`,
+    ctx
+  );
+  const P = ctx.__p;
+  const params = { topK: 40, topA: 0, maxTokens: 8192, thinking: "off", thinkingBudget: 8192, reasoningEffort: "medium", reasoningTag: "think" };
+
+  P.setTab("detail");
+  const detail = P.build(params, ctx.activeDraft);
+  assert.match(detail, /maru-maxtokens-select/, "최대 출력 토큰은 정밀 탭에 남음");
+  assert.doesNotMatch(detail, /maru-thinking-budget|maru-thinking-select|maru-reasoning-tag/, "추론 항목은 정밀 탭에서 빠짐");
+
+  P.setTab("think");
+  const think = P.build(params, ctx.activeDraft);
+  assert.match(think, /id="maru-thinking-budget"/);
+  assert.match(think, /id="maru-reasoning-tag"/);
+  assert.match(think, /value="8192" selected/);
+  assert.doesNotMatch(think, /id="maru-thinking-select"/, "고정 예산일 때는 적응형 강도 칸 없음");
+
+  const adaptive = P.build({ ...params, thinking: "adaptive", reasoningEffort: "high" }, ctx.activeDraft);
+  assert.match(adaptive, /id="maru-thinking-select"/, "적응형이면 생각 강도 칸 표시");
+  assert.match(adaptive, /value="high" selected/);
+
+  cap = capFor("effort");
+  const effort = P.build(params, ctx.activeDraft);
+  assert.match(effort, /id="maru-thinking-select"/);
+  assert.doesNotMatch(effort, /maru-thinking-budget/);
+
+  cap = capFor("none");
+  assert.match(P.build(params, ctx.activeDraft), /지원하지 않아/);
 });

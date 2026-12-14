@@ -1,6 +1,6 @@
 //@name maru-provider-hub
-//@display-name 마루 프로바이더 허브 v0.2.12
-//@version 0.2.12
+//@display-name 마루 프로바이더 허브 v0.2.13
+//@version 0.2.13
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
 
@@ -62,7 +62,8 @@
     enableWebSearch: false, // 제공사 공식 웹검색
     vertexProjectId: "",
     vertexRegion: "global",
-    vertexServiceAccountJson: "",
+    vertexServiceAccountJson: "", // 기본 서비스 계정 JSON (키 파일 내용 그대로)
+    vertexExtraServiceAccountsJson: "", // 키 회전용 예비 서비스 계정 JSON 목록 — JSON 배열 문자열 (금고 암호화·백업 마스킹을 문자열 단위로 처리)
     bedrockRegion: "us-east-1",
     bedrockAccessKeyId: "",
     bedrockSecretAccessKey: "",
@@ -151,6 +152,7 @@
   /*__MARU_DEFAULT_STATE_START__*/
   const DEFAULT_STATE = {
     uiLanguage: "auto", // "auto" | "ko" | "en" | "ja"
+    uiTheme: "light", // "light"(밝은 종이) | "dark"(다크) | "pastel"(파스텔)
     promptLanguage: "auto", // "auto" | "ko" | "en" | "ja"
     useRisuProxyFallback: false,
     floatingButtonEnabled: false,
@@ -171,6 +173,7 @@
       jailbreakStage3Recovery: true, // 3단계 마스터: 거절 자동 복구 — 아래 보조 설정(재시도·프리필·요약·은폐·스크럽)의 마스터 스위치
       jailbreakStage3AutoRetry: true, // 3단계 별도 스위치: 거절 감지 시 재시도 여부 — 꺼두면 거절 응답을 그대로 반환
       jailbreakRetryMethods: ["toolcall", "persona", "intro", "indirect", "bits", "draft"], // 재시도 방법 순서 — 사용자가 지정한 순서대로 시도 (제거 가능)
+      jailbreakRetryMethodOrder: [], // 편집기 표시 순서(꺼진 방법 포함) — 비어 있으면 jailbreakRetryMethods 순서 + 나머지 기본 순서
       jailbreakRetryMax: 2, // 재시도 상한 — 방법 큐가 짧아도 turn 한도를 초과하지 않는 총 시도 횟수 상한
       jailbreakPersonaFrame: "off", // 작가 페르소나 프레임 — "off" | "private"(프라이빗 포스처) | "anchor"(1인칭 셀프 앵커)
       jailbreakPersonaFrameName: "", // 프레임에서 쓸 작가 이름 — 비우면 "작가"
@@ -309,7 +312,7 @@
       el = hostDoc.createElement("div");
       el.id = "maru-provider-overlay";
       el.style.cssText =
-        "position:fixed;inset:0;width:100%;height:100%;z-index:100000;overflow:auto;display:none;background:#FAF7F2;";
+        "position:fixed;inset:0;width:100%;height:100%;z-index:100000;overflow:auto;display:none;background:var(--maru-bg, #FAF7F2);";
       hostDoc.body.appendChild(el);
     }
     return el;
@@ -1925,36 +1928,151 @@
     return await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(msg));
   }
 
+  // (A-0) Vertex AI 주소 규칙
+  // Vertex AI는 반드시 aiplatform.googleapis.com(리전별 {region}-aiplatform…) 으로만 요청한다.
+  // Google AI Studio(Gemini API · generativelanguage.googleapis.com)나 다른 게이트웨이 주소를 가리키면 안 된다.
+  const VERTEX_AI_URL_RE = /^https:\/\/(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com(?:[/?#]|$)/i;
+
+  function isVertexAiEndpoint(url) {
+    return VERTEX_AI_URL_RE.test(String(url || "").trim());
+  }
+
+  // 리전 입력 정리: 공백·대문자 제거, 주소를 통째로 붙여넣은 경우(…/locations/us-east5/… 또는 us-east5-aiplatform…)에서 리전만 뽑는다
+  function normalizeVertexRegion(region) {
+    const raw = String(region || "").trim().toLowerCase();
+    if (!raw) return "global";
+    const fromPath = /\/locations\/([a-z0-9-]+)/.exec(raw);
+    if (fromPath) return fromPath[1];
+    const fromHost = /(?:^|\/\/)([a-z]+(?:-[a-z]+)+\d+)-aiplatform\.googleapis\.com/.exec(raw);
+    if (fromHost) return fromHost[1];
+    if (/(?:^|\/\/)aiplatform\.googleapis\.com/.test(raw)) return "global";
+    const clean = raw.replace(/[^a-z0-9-]/g, "");
+    return clean || "global";
+  }
+
+  function getVertexHost(region) {
+    const reg = normalizeVertexRegion(region);
+    return reg === "global" ? "https://aiplatform.googleapis.com" : `https://${reg}-aiplatform.googleapis.com`;
+  }
+
+  function isVertexEntry(entry) {
+    return Boolean(entry) && entry.format !== "ollama" && entry.platformConfig?.platform === "vertex";
+  }
+
+  // 서비스 계정 키 파일(JSON) 해석·검증 — 문자열 또는 이미 파싱된 객체 모두 허용
+  function parseVertexServiceAccount(raw) {
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) return parseVertexServiceAccount(JSON.stringify(raw));
+    const text = String(raw ?? "").replace(/^﻿/, "").trim();
+    if (!text) return { ok: false, error: "비어 있어요" };
+    if (isEncryptedSecret(text)) return { ok: false, error: "보안 금고가 잠겨 있어요" };
+    let obj;
+    try {
+      obj = JSON.parse(text);
+    } catch {
+      return { ok: false, error: "JSON 형식이 아니에요 (키 파일 내용을 그대로 넣어 주세요)" };
+    }
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { ok: false, error: "서비스 계정 JSON 객체가 아니에요" };
+    if (obj.type && obj.type !== "service_account") {
+      return { ok: false, error: `서비스 계정 키가 아니에요 (type: ${String(obj.type).slice(0, 40)})` };
+    }
+    const clientEmail = String(obj.client_email || "").trim();
+    const privateKey = String(obj.private_key || "");
+    if (!clientEmail) return { ok: false, error: "client_email 항목이 없어요" };
+    if (!/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(privateKey)) return { ok: false, error: "private_key 항목이 없거나 손상됐어요" };
+    return {
+      ok: true,
+      account: obj,
+      clientEmail,
+      projectId: String(obj.project_id || "").trim(),
+      privateKeyId: String(obj.private_key_id || "").trim()
+    };
+  }
+
+  // 예비 서비스 계정 목록(JSON 배열 문자열) → 원소 배열. 잠겨 있거나 깨진 값은 빈 목록.
+  function parseVertexServiceAccountPool(raw) {
+    const text = String(raw || "").trim();
+    if (!text || isEncryptedSecret(text)) return [];
+    try {
+      const parsed = JSON.parse(text);
+      return (Array.isArray(parsed) ? parsed : [parsed]).filter((x) => x && typeof x === "object" && !Array.isArray(x));
+    } catch {
+      return [];
+    }
+  }
+
+  function serializeVertexServiceAccountPool(list) {
+    const arr = (Array.isArray(list) ? list : []).filter((x) => x && typeof x === "object");
+    return arr.length ? JSON.stringify(arr) : "";
+  }
+
+  function vertexAccountSignature(info) {
+    return `${info.clientEmail}|${info.privateKeyId || fastHash(String(info.account?.private_key || ""))}`;
+  }
+
+  // Vertex 키 회전 후보: 기본 JSON → 예비 JSON들 → (선택) ya29. 액세스 토큰. 같은 계정·같은 키는 한 번만.
+  // 기본 JSON이 깨져 있으면 원문을 그대로 넣어, 요청 시 무엇이 잘못됐는지 오류로 드러나게 한다.
+  function getVertexCredentialList(entry) {
+    const pc = entry?.platformConfig || {};
+    const out = [];
+    const seen = new Set();
+    const pushAccount = (raw, keepInvalid) => {
+      const info = parseVertexServiceAccount(raw);
+      if (!info.ok) {
+        const text = String(raw || "").trim();
+        if (keepInvalid && text && !seen.has(text)) {
+          seen.add(text);
+          out.push(text);
+        }
+        return;
+      }
+      const sig = vertexAccountSignature(info);
+      if (seen.has(sig)) return;
+      seen.add(sig);
+      out.push(JSON.stringify(info.account));
+    };
+    pushAccount(pc.vertexServiceAccountJson, true);
+    for (const acc of parseVertexServiceAccountPool(pc.vertexExtraServiceAccountsJson)) pushAccount(acc, false);
+    for (const k of parseKeyList(entry?.apiKey)) {
+      if (k.startsWith("ya29.") && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    }
+    return out;
+  }
+
   // (A) Google Vertex AI: 서비스 계정 JSON 또는 액세스 토큰 → Bearer 토큰 발급·캐시
-  async function getVertexAccessToken(pc, apiKeyFallback, signal) {
+  //  credential: 키 회전이 고른 자격 증명 — 서비스 계정 JSON 문자열 / "ya29." 액세스 토큰 / 빈 값(기본 JSON 사용)
+  //  프로젝트 ID 입력칸이 비어 있으면 각 JSON의 project_id를 따로 쓴다 (프로젝트별 할당량 분산 회전).
+  async function getVertexAccessToken(pc, credential, signal) {
     let projectId = (pc.vertexProjectId || "").trim();
-    if (apiKeyFallback && apiKeyFallback.trim().startsWith("ya29.")) {
-      if (!projectId && pc.vertexServiceAccountJson?.trim()) {
-        try {
-          const parsed = JSON.parse(pc.vertexServiceAccountJson.trim());
-          if (parsed?.project_id) projectId = String(parsed.project_id).trim();
-        } catch {}
+    const cred = String(credential || "").trim();
+    if (cred.startsWith("ya29.")) {
+      if (!projectId) {
+        const primary = parseVertexServiceAccount(pc.vertexServiceAccountJson);
+        if (primary.ok && primary.projectId) projectId = primary.projectId;
       }
       if (!projectId) {
         throw new Error("Vertex AI 프로젝트 ID가 비어 있어요. ya29. 액세스 토큰을 사용할 때는 '프로젝트 ID'를 직접 입력해 주세요.");
       }
-      return { token: apiKeyFallback.trim(), projectId };
+      return { token: cred, projectId };
     }
-    let clientEmail = "";
-    let privateKey = "";
-    if (pc.vertexServiceAccountJson?.trim()) {
-      const parsed = JSON.parse(pc.vertexServiceAccountJson.trim());
-      clientEmail = parsed.client_email || "";
-      privateKey = parsed.private_key || "";
-      if (!projectId && parsed.project_id) projectId = String(parsed.project_id).trim();
+    const saRaw = cred.startsWith("{") ? cred : String(pc.vertexServiceAccountJson || "");
+    const info = parseVertexServiceAccount(saRaw);
+    if (!info.ok) {
+      throw new Error(
+        saRaw.trim()
+          ? `Vertex AI 서비스 계정 JSON을 읽지 못했어요 — ${info.error}. 키 파일(.json)을 다시 불러와 주세요.`
+          : "Vertex AI 서비스 계정 JSON(또는 ya29. 액세스 토큰)을 입력해 주세요."
+      );
     }
-    if (!clientEmail || !privateKey) {
-      throw new Error("Vertex AI 서비스 계정 JSON(또는 ya29. 액세스 토큰)을 입력해 주세요.");
-    }
+    const clientEmail = info.clientEmail;
+    const privateKey = String(info.account.private_key || "");
+    if (!projectId) projectId = info.projectId;
     if (!projectId) {
       throw new Error("Vertex AI 프로젝트 ID를 찾을 수 없어요. 프로젝트 ID 입력칸 또는 서비스 계정 JSON의 project_id를 확인해 주세요.");
     }
-    const cacheKey = `${clientEmail}:${projectId}`;
+    const cacheKey = `${clientEmail}:${info.privateKeyId}:${projectId}`;
     const cached = vertexTokenCache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt - 120000) {
       return { token: cached.token, projectId };
@@ -2009,9 +2127,8 @@
   }
 
   function buildVertexBaseUrl(projectId, region) {
-    const reg = (region || "global").trim() || "global";
-    const host = reg === "global" ? "https://aiplatform.googleapis.com" : `https://${reg}-aiplatform.googleapis.com`;
-    return `${host}/v1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(reg)}`;
+    const reg = normalizeVertexRegion(region);
+    return `${getVertexHost(reg)}/v1/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(reg)}`;
   }
 
   // (B) AWS Bedrock: IAM SigV4 (AWS4-HMAC-SHA256) 서명기 & EventStream 바이너리 프레임 디코더
@@ -2796,6 +2913,7 @@
       return (
         isEncryptedSecret(e.apiKey) ||
         isEncryptedSecret(pc.vertexServiceAccountJson) ||
+        isEncryptedSecret(pc.vertexExtraServiceAccountsJson) ||
         isEncryptedSecret(pc.bedrockSecretAccessKey) ||
         isEncryptedSecret(pc.copilotGithubToken) ||
         isEncryptedSecret(pc.extraApiKeys)
@@ -2810,6 +2928,7 @@
       e.apiKey = await encryptSecretWithPassphrase(e.apiKey, passphrase);
       if (e.platformConfig) {
         e.platformConfig.vertexServiceAccountJson = await encryptSecretWithPassphrase(e.platformConfig.vertexServiceAccountJson, passphrase);
+        e.platformConfig.vertexExtraServiceAccountsJson = await encryptSecretWithPassphrase(e.platformConfig.vertexExtraServiceAccountsJson, passphrase);
         e.platformConfig.bedrockSecretAccessKey = await encryptSecretWithPassphrase(e.platformConfig.bedrockSecretAccessKey, passphrase);
         e.platformConfig.copilotGithubToken = await encryptSecretWithPassphrase(e.platformConfig.copilotGithubToken, passphrase);
         e.platformConfig.extraApiKeys = await encryptSecretWithPassphrase(e.platformConfig.extraApiKeys, passphrase);
@@ -2828,6 +2947,7 @@
       e.apiKey = await decryptSecretWithPassphrase(e.apiKey, passphrase);
       if (e.platformConfig) {
         e.platformConfig.vertexServiceAccountJson = await decryptSecretWithPassphrase(e.platformConfig.vertexServiceAccountJson, passphrase);
+        e.platformConfig.vertexExtraServiceAccountsJson = await decryptSecretWithPassphrase(e.platformConfig.vertexExtraServiceAccountsJson, passphrase);
         e.platformConfig.bedrockSecretAccessKey = await decryptSecretWithPassphrase(e.platformConfig.bedrockSecretAccessKey, passphrase);
         e.platformConfig.copilotGithubToken = await decryptSecretWithPassphrase(e.platformConfig.copilotGithubToken, passphrase);
         e.platformConfig.extraApiKeys = await decryptSecretWithPassphrase(e.platformConfig.extraApiKeys, passphrase);
@@ -2850,6 +2970,7 @@
         if (e.apiKey) e.apiKey = "";
         if (e.platformConfig) {
           if (e.platformConfig.vertexServiceAccountJson) e.platformConfig.vertexServiceAccountJson = "";
+          if (e.platformConfig.vertexExtraServiceAccountsJson) e.platformConfig.vertexExtraServiceAccountsJson = "";
           if (e.platformConfig.bedrockAccessKeyId) e.platformConfig.bedrockAccessKeyId = "";
           if (e.platformConfig.bedrockSecretAccessKey) e.platformConfig.bedrockSecretAccessKey = "";
           if (e.platformConfig.bedrockSessionToken) e.platformConfig.bedrockSessionToken = "";
@@ -3982,6 +4103,7 @@
     const doc = RisuBridge.getDoc();
     const host = ensureMcpGuidePanelRoot();
     const backdrop = doc.getElementById("maru-mcp-guide-backdrop");
+    applyUiTheme(host);
     if (!mcpGuidePanelOpen) {
       host.style.display = "none";
       if (backdrop) backdrop.style.display = "none";
@@ -4076,7 +4198,7 @@
     if (approxPrefixTokens < 4096) return null;
 
     const toolsSig = gemTools.length > 0 ? JSON.stringify(gemTools) : "";
-    const reg = vertexOpts ? ((vertexOpts.region || "global").trim() || "global") : "";
+    const reg = vertexOpts ? normalizeVertexRegion(vertexOpts.region) : "";
     const prefixKey = vertexOpts
       ? `vertex:${vertexOpts.projectId}:${reg}:${modelPath}:${fastHash(systemText + JSON.stringify(prefixTurns) + toolsSig)}`
       : `${modelPath}:${fastHash(systemText + JSON.stringify(prefixTurns) + toolsSig)}`;
@@ -4139,8 +4261,19 @@
     return merged;
   }
 
+  // 키 회전 후보: Vertex는 서비스 계정 JSON 목록, 그 밖의 플랫폼은 API 키 목록 (회전 방식 설정은 하나를 같이 쓴다)
+  function getRotationCredentials(entry) {
+    return isVertexEntry(entry) ? getVertexCredentialList(entry) : getAllEntryKeys(entry);
+  }
+
+  // 키 회전 배지 문구 — Vertex는 서비스 계정(+ya29 토큰) 수, 그 밖은 API 키 수
+  function describeRotationCount(entry) {
+    const n = getRotationCredentials(entry).length;
+    return isVertexEntry(entry) ? `총 ${n}개 계정` : `총 ${n}개 키`;
+  }
+
   function pickRotatedKeys(entry) {
-    const keys = getAllEntryKeys(entry);
+    const keys = getRotationCredentials(entry);
     if (keys.length <= 1) return keys;
     const strategy = entry.platformConfig?.keyRotation || "on-error";
     if (strategy === "off") {
@@ -4351,7 +4484,7 @@
           params: {
             protocolVersion: "2025-03-26",
             capabilities: {},
-            clientInfo: { name: "maru-provider-hub", version: "0.2.12" }
+            clientInfo: { name: "maru-provider-hub", version: "0.2.13" }
           }
         })
       },
@@ -4967,6 +5100,11 @@
       delete entry.platformConfig[k];
     }
     if (entry.format === "ollama") entry.platformConfig.platform = "ollama";
+    // Vertex AI: 연결 주소는 항상 리전의 aiplatform 호스트 — 옛 설정에 Google AI Studio(generativelanguage) 주소가 남아 있어도 바로잡는다
+    if (entry.platformConfig.platform === "vertex" && entry.format !== "ollama") {
+      entry.platformConfig.vertexRegion = normalizeVertexRegion(entry.platformConfig.vertexRegion);
+      entry.endpoint = getVertexHost(entry.platformConfig.vertexRegion);
+    }
     if (typeof entry.enabled !== "boolean") entry.enabled = true;
     entry.routers = normalizeEntryRouters(entry.routers);
     entry.modelCascade = normalizeModelCascade(entry.modelCascade);
@@ -5008,6 +5146,8 @@
     if (saved && Array.isArray(saved.entries) && saved.entries.length > 0) {
       appState = { ...appState, ...saved };
     }
+    // 화면 스타일은 모델이 하나도 없을 때도 기억한다
+    if (saved && ["light", "dark", "pastel"].includes(saved.uiTheme)) appState.uiTheme = saved.uiTheme;
     appState.entries = dedupeEntriesById(appState.entries).map(ensureEntryShape);
     appState.mcpServers = Array.isArray(appState.mcpServers)
       ? appState.mcpServers.map((s) => ({
@@ -5991,6 +6131,11 @@
       }
     }
 
+    // Vertex AI 요청은 반드시 aiplatform.googleapis.com으로만 — Google AI Studio(generativelanguage) 등 다른 주소로 새지 않게 마지막으로 확인
+    if (platform === "vertex" && !isVertexAiEndpoint(url)) {
+      throw new Error(`Vertex AI 요청 주소가 Vertex(aiplatform.googleapis.com)가 아니에요: ${sanitizeUrlForLog(url)} — 모델 형식(Claude · Gemini · OpenAI 호환)을 확인해 주세요.`);
+    }
+
     const reqStartedAt = Date.now();
     const safeUrl = sanitizeUrlForLog(url);
     const safeHeaders = sanitizeHeadersForLog(headers);
@@ -6147,13 +6292,15 @@
         if (!keylessAllowed) {
           return {
             success: false,
-            content: `🔑 [${entry.displayName}] 인증 열쇠가 비어 있어요. 햄버거(≡) 메뉴나 채팅창 메뉴의 '${DISPLAY_NAME}'에서 키를 입력해 주세요!`
+            content: platform === "vertex"
+              ? `🔑 [${entry.displayName}] Vertex AI 서비스 계정 JSON이 없어요. '${DISPLAY_NAME}' → 모델 조율 → 'Google Vertex AI 연결'에서 키 파일(.json)을 불러와 주세요!`
+              : `🔑 [${entry.displayName}] 인증 열쇠가 비어 있어요. 햄버거(≡) 메뉴나 채팅창 메뉴의 '${DISPLAY_NAME}'에서 키를 입력해 주세요!`
           };
         }
         candidateKeys = [""];
       }
 
-      if (isEncryptedSecret(entry.apiKey) || isEncryptedSecret(pc.vertexServiceAccountJson) || isEncryptedSecret(pc.bedrockSecretAccessKey) || isEncryptedSecret(pc.copilotGithubToken)) {
+      if (isEncryptedSecret(entry.apiKey) || isEncryptedSecret(pc.vertexServiceAccountJson) || isEncryptedSecret(pc.vertexExtraServiceAccountsJson) || isEncryptedSecret(pc.bedrockSecretAccessKey) || isEncryptedSecret(pc.copilotGithubToken)) {
         return {
           success: false,
           content: `[마루 프로바이더 허브] 🔒 보안 금고가 잠겨 있어요! '${DISPLAY_NAME}' → '2. 캐시 탐정 & 운영 도구' 탭에서 금고 암호를 입력해 잠금을 풀어 주세요.`
@@ -6253,7 +6400,7 @@
         for (let kIdx = 1; kIdx < candidateKeys.length; kIdx++) {
           if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
           await updateLiveHud(
-            `🔑 [${entry.displayName}] 요청 실패(${lastStatus || "연결"}) → 추가 API 키 #${kIdx + 1}/${candidateKeys.length}로 회전 재시도 중...`
+            `🔑 [${entry.displayName}] 요청 실패(${lastStatus || "연결"}) → ${platform === "vertex" ? "예비 서비스 계정" : "추가 API 키"} #${kIdx + 1}/${candidateKeys.length}로 회전 재시도 중...`
           );
           await new Promise((resolve) => setTimeout(resolve, Math.min(600, retryDelayMs)));
           if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
@@ -6285,7 +6432,7 @@
           ? parseDelayMs(lastResponseHeaders, lastResponseJson, retryDelayMs, true)
           : retryDelayMs;
         await updateLiveHud(
-          `🔁 [${entry.displayName}] 재요청 ${attempt}/${maxRetries}회 시도 중${rotationEnabled ? ` (키 #${(attempt % candidateKeys.length) + 1} 회전)` : ""}... (${adaptiveDelay}ms 대기)`
+          `🔁 [${entry.displayName}] 재요청 ${attempt}/${maxRetries}회 시도 중${rotationEnabled ? ` (${platform === "vertex" ? "서비스 계정" : "키"} #${(attempt % candidateKeys.length) + 1} 회전)` : ""}... (${adaptiveDelay}ms 대기)`
         );
         await new Promise((resolve) => setTimeout(resolve, adaptiveDelay));
         if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
@@ -7351,6 +7498,7 @@
   }
 
   function openProfileModal(profile, existingEntry = null) {
+    vertexCredNotice = null;
     const baseProfile = profile || DEFAULT_MODEL_PROFILE;
     const baseModelKey = existingEntry?.catalogKey || baseProfile.presetModelKey;
     const cat = MODEL_CATALOG[baseModelKey] || MODEL_CATALOG["claude-sonnet-4-6"];
@@ -7415,11 +7563,57 @@
     return `<svg class="maru-ico" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   }
 
+  // ── UI 스타일(테마) ──
+  // 색은 모두 --maru-* 변수로만 칠하고, 테마는 변수 묶음만 바꾼다.
+  // data-maru-theme 속성은 마운트 루트 · MCP 안내 패널처럼 UI를 감싸는 요소에만 붙여 호스트 화면에는 영향이 없게 한다.
+  const UI_THEMES = [
+    { id: "light", label: "밝은 종이", swatch: ["#FAF7F2", "#B4532F"] },
+    { id: "dark", label: "다크", swatch: ["#12151B", "#F0A35E"] },
+    { id: "pastel", label: "파스텔", swatch: ["#F7F4FB", "#8B5CC7"] }
+  ];
+  const UI_STYLE_VERSION = "0.2.13-themes";
+
+  function resolveUiTheme(raw = appState?.uiTheme) {
+    return UI_THEMES.some((t) => t.id === raw) ? raw : "light";
+  }
+
+  function applyUiTheme(el) {
+    if (!el || typeof el.setAttribute !== "function") return;
+    const theme = resolveUiTheme();
+    if (el.getAttribute("data-maru-theme") !== theme) el.setAttribute("data-maru-theme", theme);
+  }
+
+  // 지금 열려 있는 마루 UI 전체(설정 화면 · MCP 안내 패널)에 테마를 즉시 반영 — 다시 그리지 않으므로 스크롤·입력이 그대로 유지된다.
+  function applyUiThemeEverywhere() {
+    const doc = RisuBridge.getDoc();
+    if (isApi3) applyUiTheme(doc.documentElement);
+    applyUiTheme(RisuBridge.getMountRoot());
+    applyUiTheme(doc.getElementById("maru-mcp-guide-panel"));
+    applyUiTheme(doc.getElementById("maru-mcp-guide-backdrop"));
+  }
+
+  function buildThemeSwitchHtml() {
+    const cur = resolveUiTheme();
+    return `
+      <div class="maru-theme-switch" role="group" aria-label="화면 스타일">
+        ${UI_THEMES.map((t) => `
+          <button type="button" class="maru-theme-btn${t.id === cur ? " active" : ""}" data-ui-theme="${t.id}" aria-pressed="${t.id === cur ? "true" : "false"}" title="${escapeHtml(t.label)} 스타일">
+            <span class="maru-theme-dot" style="background:linear-gradient(135deg, ${t.swatch[0]} 0 50%, ${t.swatch[1]} 50% 100%);" aria-hidden="true"></span>${escapeHtml(t.label)}
+          </button>`).join("")}
+      </div>
+    `;
+  }
+
   function injectStyles() {
     const doc = isApi3 ? document : hostDoc;
-    if (!doc?.head || doc.querySelector("#maru-ui-styles")) return;
+    if (!doc?.head) return;
+    const existing = doc.querySelector("#maru-ui-styles");
+    // 같은 문서에 옛 버전 스타일이 남아 있으면(플러그인 핫 리로드) 새 변수·테마가 빠지지 않도록 교체한다.
+    if (existing && existing.getAttribute("data-maru-style-ver") === UI_STYLE_VERSION) return;
+    existing?.remove();
     const style = doc.createElement("style");
     style.id = "maru-ui-styles";
+    style.setAttribute("data-maru-style-ver", UI_STYLE_VERSION);
     style.textContent = `
       :root {
         --maru-bg: #FAF7F2;
@@ -7451,11 +7645,111 @@
         --maru-danger-line: #F0D3CC;
         --maru-info: #2F4E8C;
         --maru-info-soft: #E9EEF8;
+        --maru-warn: #B7791F;
+        --maru-on-accent: #FFFFFF;
+        --maru-input-hover: #D3C6B4;
+        --maru-focus-ring: rgba(180, 83, 47, 0.16);
+        --maru-placeholder: #A1968A;
+        --maru-code-bg: #2A2420;
+        --maru-code-ink: #FBF6EF;
+        --maru-logo-bg: linear-gradient(145deg, #C45E37, #963F20);
+        --maru-raise: 0 1px 2px rgba(60, 40, 20, 0.08);
         --maru-font: "Pretendard", "Noto Sans KR", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Hiragino Sans", sans-serif;
         --maru-serif: "Gowun Batang", "Nanum Myeongjo", "Noto Serif KR", "AppleMyungjo", "Batang", serif;
         --maru-mono: "IBM Plex Mono", "JetBrains Mono", "D2Coding", ui-monospace, SFMono-Regular, Consolas, monospace;
         --maru-shadow-pop: 0 24px 60px rgba(42, 30, 20, 0.22);
       }
+      [data-maru-theme="light"] { color-scheme: light; }
+
+      /* 다크 — 미드나이트 콘솔 시안(design/ui-concepts/Midnight) 팔레트 · 앰버 포인트 */
+      [data-maru-theme="dark"] {
+        color-scheme: dark;
+        --maru-bg: #12151B;
+        --maru-surface: #1A1E26;
+        --maru-wash: #161A21;
+        --maru-soft: #1D222B;
+        --maru-soft-2: #232933;
+        --maru-icon-bg: #262C36;
+        --maru-line: #2E3541;
+        --maru-line-strong: #3A4250;
+        --maru-line-faint: #262C36;
+        --maru-ink: #E7EAF0;
+        --maru-ink-2: #C9D0DA;
+        --maru-ink-3: #A3ACBA;
+        --maru-muted: #8E98A8;
+        --maru-accent: #F0A35E;
+        --maru-accent-hover: #F5B577;
+        --maru-accent-ink: #F3B47A;
+        --maru-accent-soft: #3A2C1F;
+        --maru-accent-wash: #221C16;
+        --maru-accent-line: #5A4330;
+        --maru-ok: #6CC4A4;
+        --maru-ok-ink: #8FD6BC;
+        --maru-ok-soft: #16302A;
+        --maru-ok-line: #2C5A4B;
+        --maru-danger: #FF8A7A;
+        --maru-danger-ink: #FFB4A8;
+        --maru-danger-soft: #3A1F1F;
+        --maru-danger-line: #6A3434;
+        --maru-info: #7FB0FF;
+        --maru-info-soft: #1B2638;
+        --maru-warn: #E8C468;
+        --maru-on-accent: #1A1206;
+        --maru-input-hover: #4A5363;
+        --maru-focus-ring: rgba(240, 163, 94, 0.28);
+        --maru-placeholder: #6F7887;
+        --maru-code-bg: #0E1014;
+        --maru-code-ink: #E7EAF0;
+        --maru-logo-bg: linear-gradient(145deg, #F0A35E, #B8672A);
+        --maru-raise: 0 1px 2px rgba(0, 0, 0, 0.45);
+        --maru-shadow-pop: 0 24px 60px rgba(0, 0, 0, 0.55);
+      }
+
+      /* 파스텔 — 라벤더 바탕 · 바이올렛 포인트 · 민트/로즈 상태색 */
+      [data-maru-theme="pastel"] {
+        color-scheme: light;
+        --maru-bg: #F7F4FB;
+        --maru-surface: #FFFFFF;
+        --maru-wash: #FBF9FE;
+        --maru-soft: #F1ECF9;
+        --maru-soft-2: #EAE3F6;
+        --maru-icon-bg: #F3EAF7;
+        --maru-line: #E4DCF0;
+        --maru-line-strong: #D8CDEA;
+        --maru-line-faint: #EEE8F6;
+        --maru-ink: #2B2537;
+        --maru-ink-2: #463D55;
+        --maru-ink-3: #5E5470;
+        --maru-muted: #6E6580;
+        --maru-accent: #8B5CC7;
+        --maru-accent-hover: #7A4BB5;
+        --maru-accent-ink: #6F45A8;
+        --maru-accent-soft: #F1E8FB;
+        --maru-accent-wash: #F9F5FE;
+        --maru-accent-line: #DCCBF1;
+        --maru-ok: #2E7D68;
+        --maru-ok-ink: #24685A;
+        --maru-ok-soft: #EAF7F2;
+        --maru-ok-line: #BFE5D6;
+        --maru-danger: #B0405A;
+        --maru-danger-ink: #9A3550;
+        --maru-danger-soft: #FCEAF0;
+        --maru-danger-line: #F2CAD6;
+        --maru-info: #3E6AB8;
+        --maru-info-soft: #E8F0FC;
+        --maru-warn: #A8741C;
+        --maru-on-accent: #FFFFFF;
+        --maru-input-hover: #C9BCE0;
+        --maru-focus-ring: rgba(139, 92, 199, 0.2);
+        --maru-placeholder: #A097B0;
+        --maru-code-bg: #2E2840;
+        --maru-code-ink: #F7F2FF;
+        --maru-logo-bg: linear-gradient(145deg, #A47BDB, #7A4BB5);
+        --maru-raise: 0 1px 2px rgba(70, 50, 110, 0.1);
+        --maru-shadow-pop: 0 24px 60px rgba(60, 40, 90, 0.2);
+      }
+      html[data-maru-theme], html[data-maru-theme] body { background: var(--maru-bg); }
+
       .maru-wrap, .maru-wrap *, .maru-panel, .maru-panel * { box-sizing: border-box; font-family: var(--maru-font); }
       .maru-wrap { min-height: 100vh; background: var(--maru-bg); color: var(--maru-ink); padding: 28px 24px 64px; font-size: 13px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
       .maru-wrap :focus-visible, .maru-panel :focus-visible { outline: 2px solid var(--maru-accent); outline-offset: 2px; }
@@ -7469,7 +7763,7 @@
       /* 머리글 */
       .maru-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid var(--maru-line); }
       .maru-brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
-      .maru-logo { width: 44px; height: 44px; flex-shrink: 0; border-radius: 12px; background: linear-gradient(145deg, #C45E37, #963F20); color: #FFFFFF; box-shadow: 0 4px 12px rgba(150, 63, 32, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22); display: flex; align-items: center; justify-content: center; }
+      .maru-logo { width: 44px; height: 44px; flex-shrink: 0; border-radius: 12px; background: var(--maru-logo-bg); color: #FFFFFF; box-shadow: 0 4px 12px rgba(150, 63, 32, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.22); display: flex; align-items: center; justify-content: center; }
       .maru-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .maru-title { font-family: var(--maru-serif); font-size: 22px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }
       .maru-version { font-family: var(--maru-mono); font-size: 11px; font-weight: 600; color: var(--maru-muted); border: 1px solid var(--maru-line-strong); border-radius: 999px; padding: 2px 8px; }
@@ -7478,11 +7772,33 @@
       .maru-nav { display: flex; gap: 4px; background: var(--maru-soft-2); padding: 4px; border-radius: 12px; }
       .maru-navbtn { display: inline-flex; align-items: center; gap: 6px; border: none; background: transparent; padding: 9px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--maru-ink-3); cursor: pointer; }
       .maru-navbtn:hover { color: var(--maru-ink); }
-      .maru-navbtn.active { background: var(--maru-surface); color: var(--maru-ink); font-weight: 700; box-shadow: 0 1px 2px rgba(60, 40, 20, 0.08); }
+      .maru-navbtn.active { background: var(--maru-surface); color: var(--maru-ink); font-weight: 700; box-shadow: var(--maru-raise); }
       .maru-count { font-family: var(--maru-mono); font-size: 11px; color: var(--maru-muted); }
       .maru-close-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; background: var(--maru-surface); border: 1px solid var(--maru-line-strong); color: var(--maru-ink-2); padding: 0 14px; border-radius: 10px; font-size: 13px; font-weight: 500; cursor: pointer; }
       .maru-close-btn:hover { background: var(--maru-wash); }
       .maru-ico { display: inline-block; flex-shrink: 0; vertical-align: -3px; }
+
+      /* 화면 스타일 전환 */
+      .maru-theme-switch { display: inline-flex; gap: 2px; background: var(--maru-soft-2); padding: 3px; border-radius: 11px; }
+      .maru-theme-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; border: none; background: transparent; color: var(--maru-ink-3); padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 500; cursor: pointer; }
+      .maru-theme-btn:hover { color: var(--maru-ink); }
+      .maru-theme-btn.active { background: var(--maru-surface); color: var(--maru-ink); font-weight: 700; box-shadow: var(--maru-raise); }
+      .maru-theme-dot { width: 12px; height: 12px; border-radius: 999px; border: 1px solid var(--maru-line-strong); flex-shrink: 0; }
+
+      /* Vertex 서비스 계정 */
+      .maru-sa-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 9px; border-radius: 9px; background: var(--maru-surface); border: 1px solid var(--maru-line); font-size: 12px; }
+      .maru-sa-row + .maru-sa-row { margin-top: 5px; }
+      .maru-sa-idx { font-family: var(--maru-mono); font-size: 11px; font-weight: 700; color: var(--maru-muted); min-width: 22px; }
+      .maru-sa-main { flex: 1 1 220px; min-width: 0; }
+      .maru-sa-email { font-family: var(--maru-mono); font-size: 11.5px; color: var(--maru-ink); word-break: break-all; }
+      .maru-sa-meta { font-size: 11px; color: var(--maru-muted); margin-top: 1px; }
+      .maru-sa-row .maru-btn-soft, .maru-sa-row .maru-btn-danger { min-height: 28px; padding: 3px 9px; font-size: 11.5px; }
+      .maru-drop-zone { border: 1.5px dashed var(--maru-line-strong); border-radius: 10px; padding: 9px 10px; transition: border-color 0.15s, background 0.15s; }
+      .maru-drop-zone.dragover { border-color: var(--maru-accent); background: var(--maru-accent-wash); }
+      .maru-notice { font-size: 11.5px; font-weight: 700; margin-top: 7px; }
+      .maru-notice.ok { color: var(--maru-ok); }
+      .maru-notice.error { color: var(--maru-danger); }
+      .maru-notice.info { color: var(--maru-info); }
 
       /* 구역 제목 */
       .maru-sec-head { font-size: 17px; font-weight: 700; margin: 28px 0 4px; color: var(--maru-ink); }
@@ -7505,7 +7821,7 @@
       .maru-arow-actions { display: flex; gap: 6px; }
 
       /* 버튼 */
-      .maru-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; background: var(--maru-accent); color: #FFFFFF; border: none; border-radius: 10px; padding: 0 16px; font-size: 13px; font-weight: 700; cursor: pointer; text-decoration: none; }
+      .maru-btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; background: var(--maru-accent); color: var(--maru-on-accent); border: none; border-radius: 10px; padding: 0 16px; font-size: 13px; font-weight: 700; cursor: pointer; text-decoration: none; }
       .maru-btn:hover { background: var(--maru-accent-hover); }
       .maru-btn.secondary { background: var(--maru-surface); color: var(--maru-accent-ink); border: 1px solid var(--maru-accent-line); }
       .maru-btn.secondary:hover { background: var(--maru-accent-wash); }
@@ -7532,7 +7848,7 @@
       .maru-subtabs { display: flex; gap: 4px; flex-wrap: wrap; background: var(--maru-soft-2); padding: 4px; border-radius: 12px; margin-bottom: 12px; }
       .maru-subtab { flex: 1 1 auto; border: none; background: transparent; color: var(--maru-ink-3); padding: 8px 10px; border-radius: 9px; font-size: 12.5px; font-weight: 500; cursor: pointer; }
       .maru-subtab:hover { color: var(--maru-ink); }
-      .maru-subtab.active { background: var(--maru-surface); color: var(--maru-ink); font-weight: 700; box-shadow: 0 1px 2px rgba(60, 40, 20, 0.08); }
+      .maru-subtab.active { background: var(--maru-surface); color: var(--maru-ink); font-weight: 700; box-shadow: var(--maru-raise); }
       .maru-slider-row { background: var(--maru-wash); border: 1px solid var(--maru-line-faint); border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; }
       .maru-slider-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap; }
       .maru-pill { display: inline-block; background: var(--maru-accent-soft); color: var(--maru-accent-ink); font-weight: 600; font-size: 11px; padding: 2px 8px; border-radius: 999px; }
@@ -7543,10 +7859,11 @@
 
       /* 입력 */
       .maru-input, .maru-select, .maru-textarea { width: 100%; min-height: 36px; padding: 7px 11px; border: 1px solid var(--maru-line-strong); border-radius: 9px; background: var(--maru-surface); font-size: 13px; color: var(--maru-ink); }
-      .maru-input:hover, .maru-select:hover, .maru-textarea:hover { border-color: #D3C6B4; }
-      .maru-input:focus, .maru-select:focus, .maru-textarea:focus { outline: none; border-color: var(--maru-accent); box-shadow: 0 0 0 3px rgba(180, 83, 47, 0.16); }
-      .maru-input::placeholder, .maru-textarea::placeholder { color: #A1968A; }
-      .maru-preview-quote { background: #2A2420; color: #FBF6EF; border-radius: 12px; padding: 12px 14px; font-size: 12.5px; line-height: 1.65; white-space: pre-line; margin-top: 10px; }
+      .maru-input:hover, .maru-select:hover, .maru-textarea:hover { border-color: var(--maru-input-hover); }
+      .maru-input:focus, .maru-select:focus, .maru-textarea:focus { outline: none; border-color: var(--maru-accent); box-shadow: 0 0 0 3px var(--maru-focus-ring); }
+      .maru-input::placeholder, .maru-textarea::placeholder { color: var(--maru-placeholder); }
+      .maru-input[readonly] { background: var(--maru-wash); color: var(--maru-ink-3); cursor: default; }
+      .maru-preview-quote { background: var(--maru-code-bg); color: var(--maru-code-ink); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; line-height: 1.65; white-space: pre-line; margin-top: 10px; }
 
       /* 영수증 · 탐정 */
       .maru-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
@@ -7872,6 +8189,85 @@
       return capBanner + (rows.length > 0 ? rows.join("") : `<div style="padding:12px;font-size:12px;color:var(--maru-muted);background:var(--maru-wash);border-radius:10px;">현재 선택된 <b>${escapeHtml(cap.providerLabel)}</b>에서는 화제·반복 페널티 파라미터를 지원하지 않아 자동으로 숨겨졌어요.</div>`);
     }
 
+    // 생각하기 탭: 추론(Thinking) 예산·강도·사고 태그만 따로 모아 둔다
+    if (activeParamTab === "think") {
+      const off = disableReasoning ? " · 강제 해제" : "";
+      const fields = [];
+      if (cap.reasoningMode === "budget") {
+        fields.push(`
+          <div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}${off}</div>
+            <select class="maru-select" id="maru-thinking-budget" ${disableReasoning ? "disabled" : ""}>
+              <option value="0" ${disableReasoning || (p.thinking !== "adaptive" && Number(p.thinkingBudget || 0) === 0) ? "selected" : ""}>사용 안 함 (0)</option>
+              ${cap.supportsAdaptiveThinking ? `<option value="adaptive" ${!disableReasoning && p.thinking === "adaptive" ? "selected" : ""}>자동 적응형 (Adaptive · Claude 4.6+/5.x 권장)</option>` : ""}
+              <option value="2048" ${!disableReasoning && p.thinking !== "adaptive" && Number(p.thinkingBudget) === 2048 ? "selected" : ""}>가볍게 생각 (2,048)</option>
+              <option value="8192" ${!disableReasoning && p.thinking !== "adaptive" && Number(p.thinkingBudget) === 8192 ? "selected" : ""}>깊게 추론 (8,192)</option>
+              <option value="16384" ${!disableReasoning && p.thinking !== "adaptive" && Number(p.thinkingBudget) === 16384 ? "selected" : ""}>최대 추론 (16,384)</option>
+            </select>
+          </div>
+        `);
+        // 적응형(Adaptive)일 때만: 얼마나 깊게 생각할지(output_config.effort)
+        if (cap.supportsAdaptiveThinking && !disableReasoning && p.thinking === "adaptive") {
+          const eff = p.reasoningEffort || "none";
+          fields.push(`
+            <div>
+              <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">적응형 생각 강도 (output_config.effort)</div>
+              <select class="maru-select" id="maru-thinking-select">
+                <option value="none" ${eff === "none" ? "selected" : ""}>모델 기본값에 맡기기</option>
+                <option value="low" ${eff === "low" ? "selected" : ""}>low (빠르고 가볍게)</option>
+                <option value="medium" ${eff === "medium" ? "selected" : ""}>medium (균형)</option>
+                <option value="high" ${eff === "high" ? "selected" : ""}>high (깊고 치밀하게)</option>
+                <option value="max" ${eff === "max" || eff === "xhigh" ? "selected" : ""}>max (최대치)</option>
+              </select>
+            </div>
+          `);
+        }
+      } else if (cap.reasoningMode === "effort") {
+        fields.push(`
+          <div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}${off}</div>
+            <select class="maru-select" id="maru-thinking-select" ${disableReasoning ? "disabled" : ""}>
+              <option value="none" ${disableReasoning || p.reasoningEffort === "none" ? "selected" : ""}>none (추론 끄기 · 최속)</option>
+              <option value="low" ${!disableReasoning && p.reasoningEffort === "low" ? "selected" : ""}>low (빠르고 간결하게)</option>
+              <option value="medium" ${!disableReasoning && (!p.reasoningEffort || p.reasoningEffort === "medium") ? "selected" : ""}>medium (균형 잡힌 추론)</option>
+              <option value="high" ${!disableReasoning && p.reasoningEffort === "high" ? "selected" : ""}>high (깊고 치밀하게)</option>
+              <option value="xhigh" ${!disableReasoning && p.reasoningEffort === "xhigh" ? "selected" : ""}>xhigh (고난도 확장 추론)</option>
+              <option value="max" ${!disableReasoning && p.reasoningEffort === "max" ? "selected" : ""}>max (최대치 심층 추론)</option>
+            </select>
+          </div>
+        `);
+      }
+      if (cap.reasoningTagSupported) {
+        fields.push(`
+          <div>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningTagLabel)}${off}</div>
+            <select class="maru-select" id="maru-reasoning-tag" ${disableReasoning ? "disabled" : ""}>
+              <option value="Thoughts" ${!disableReasoning && (!p.reasoningTag || p.reasoningTag === "Thoughts") ? "selected" : ""}>&lt;Thoughts&gt;...&lt;/Thoughts&gt;</option>
+              <option value="think" ${!disableReasoning && p.reasoningTag === "think" ? "selected" : ""}>&lt;think&gt;...&lt;/think&gt;</option>
+              <option value="none" ${disableReasoning || p.reasoningTag === "none" ? "selected" : ""}>태그 숨기기 (본문만)</option>
+            </select>
+          </div>
+        `);
+      }
+      if (fields.length === 0) {
+        return capBanner + `<div style="padding:12px;font-size:12px;color:var(--maru-muted);background:var(--maru-wash);border-radius:10px;">현재 선택된 <b>${escapeHtml(cap.providerLabel)}</b> 모델은 추론(Thinking) 조절을 지원하지 않아 설정할 항목이 없어요.</div>`;
+      }
+      const notes = [];
+      if (disableReasoning) {
+        notes.push("특수 모델 설정으로 추론이 강제 해제되어 있어요. '추론 해제' 설정을 끄면 다시 조절할 수 있어요.");
+      } else if (cap.supportsAdaptiveThinking) {
+        notes.push("Claude는 생각 예산을 켜면 max_tokens가 '예산 + 2,048' 이상으로 자동으로 늘어나고, 온도·Top-P·Top-K는 공식 규격에 따라 꺼져요.");
+      } else {
+        notes.push("추론에 쓰인 토큰도 최대 출력 토큰 안에서 소비될 수 있어요. 답이 중간에 잘리면 '정밀 필터 & 호흡' 탭에서 최대 출력 토큰을 늘려 주세요.");
+      }
+      return capBanner + `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;">
+          ${fields.join("")}
+        </div>
+        <div style="margin-top:8px;font-size:11.5px;color:var(--maru-muted);line-height:1.55;">${notes.map((n) => escapeHtml(n)).join("<br>")}</div>
+      `;
+    }
+
     if (activeParamTab === "detail") {
       const k = describeTopK(p.topK);
       const ta = describeTopA(p.topA);
@@ -7910,48 +8306,6 @@
           </select>
         </div>
       `];
-
-      if (cap.reasoningMode === "budget") {
-        tokenFields.push(`
-          <div>
-            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}${disableReasoning ? " · 강제 해제" : ""}</div>
-            <select class="maru-select" id="maru-thinking-budget" ${disableReasoning ? "disabled" : ""}>
-              <option value="0" ${disableReasoning || (p.thinking !== "adaptive" && Number(p.thinkingBudget || 0) === 0) ? "selected" : ""}>사용 안 함 (0)</option>
-              ${cap.supportsAdaptiveThinking ? `<option value="adaptive" ${!disableReasoning && p.thinking === "adaptive" ? "selected" : ""}>자동 적응형 (Adaptive · Claude 4.6+/5.x 권장)</option>` : ""}
-              <option value="2048" ${!disableReasoning && p.thinking !== "adaptive" && Number(p.thinkingBudget) === 2048 ? "selected" : ""}>가볍게 생각 (2,048)</option>
-              <option value="8192" ${!disableReasoning && p.thinking !== "adaptive" && Number(p.thinkingBudget) === 8192 ? "selected" : ""}>깊게 추론 (8,192)</option>
-              <option value="16384" ${!disableReasoning && p.thinking !== "adaptive" && Number(p.thinkingBudget) === 16384 ? "selected" : ""}>최대 추론 (16,384)</option>
-            </select>
-          </div>
-        `);
-      } else if (cap.reasoningMode === "effort") {
-        tokenFields.push(`
-          <div>
-            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}${disableReasoning ? " · 강제 해제" : ""}</div>
-            <select class="maru-select" id="maru-thinking-select" ${disableReasoning ? "disabled" : ""}>
-              <option value="none" ${disableReasoning || p.reasoningEffort === "none" ? "selected" : ""}>none (추론 끄기 · 최속)</option>
-              <option value="low" ${!disableReasoning && p.reasoningEffort === "low" ? "selected" : ""}>low (빠르고 간결하게)</option>
-              <option value="medium" ${!disableReasoning && (!p.reasoningEffort || p.reasoningEffort === "medium") ? "selected" : ""}>medium (균형 잡힌 추론)</option>
-              <option value="high" ${!disableReasoning && p.reasoningEffort === "high" ? "selected" : ""}>high (깊고 치밀하게)</option>
-              <option value="xhigh" ${!disableReasoning && p.reasoningEffort === "xhigh" ? "selected" : ""}>xhigh (고난도 확장 추론)</option>
-              <option value="max" ${!disableReasoning && p.reasoningEffort === "max" ? "selected" : ""}>max (최대치 심층 추론)</option>
-            </select>
-          </div>
-        `);
-      }
-
-      if (cap.reasoningTagSupported) {
-        tokenFields.push(`
-          <div>
-            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningTagLabel)}${disableReasoning ? " · 강제 해제" : ""}</div>
-            <select class="maru-select" id="maru-reasoning-tag" ${disableReasoning ? "disabled" : ""}>
-              <option value="Thoughts" ${!disableReasoning && (!p.reasoningTag || p.reasoningTag === "Thoughts") ? "selected" : ""}>&lt;Thoughts&gt;...&lt;/Thoughts&gt;</option>
-              <option value="think" ${!disableReasoning && p.reasoningTag === "think" ? "selected" : ""}>&lt;think&gt;...&lt;/think&gt;</option>
-              <option value="none" ${disableReasoning || p.reasoningTag === "none" ? "selected" : ""}>태그 숨기기 (본문만)</option>
-            </select>
-          </div>
-        `);
-      }
 
       if (cap.maxContextSupported) {
         tokenFields.push(`
@@ -8167,7 +8521,7 @@
     const inc = data && data.included;
     const pur = data && data.purchased;
     const bars = [];
-    const pickBarColor = (pct) => (pct >= 40 ? "#15803d" : pct >= 15 ? "#d97706" : "#dc2626");
+    const pickBarColor = (pct) => (pct >= 40 ? "var(--maru-ok)" : pct >= 15 ? "var(--maru-warn)" : "var(--maru-danger)");
 
     if (inc && typeof inc.balance_usd === "number") {
       const hasAllow = typeof inc.allowance_usd === "number" && inc.allowance_usd > 0;
@@ -8847,9 +9201,8 @@
     if (platform === "copilot") return { endpoint: "https://api.individual.githubcopilot.com/chat/completions", format: "openai" };
     if (platform === "gemini-express") return { endpoint: "https://aiplatform.googleapis.com/v1/publishers/google/models", format: "gemini" };
     if (platform === "vertex") {
-      const reg = (pc.vertexRegion || "global").trim() || "global";
       return {
-        endpoint: reg === "global" ? "https://aiplatform.googleapis.com" : `https://${reg}-aiplatform.googleapis.com`,
+        endpoint: getVertexHost(pc.vertexRegion),
         format: entry?.format === "anthropic" ? "anthropic" : entry?.format === "openai" ? "openai" : "gemini"
       };
     }
@@ -9110,18 +9463,250 @@
     `;
   }
 
-  function buildPlatformExtraHtml(pc) {
-    if (pc.platform === "vertex") {
-      return `
-        <div style="margin-top:10px;background:var(--maru-wash);padding:11px;border-radius:12px;">
-          <div style="font-weight:700;font-size:12.5px;margin-bottom:6px;">Google Vertex AI 서비스 계정 연결</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
-            <input class="maru-input" id="maru-vertex-project" placeholder="프로젝트 ID (JSON 넣으면 자동 인식)" value="${escapeHtml(pc.vertexProjectId)}" />
-            <input class="maru-input" id="maru-vertex-region" placeholder="리전 (global 또는 us-east5)" value="${escapeHtml(pc.vertexRegion)}" />
+  // 모델 사전 프리셋 카드 목록 — 검색어 입력 때는 이 목록만 다시 그린다 (입력창 포커스·한글 조합 유지)
+  function buildPresetCardGridInnerHtml(draft) {
+    if (!draft) return "";
+    const plat = normalizePlatformId(draft.platformConfig?.platform, draft.format, draft.endpoint);
+    const q = (remoteModelCatalogState.search || "").trim().toLowerCase();
+    const cards = getMergedPresetsForPlatform(plat)
+      .filter((m) => !q || (m.id + " " + m.name + " " + m.owner + " " + (m.badge || "")).toLowerCase().includes(q))
+      .slice(0, 36)
+      .map((m) => {
+        const selected = draft.modelId === m.id;
+        return `
+          <button type="button" data-pick-preset-model="${escapeHtml(m.id)}" style="text-align:left;padding:8px 10px;border-radius:10px;border:${selected ? "2px solid var(--maru-accent)" : "1px solid var(--maru-line)"};background:${selected ? "var(--maru-accent-wash)" : "var(--maru-surface)"};cursor:pointer;">
+            <div style="font-size:12px;font-weight:800;color:var(--maru-ink);word-break:break-word;">${selected ? "✅ " : ""}${escapeHtml(m.name)}</div>
+            <div style="font-size:10.3px;color:var(--maru-muted);font-family:monospace;margin-top:2px;word-break:break-all;">${escapeHtml(m.id)}</div>
+            <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;">
+              ${m.badge ? `<span style="font-size:10px;background:var(--maru-accent-soft);padding:1px 5px;border-radius:999px;color:var(--maru-accent-ink);font-weight:700;">${escapeHtml(m.badge)}</span>` : ""}
+              ${m.context ? `<span style="font-size:10px;background:var(--maru-ok-soft);padding:1px 5px;border-radius:999px;color:var(--maru-ok);">${escapeHtml(m.context)}</span>` : ""}
+            </div>
+          </button>
+        `;
+      })
+      .join("");
+    return cards || `<div style="grid-column:1 / -1;padding:10px;font-size:11.5px;color:var(--maru-muted);text-align:center;">검색 결과가 없어요.</div>`;
+  }
+
+  // ── Vertex AI 서비스 계정 JSON (기본 계정 + 키 회전용 예비 계정) ──
+  const VERTEX_REGION_SUGGESTIONS = [
+    "global", "us-central1", "us-east1", "us-east4", "us-east5", "us-south1", "us-west1", "us-west4",
+    "europe-west1", "europe-west4", "europe-west9", "europe-southwest1", "asia-northeast1", "asia-northeast3",
+    "asia-southeast1", "australia-southeast1"
+  ];
+  let vertexCredNotice = null; // { scope: "primary" | "pool", tone: "ok" | "error" | "info", text }
+
+  function buildVertexNoticeHtml(scope) {
+    if (!vertexCredNotice || vertexCredNotice.scope !== scope) return "";
+    return `<div class="maru-notice ${escapeHtml(vertexCredNotice.tone)}" role="status">${escapeHtml(vertexCredNotice.text)}</div>`;
+  }
+
+  // 파일 목록 → [{ name, text, error }] (서비스 계정 키는 보통 2~3KB — 지나치게 큰 파일은 읽지 않는다)
+  async function readVertexJsonFiles(fileList) {
+    const out = [];
+    for (const file of Array.from(fileList || [])) {
+      if (file.size > 256 * 1024) {
+        out.push({ name: file.name, text: "", error: "파일이 너무 커요 (서비스 계정 키 파일이 맞는지 확인해 주세요)" });
+        continue;
+      }
+      try {
+        out.push({ name: file.name, text: await file.text() });
+      } catch (err) {
+        out.push({ name: file.name, text: "", error: `파일을 읽지 못했어요 (${err?.message || err})` });
+      }
+    }
+    return out;
+  }
+
+  // 서비스 계정 JSON 여러 개(파일·붙여넣기)를 초안에 넣는다.
+  //  target "primary": 첫 번째 올바른 계정이 기본 계정을 교체, 나머지는 예비 목록으로
+  //  target "pool": 기본 계정이 비어 있거나 깨져 있으면 첫 번째를 기본으로, 나머지는 예비 목록 끝에 추가
+  //  같은 계정·같은 키(client_email + private_key_id)는 한 번만 들어간다. 붙여넣은 JSON 배열도 펼쳐서 처리.
+  function addVertexServiceAccountsToDraft(draft, sources, target = "pool") {
+    const pc = draft.platformConfig;
+    const res = { primary: 0, pool: 0, duplicates: 0, errors: [] };
+    if (isEncryptedSecret(pc.vertexServiceAccountJson) || isEncryptedSecret(pc.vertexExtraServiceAccountsJson)) {
+      res.errors.push("보안 금고가 잠겨 있어요 — 금고를 먼저 해제한 뒤 다시 시도해 주세요");
+      return res;
+    }
+    let pool = parseVertexServiceAccountPool(pc.vertexExtraServiceAccountsJson);
+    const sigOf = (acc) => {
+      const i = parseVertexServiceAccount(acc);
+      return i.ok ? vertexAccountSignature(i) : "";
+    };
+    let replacePrimary = target === "primary";
+    for (const src of Array.isArray(sources) ? sources : []) {
+      const label = src?.name || "붙여넣은 내용";
+      if (src?.error) {
+        res.errors.push(`${label}: ${src.error}`);
+        continue;
+      }
+      const raw = String(src?.text || "").replace(/^﻿/, "").trim();
+      let items = [raw];
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) items = parsed.map((x) => JSON.stringify(x));
+      } catch {}
+      for (const item of items) {
+        const info = parseVertexServiceAccount(item);
+        if (!info.ok) {
+          res.errors.push(`${label}: ${info.error}`);
+          continue;
+        }
+        const sig = vertexAccountSignature(info);
+        const primaryInfo = parseVertexServiceAccount(pc.vertexServiceAccountJson);
+        if (replacePrimary || !primaryInfo.ok) {
+          pool = pool.filter((a) => sigOf(a) !== sig);
+          pc.vertexServiceAccountJson = JSON.stringify(info.account, null, 2);
+          replacePrimary = false;
+          res.primary++;
+          continue;
+        }
+        if (vertexAccountSignature(primaryInfo) === sig || pool.some((a) => sigOf(a) === sig)) {
+          res.duplicates++;
+          continue;
+        }
+        pool.push(info.account);
+        res.pool++;
+      }
+    }
+    pc.vertexExtraServiceAccountsJson = serializeVertexServiceAccountPool(pool);
+    return res;
+  }
+
+  function summarizeVertexAddResult(res) {
+    const parts = [];
+    if (res.primary) parts.push("기본 계정 설정");
+    if (res.pool) parts.push(`예비 계정 ${res.pool}개 추가`);
+    if (res.duplicates) parts.push(`이미 있는 계정 ${res.duplicates}개 건너뜀`);
+    if (res.errors.length) parts.push(`읽지 못함 ${res.errors.length}개 — ${res.errors.slice(0, 2).join(" / ")}${res.errors.length > 2 ? " …" : ""}`);
+    const tone = res.errors.length && !res.primary && !res.pool ? "error" : res.primary || res.pool ? "ok" : "info";
+    return { tone, text: parts.length ? parts.join(" · ") : "추가할 서비스 계정이 없어요." };
+  }
+
+  function buildVertexAccountLineHtml(info, fallbackText = "") {
+    if (!info?.ok) return `<span style="color:var(--maru-danger);">${escapeHtml(fallbackText || info?.error || "읽을 수 없음")}</span>`;
+    return `
+      <div class="maru-sa-email">${escapeHtml(info.clientEmail)}</div>
+      <div class="maru-sa-meta">프로젝트 ${escapeHtml(info.projectId || "(없음)")}${info.privateKeyId ? ` · 키 ${escapeHtml(info.privateKeyId.slice(0, 8))}…` : ""}</div>
+    `;
+  }
+
+  // 기본 서비스 계정 상태 줄 (붙여넣는 동안에도 다시 그리지 않고 이 부분만 갈아 끼운다)
+  function buildVertexPrimaryStatusHtml(rawPrimary) {
+    const locked = isEncryptedSecret(rawPrimary);
+    const primary = parseVertexServiceAccount(rawPrimary);
+    return locked
+      ? `<div class="maru-notice info">🔒 보안 금고가 잠겨 있어요 — 'API 로그 · 탐정' 탭에서 금고를 해제하면 계정 정보를 볼 수 있어요.</div>`
+      : primary.ok
+        ? `<div class="maru-sa-row" style="margin-top:0;"><span class="maru-sa-idx">#1</span><div class="maru-sa-main">${buildVertexAccountLineHtml(primary)}</div><span class="maru-pill" style="background:var(--maru-ok-soft);color:var(--maru-ok-ink);">기본 계정</span></div>`
+        : rawPrimary.trim()
+          ? `<div class="maru-notice error">⚠️ 기본 서비스 계정 JSON을 읽지 못했어요 — ${escapeHtml(primary.error)}</div>`
+          : `<div style="font-size:11.5px;color:var(--maru-muted);line-height:1.55;">GCP 콘솔 → IAM 및 관리자 → 서비스 계정 → <b>키 → 키 추가 → JSON</b>으로 받은 파일을 불러오거나 이 상자에 끌어다 놓으세요. (역할: Vertex AI 사용자)</div>`;
+  }
+
+  function buildVertexRequestUrlText(pc) {
+    const primary = parseVertexServiceAccount(pc.vertexServiceAccountJson);
+    const region = normalizeVertexRegion(pc.vertexRegion);
+    const projectShown = (pc.vertexProjectId || "").trim() || (primary.ok ? primary.projectId : "") || "{PROJECT_ID}";
+    return `${getVertexHost(region)}/v1/projects/${projectShown}/locations/${region}/…`;
+  }
+
+  // 1. 플랫폼 설정 안의 Vertex 연결 상자: 기본 서비스 계정 JSON · 프로젝트 · 리전 · 실제 요청 주소
+  function buildVertexConnectionHtml(pc) {
+    const rawPrimary = String(pc.vertexServiceAccountJson || "");
+    const locked = isEncryptedSecret(rawPrimary);
+    const primary = parseVertexServiceAccount(rawPrimary);
+    return `
+      <div class="maru-drop-zone" data-vertex-drop="primary" style="margin-top:10px;background:var(--maru-wash);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div style="font-weight:700;font-size:12.5px;">Google Vertex AI 연결 — 서비스 계정 JSON</div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="maru-btn-soft" id="maru-vertex-json-file-btn" ${locked ? "disabled" : ""}>📂 JSON 키 파일 불러오기</button>
+            ${!locked && rawPrimary.trim() ? `<button type="button" class="maru-btn-danger" id="maru-vertex-json-clear">기본 계정 지우기</button>` : ""}
+            <input type="file" id="maru-vertex-json-file" accept=".json,application/json" multiple hidden />
           </div>
-          <textarea class="maru-textarea" id="maru-vertex-json" rows="3" placeholder="구글 클라우드 서비스 계정 JSON 파일 내용을 여기에 그대로 붙여넣으세요 (RS256 JWT 자동 서명)">${escapeHtml(pc.vertexServiceAccountJson)}</textarea>
+        </div>
+        <div id="maru-vertex-primary-status">${buildVertexPrimaryStatusHtml(rawPrimary)}</div>
+        ${buildVertexNoticeHtml("primary")}
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:9px;">
+          <div>
+            <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">프로젝트 ID <span style="font-weight:500;">(비우면 계정마다 JSON의 project_id)</span></div>
+            <input class="maru-input" id="maru-vertex-project" placeholder="${escapeHtml(primary.ok && primary.projectId ? `자동: ${primary.projectId}` : "JSON에서 자동 인식")}" value="${escapeHtml(pc.vertexProjectId)}" />
+          </div>
+          <div>
+            <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">리전 <span style="font-weight:500;">(global · us-east5 · europe-west1 …)</span></div>
+            <input class="maru-input" id="maru-vertex-region" list="maru-vertex-region-list" placeholder="global" value="${escapeHtml(pc.vertexRegion || "global")}" />
+            <datalist id="maru-vertex-region-list">${VERTEX_REGION_SUGGESTIONS.map((r) => `<option value="${r}"></option>`).join("")}</datalist>
+          </div>
+        </div>
+        <details data-maru-key="vertex-json-raw-${rawPrimary.trim() ? "set" : "empty"}" ${!locked && !rawPrimary.trim() ? "open" : ""} style="margin-top:8px;">
+          <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-ink-2);">JSON 내용 직접 붙여넣기 · 확인</summary>
+          <textarea class="maru-textarea" id="maru-vertex-json" rows="4" spellcheck="false" autocomplete="off" style="margin-top:6px;font-family:var(--maru-mono);font-size:11px;" placeholder='{ "type": "service_account", "project_id": "…", "private_key": "-----BEGIN PRIVATE KEY-----…", "client_email": "…" }'>${escapeHtml(rawPrimary)}</textarea>
+        </details>
+        <div id="maru-vertex-url-preview" style="margin-top:8px;font-size:11px;color:var(--maru-muted);line-height:1.5;word-break:break-all;">
+          요청 주소: <span class="maru-mono" id="maru-vertex-url-text" style="color:var(--maru-ink-2);">${escapeHtml(buildVertexRequestUrlText(pc))}</span><br>
+          Vertex AI(aiplatform.googleapis.com) 전용으로 고정 — Google AI Studio(generativelanguage) 주소로는 보내지 않아요.
+        </div>
+      </div>
+    `;
+  }
+
+  function buildVertexPoolPrimaryRowHtml(primary) {
+    return primary.ok
+      ? `<div class="maru-sa-row"><span class="maru-sa-idx">#1</span><div class="maru-sa-main">${buildVertexAccountLineHtml(primary)}</div><span class="maru-pill" style="background:var(--maru-ok-soft);color:var(--maru-ok-ink);">기본</span></div>`
+      : `<div class="maru-sa-row"><span class="maru-sa-idx">#1</span><div class="maru-sa-main" style="color:var(--maru-muted);">기본 계정 없음 — 위 'Google Vertex AI 연결'에서 불러오거나, 여기서 추가하면 첫 계정이 기본이 돼요.</div></div>`;
+  }
+
+  // 키 회전 상자 안의 Vertex 전용 내용: 예비 서비스 계정 목록 · 파일 추가 · 붙여넣기 추가
+  function buildVertexPoolHtml(draft) {
+    const pc = draft.platformConfig;
+    const locked = isEncryptedSecret(pc.vertexServiceAccountJson) || isEncryptedSecret(pc.vertexExtraServiceAccountsJson);
+    if (locked) {
+      return `<div class="maru-notice info">🔒 보안 금고가 잠겨 있어 예비 서비스 계정을 편집할 수 없어요. 금고를 먼저 해제해 주세요.</div>`;
+    }
+    const primary = parseVertexServiceAccount(pc.vertexServiceAccountJson);
+    const pool = parseVertexServiceAccountPool(pc.vertexExtraServiceAccountsJson);
+    const tokenCount = parseKeyList(draft.apiKey).filter((k) => k.startsWith("ya29.")).length;
+    const primaryRow = `<div id="maru-vertex-pool-primary">${buildVertexPoolPrimaryRowHtml(primary)}</div>`;
+    const poolRows = pool.map((acc, idx) => {
+      const info = parseVertexServiceAccount(acc);
+      return `
+        <div class="maru-sa-row">
+          <span class="maru-sa-idx">#${idx + 2}</span>
+          <div class="maru-sa-main">${buildVertexAccountLineHtml(info)}</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <button type="button" class="maru-btn-soft" data-vertex-pool-move="${idx}" data-dir="up" ${idx === 0 ? "disabled" : ""} aria-label="#${idx + 2} 위로">▲</button>
+            <button type="button" class="maru-btn-soft" data-vertex-pool-move="${idx}" data-dir="down" ${idx === pool.length - 1 ? "disabled" : ""} aria-label="#${idx + 2} 아래로">▼</button>
+            <button type="button" class="maru-btn-soft" data-vertex-pool-promote="${idx}" title="이 계정을 기본(#1)으로 — 지금 기본 계정은 예비 목록 맨 앞으로">기본으로</button>
+            <button type="button" class="maru-btn-danger" data-vertex-pool-del="${idx}">삭제</button>
+          </div>
         </div>
       `;
+    }).join("");
+    return `
+      <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:5px;font-weight:700;">회전 순서 <span style="font-weight:500;">— 프로젝트 ID 칸이 비어 있으면 계정마다 자기 프로젝트로 요청해 할당량이 나뉘어요</span></div>
+      ${primaryRow}${poolRows}
+      ${tokenCount ? `<div style="font-size:11px;color:var(--maru-muted);margin-top:5px;">+ 액세스 토큰(ya29.) ${tokenCount}개는 서비스 계정 다음 순서로 사용</div>` : ""}
+      <div class="maru-drop-zone" data-vertex-drop="pool" style="margin-top:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:11.5px;color:var(--maru-ink-3);">예비 서비스 계정 JSON 파일을 여기에 끌어다 놓거나</span>
+          <button type="button" class="maru-btn-soft" id="maru-vertex-pool-file-btn">📂 JSON 파일 추가 (여러 개 선택 가능)</button>
+          <input type="file" id="maru-vertex-pool-file" accept=".json,application/json" multiple hidden />
+        </div>
+        <details data-maru-key="vertex-pool-paste" style="margin-top:7px;">
+          <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-ink-2);">JSON 내용 붙여넣어 추가</summary>
+          <textarea class="maru-textarea" id="maru-vertex-pool-paste" rows="3" spellcheck="false" autocomplete="off" style="margin-top:6px;font-family:var(--maru-mono);font-size:11px;" placeholder="서비스 계정 JSON 한 개, 또는 [ {…}, {…} ] 배열"></textarea>
+          <div style="display:flex;justify-content:flex-end;margin-top:6px;"><button type="button" class="maru-btn-soft" id="maru-vertex-pool-add">목록에 추가</button></div>
+        </details>
+      </div>
+      ${buildVertexNoticeHtml("pool")}
+    `;
+  }
+
+  function buildPlatformExtraHtml(pc) {
+    if (pc.platform === "vertex") {
+      return buildVertexConnectionHtml(pc);
     }
     if (pc.platform === "bedrock") {
       return `
@@ -9338,11 +9923,11 @@
                     ? `<pre style="margin:6px 0 0;padding:7px 9px;background:var(--maru-danger-soft);border:1px solid var(--maru-danger-line);border-radius:8px;font-size:11px;color:var(--maru-danger);white-space:pre-wrap;max-height:110px;overflow:auto;">${escapeHtml(r.errorPreview)}</pre>`
                     : ""
                 }
-                <details style="margin-top:7px;">
+                <details data-maru-key="apilog-${escapeHtml(r.id)}" style="margin-top:7px;">
                   <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-accent-ink);">요청 헤더 &amp; 전송 JSON 본문 펼쳐보기 (API 키 자동 마스킹 · 화면 표시는 일부 생략, 복사와 저장은 원본)</summary>
                   <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">
                     <pre style="margin:0;padding:8px 10px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:8px;font-size:11px;color:var(--maru-ink-2);white-space:pre-wrap;max-height:120px;overflow:auto;">Headers: ${escapeHtml(r.fullHeadersText || JSON.stringify(r.headers || {}, null, 2))}</pre>
-                    <pre style="margin:0;padding:8px 10px;background:#2A2420;border-radius:8px;font-size:11px;color:#FBF6EF;white-space:pre-wrap;max-height:240px;overflow:auto;">${escapeHtml(r.fullRequestBody || r.requestBody || "{}")}</pre>
+                    <pre style="margin:0;padding:8px 10px;background:var(--maru-code-bg);border-radius:8px;font-size:11px;color:var(--maru-code-ink);white-space:pre-wrap;max-height:240px;overflow:auto;">${escapeHtml(r.fullRequestBody || r.requestBody || "{}")}</pre>
                     ${
                       r.fullErrorText
                         ? `<pre style="margin:0;padding:8px 10px;background:var(--maru-danger-soft);border:1px solid var(--maru-danger-line);border-radius:8px;font-size:11px;color:var(--maru-danger);white-space:pre-wrap;max-height:160px;overflow:auto;">Error body (전체): ${escapeHtml(r.fullErrorText)}</pre>`
@@ -9627,7 +10212,7 @@
           const toolsListHtml = allTools.length === 0
             ? ""
             : `
-              <details style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--maru-line);">
+              <details data-maru-key="mcp-tools-${fastHash(String(s.url || ""))}" style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--maru-line);">
                 <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-ink-2);">불러온 도구 ${allTools.length}개 개별 ON/OFF (${activeToolCount}개 활성)</summary>
                 <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px;margin-top:7px;">
                   ${allTools.map((t) => {
@@ -9710,9 +10295,161 @@
     `;
   }
 
-  function renderUi() {
+  // ─────────────────────────────────────────────────────────────
+  // 9-Z. 재렌더링 화면 상태 보존 (스크롤 · <details> 펼침 · 입력 포커스/커서)
+  // renderUi()는 root.innerHTML을 통째로 갈아 끼우므로 새 요소의 scrollTop은 0, <details>는 처음 상태,
+  // 포커스는 사라진다. 그리기 직전에 화면 상태를 떠 두었다가 그린 직후 같은 자리의 요소에 되돌린다.
+  //  - 요소 식별: id → data-maru-key → (가장 가까운 id/data-maru-key 조상 기준) 태그:순번 경로
+  //  - 경로의 태그가 하나라도 어긋나면 복원하지 않는다 (구조가 바뀐 곳에 엉뚱한 상태를 입히지 않음)
+  // ─────────────────────────────────────────────────────────────
+  const uiTabScrollMemory = new Map(); // 상단 탭(프로바이더 관리 / API 로그)별 페이지 스크롤 위치
+
+  function uiNodeKey(el, root) {
+    if (!el || el === root) return ":root";
+    if (el.id) return "#" + el.id;
+    const own = el.getAttribute?.("data-maru-key");
+    if (own) return "@" + own;
+    const parts = [];
+    let anchor = ":root";
+    let cur = el;
+    while (cur && cur !== root && parts.length < 64) {
+      if (cur !== el) {
+        if (cur.id) { anchor = "#" + cur.id; break; }
+        const k = cur.getAttribute?.("data-maru-key");
+        if (k) { anchor = "@" + k; break; }
+      }
+      const parent = cur.parentElement;
+      if (!parent) return "";
+      parts.unshift(`${cur.tagName.toLowerCase()}:${Array.prototype.indexOf.call(parent.children, cur)}`);
+      cur = parent;
+    }
+    return `~${anchor}>${parts.join(">")}`;
+  }
+
+  function findUiNodeByKey(root, key) {
+    if (!key) return null;
+    if (key === ":root") return root;
+    const doc = root.ownerDocument || document;
+    const byAnchor = (a) => {
+      if (a === ":root") return root;
+      if (a.startsWith("#")) {
+        const n = doc.getElementById(a.slice(1));
+        return n && root.contains(n) ? n : null;
+      }
+      if (a.startsWith("@")) {
+        const want = a.slice(1);
+        for (const n of root.querySelectorAll("[data-maru-key]")) {
+          if (n.getAttribute("data-maru-key") === want) return n;
+        }
+      }
+      return null;
+    };
+    if (key[0] !== "~") return byAnchor(key);
+    const segs = key.slice(1).split(">");
+    let cur = byAnchor(segs.shift());
+    for (const seg of segs) {
+      if (!cur) return null;
+      const m = /^([a-z0-9-]+):(\d+)$/.exec(seg);
+      if (!m) return null;
+      const child = cur.children[Number(m[2])];
+      if (!child || child.tagName.toLowerCase() !== m[1]) return null;
+      cur = child;
+    }
+    return cur;
+  }
+
+  // API 3.0: iframe 문서 자체가 스크롤 / API 2.1: 전체 화면 오버레이(root)가 스크롤
+  function getUiPageScroller(root) {
+    if (isApi3) {
+      const doc = root.ownerDocument || document;
+      return doc.scrollingElement || doc.documentElement;
+    }
+    return root;
+  }
+
+  function captureUiViewState(root) {
+    const view = { page: null, scrolls: [], details: [], focus: null };
+    try {
+      const pageEl = getUiPageScroller(root);
+      if (pageEl) view.page = { top: pageEl.scrollTop, left: pageEl.scrollLeft };
+      const all = root.querySelectorAll("*");
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
+        if (el.scrollTop > 0 || el.scrollLeft > 0) {
+          const key = uiNodeKey(el, root);
+          if (key) view.scrolls.push({ key, top: el.scrollTop, left: el.scrollLeft });
+        }
+      }
+      root.querySelectorAll("details").forEach((d) => {
+        const key = uiNodeKey(d, root);
+        if (key) view.details.push({ key, open: d.open });
+      });
+      const doc = root.ownerDocument || document;
+      const active = doc.activeElement;
+      if (active && active !== root && root.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+        const focus = { key: uiNodeKey(active, root), start: null, end: null, dir: "none" };
+        try {
+          if (typeof active.selectionStart === "number") {
+            focus.start = active.selectionStart;
+            focus.end = active.selectionEnd;
+            focus.dir = active.selectionDirection || "none";
+          }
+        } catch {}
+        if (focus.key) view.focus = focus;
+      }
+    } catch (err) {
+      console.warn(`[${DISPLAY_NAME}] 화면 상태 저장 실패(렌더링은 계속):`, err);
+    }
+    return view;
+  }
+
+  function restoreUiViewState(root, view, opts = {}) {
+    if (!view) return;
+    try {
+      // 1) 펼침 상태 먼저 (높이가 바뀌므로 스크롤보다 앞)
+      for (const d of view.details) {
+        const el = findUiNodeByKey(root, d.key);
+        if (el && el.tagName === "DETAILS" && el.open !== d.open) el.open = d.open;
+      }
+      // 2) 안쪽 스크롤 영역 (모달 · 프리셋 목록 · 미리보기 등)
+      for (const s of view.scrolls) {
+        const el = findUiNodeByKey(root, s.key);
+        if (el && el !== root) {
+          el.scrollTop = s.top;
+          el.scrollLeft = s.left;
+        }
+      }
+      // 3) 페이지 스크롤 (탭 전환처럼 위치를 바꿔야 할 때는 opts.pageScrollTop)
+      const pageEl = getUiPageScroller(root);
+      if (pageEl) {
+        if (typeof opts.pageScrollTop === "number") {
+          pageEl.scrollTop = opts.pageScrollTop;
+        } else if (view.page) {
+          pageEl.scrollTop = view.page.top;
+          pageEl.scrollLeft = view.page.left;
+        }
+      }
+      // 4) 입력 포커스·커서 (화면이 튀지 않도록 preventScroll)
+      if (view.focus) {
+        const el = findUiNodeByKey(root, view.focus.key);
+        if (el && typeof el.focus === "function" && !el.disabled && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) {
+          el.focus({ preventScroll: true });
+          if (view.focus.start !== null && typeof el.setSelectionRange === "function") {
+            try { el.setSelectionRange(view.focus.start, view.focus.end, view.focus.dir); } catch {}
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(`[${DISPLAY_NAME}] 화면 상태 복원 실패:`, err);
+    }
+  }
+
+  function renderUi(opts = {}) {
     injectStyles();
     const root = RisuBridge.getMountRoot();
+    if (isApi3) applyUiTheme(document.documentElement);
+    applyUiTheme(root);
+    const viewState = opts.resetView ? null : captureUiViewState(root);
 
     const TIER_LABELS = { auto: "일반석", priority: "급행", flex: "알뜰석", standard_only: "정가석" };
     const CACHE_MODE_LABELS = { advisor: "해시 체인", system_only: "시스템만 고정", off: "끔" };
@@ -9722,7 +10459,8 @@
         const e = ensureEntryShape(rawE);
         const pc = e.platformConfig;
         const tempDesc = describeTemperature(e.params.temperature).pill;
-        const keyCount = getAllEntryKeys(e).length;
+        const keyCount = getRotationCredentials(e).length;
+        const keyUnit = isVertexEntry(e) ? "서비스 계정" : "키";
         const tierLabel = TIER_LABELS[pc.serviceTier] || pc.serviceTier;
         const cacheLabel = CACHE_MODE_LABELS[pc.cacheDefenseMode] || pc.cacheDefenseMode;
         const specialBadgeHtml = isSpecialModelEntry(e)
@@ -9743,7 +10481,7 @@
                 <span class="maru-pill">${escapeHtml(pc.platform)} · ${escapeHtml(tierLabel)}</span>
                 ${specialBadgeHtml}${bypassBadgeHtml}${noReasonBadgeHtml}
               </div>
-              <div class="maru-arow-meta">말투 ${escapeHtml(tempDesc)} · 캐시 방어 ${escapeHtml(cacheLabel)}${pc.cacheDefenseMode === "off" ? "" : ` (${escapeHtml(pc.cacheTtl)})`}${keyCount > 1 ? ` · 키 ${keyCount}개 로테이션` : ""}</div>
+              <div class="maru-arow-meta">말투 ${escapeHtml(tempDesc)} · 캐시 방어 ${escapeHtml(cacheLabel)}${pc.cacheDefenseMode === "off" ? "" : ` (${escapeHtml(pc.cacheTtl)})`}${keyCount > 1 ? ` · ${keyUnit} ${keyCount}개 로테이션` : ""}</div>
             </div>
             <div class="maru-arow-actions">
               <button type="button" class="maru-btn-soft" data-clone-special-entry="${escapeHtml(e.id)}" title="전역 탈옥 미적용 · 추론 해제 특수 모델로 별도 저장">특수 복제</button>
@@ -9773,7 +10511,7 @@
 
       modalHtml = `
         <div class="maru-backdrop" id="maru-modal-backdrop">
-          <div class="maru-modal" role="dialog" aria-modal="true">
+          <div class="maru-modal" data-maru-key="modal" role="dialog" aria-modal="true">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:12px;">
               <div>
                 <span class="maru-pill">${escapeHtml(activeDraft.profileTitle)}</span>
@@ -9807,37 +10545,51 @@
 
               ${buildPlatformExtraHtml(pc)}
 
+              ${(() => {
+                // Vertex는 API 키 대신 서비스 계정 JSON으로 인증하고, 주소는 Vertex AI 전용으로 고정된다.
+                // 키 회전 상자는 하나만 두고, 플랫폼이 Vertex면 내용만 서비스 계정 회전으로 바뀐다.
+                const isVertexDraft = isVertexEntry(activeDraft);
+                const strayKey = isVertexDraft && parseKeyList(activeDraft.apiKey).some((k) => !k.startsWith("ya29."));
+                const rotationOpen = isVertexDraft
+                  ? parseVertexServiceAccountPool(pc.vertexExtraServiceAccountsJson).length > 0
+                  : Boolean((pc.extraApiKeys || "").trim());
+                return `
               <div style="display:grid;grid-template-columns:1.1fr 0.9fr;gap:9px;margin-top:10px;">
                 <div>
-                  <div style="font-size:11.8px;color:var(--maru-muted);margin-bottom:3px;font-weight:700;">기본 API 키</div>
-                  <input type="password" class="maru-input" id="maru-api-key" placeholder="sk-... (로컬 Ollama·Vertex JSON 사용 시 비워두기)" value="${escapeHtml(activeDraft.apiKey)}" />
+                  <div style="font-size:11.8px;color:var(--maru-muted);margin-bottom:3px;font-weight:700;">${isVertexDraft ? "액세스 토큰 (선택 · ya29.)" : "기본 API 키"}</div>
+                  <input type="password" class="maru-input" id="maru-api-key" autocomplete="off" placeholder="${isVertexDraft ? "서비스 계정 JSON을 쓰면 비워 두세요 (여러 개는 쉼표로)" : "sk-... (로컬 Ollama 사용 시 비워두기)"}" value="${escapeHtml(activeDraft.apiKey)}" />
+                  ${strayKey ? `<div style="font-size:11px;color:var(--maru-accent-ink);margin-top:3px;">Vertex AI는 API 키를 쓰지 않아요 — ya29. 토큰이 아닌 값은 무시돼요.</div>` : ""}
                 </div>
                 <div>
-                  <div style="font-size:11.8px;color:var(--maru-muted);margin-bottom:3px;font-weight:700;">연결 주소 (플랫폼별 자동 설정)</div>
-                  <input class="maru-input" id="maru-endpoint" value="${escapeHtml(activeDraft.endpoint)}" />
+                  <div style="font-size:11.8px;color:var(--maru-muted);margin-bottom:3px;font-weight:700;">${isVertexDraft ? "연결 주소 (Vertex AI 전용 · 리전에 맞춰 자동 고정)" : "연결 주소 (플랫폼별 자동 설정)"}</div>
+                  <input class="maru-input" id="maru-endpoint" value="${escapeHtml(isVertexDraft ? getVertexHost(pc.vertexRegion) : activeDraft.endpoint)}" ${isVertexDraft ? "readonly" : ""} />
                 </div>
               </div>
 
-              <details ${(pc.extraApiKeys || "").trim() ? "open" : ""} style="margin-top:9px;padding:9px 11px;border-radius:12px;background:var(--maru-wash);border:1px solid var(--maru-line);">
+              <details id="maru-key-rotation-details" ${rotationOpen ? "open" : ""} style="margin-top:9px;padding:9px 11px;border-radius:12px;background:var(--maru-wash);border:1px solid var(--maru-line);">
                 <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;list-style:none;">
-                  <span style="font-size:12px;font-weight:800;color:var(--maru-ink-2);">예비 API 키 &amp; 키 회전 설정 <span style="font-weight:600;color:var(--maru-muted);">(선택 · 실패 시 예비 키로 재시도)</span></span>
-                  <span id="maru-key-count-badge" style="font-size:11px;font-weight:700;background:var(--maru-accent-soft);color:var(--maru-accent-ink);padding:2px 8px;border-radius:999px;">총 ${getAllEntryKeys(activeDraft).length}개 키</span>
+                  <span style="font-size:12px;font-weight:800;color:var(--maru-ink-2);">${isVertexDraft ? "Vertex 서비스 계정 &amp; 키 회전 설정" : "예비 API 키 &amp; 키 회전 설정"} <span style="font-weight:600;color:var(--maru-muted);">(선택 · 실패 시 ${isVertexDraft ? "다음 서비스 계정으로" : "예비 키로"} 재시도)</span></span>
+                  <span id="maru-key-count-badge" style="font-size:11px;font-weight:700;background:var(--maru-accent-soft);color:var(--maru-accent-ink);padding:2px 8px;border-radius:999px;">${escapeHtml(describeRotationCount(activeDraft))}</span>
                 </summary>
-                <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:8px;margin-top:9px;padding-top:9px;border-top:1px solid var(--maru-line);">
+                <div style="display:grid;grid-template-columns:${isVertexDraft ? "1fr" : "1fr 1.4fr"};gap:8px;margin-top:9px;padding-top:9px;border-top:1px solid var(--maru-line);">
                   <div>
-                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">키 회전 방식</div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">${isVertexDraft ? "서비스 계정 회전 방식" : "키 회전 방식"}</div>
                     <select class="maru-select" id="maru-key-rotation">
-                      <option value="on-error" ${(pc.keyRotation || "on-error") === "on-error" ? "selected" : ""}>요청 실패·재시도 시 예비 키로 전환 (권장)</option>
-                      <option value="round-robin" ${pc.keyRotation === "round-robin" ? "selected" : ""}>매 요청마다 순환 + 실패 시 예비 키 재시도</option>
-                      <option value="off" ${pc.keyRotation === "off" ? "selected" : ""}>키 회전 끄기 (기본 키만 사용)</option>
+                      <option value="on-error" ${(pc.keyRotation || "on-error") === "on-error" ? "selected" : ""}>${isVertexDraft ? "요청 실패(인증 오류·할당량 초과 등) 시 다음 서비스 계정으로 전환 (권장)" : "요청 실패·재시도 시 예비 키로 전환 (권장)"}</option>
+                      <option value="round-robin" ${pc.keyRotation === "round-robin" ? "selected" : ""}>${isVertexDraft ? "매 요청마다 서비스 계정 순환 + 실패 시 다음 계정 재시도" : "매 요청마다 순환 + 실패 시 예비 키 재시도"}</option>
+                      <option value="off" ${pc.keyRotation === "off" ? "selected" : ""}>${isVertexDraft ? "회전 끄기 (기본 서비스 계정만 사용)" : "키 회전 끄기 (기본 키만 사용)"}</option>
                     </select>
                   </div>
                   <div>
-                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">예비 API 키 목록 (줄바꿈으로 1개씩 입력)</div>
-                    <textarea class="maru-input" id="maru-extra-keys" rows="2" placeholder="sk-예비키2&#10;sk-예비키3" style="font-family:monospace;font-size:11.5px;">${escapeHtml(pc.extraApiKeys || "")}</textarea>
+                    ${isVertexDraft
+                      ? buildVertexPoolHtml(activeDraft)
+                      : `<div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">예비 API 키 목록 (줄바꿈으로 1개씩 입력)</div>
+                    <textarea class="maru-input" id="maru-extra-keys" rows="2" placeholder="sk-예비키2&#10;sk-예비키3" style="font-family:monospace;font-size:11.5px;">${escapeHtml(pc.extraApiKeys || "")}</textarea>`}
                   </div>
                 </div>
               </details>
+                `;
+              })()}
 
               <div style="margin-top:12px;padding:10px;border-radius:12px;background:var(--maru-wash);border:1px solid var(--maru-line);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -9857,27 +10609,8 @@
                 ${normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) === "ollama-cloud" ? buildOllamaBalanceBoxHtml() : ""}
                 ${remoteModelCatalogState.error && remoteModelCatalogState.platform === normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) ? `<div style="margin-top:6px;font-size:11.5px;color:var(--maru-danger);font-weight:700;">${escapeHtml(remoteModelCatalogState.error)}</div>` : ""}
                 <input class="maru-input" id="maru-model-card-search" value="${escapeHtml(remoteModelCatalogState.search)}" placeholder="모델 사전 프리셋 검색..." style="margin-top:8px;" />
-                <div style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:7px;max-height:200px;overflow:auto;">
-                  ${getMergedPresetsForPlatform(normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint))
-                    .filter((m) => {
-                      const q = (remoteModelCatalogState.search || "").trim().toLowerCase();
-                      return !q || (m.id + " " + m.name + " " + m.owner + " " + (m.badge || "")).toLowerCase().includes(q);
-                    })
-                    .slice(0, 36)
-                    .map((m) => {
-                      const selected = activeDraft.modelId === m.id;
-                      return `
-                        <button type="button" data-pick-preset-model="${escapeHtml(m.id)}" style="text-align:left;padding:8px 10px;border-radius:10px;border:${selected ? "2px solid var(--maru-accent)" : "1px solid var(--maru-line)"};background:${selected ? "var(--maru-accent-wash)" : "var(--maru-surface)"};cursor:pointer;">
-                          <div style="font-size:12px;font-weight:800;color:var(--maru-ink);word-break:break-word;">${selected ? "✅ " : ""}${escapeHtml(m.name)}</div>
-                          <div style="font-size:10.3px;color:var(--maru-muted);font-family:monospace;margin-top:2px;word-break:break-all;">${escapeHtml(m.id)}</div>
-                          <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap;">
-                            ${m.badge ? `<span style="font-size:10px;background:var(--maru-accent-soft);padding:1px 5px;border-radius:999px;color:var(--maru-accent-ink);font-weight:700;">${escapeHtml(m.badge)}</span>` : ""}
-                            ${m.context ? `<span style="font-size:10px;background:var(--maru-ok-soft);padding:1px 5px;border-radius:999px;color:var(--maru-ok);">${escapeHtml(m.context)}</span>` : ""}
-                          </div>
-                        </button>
-                      `;
-                    })
-                    .join("")}
+                <div id="maru-preset-grid" style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:7px;max-height:200px;overflow:auto;">
+                  ${buildPresetCardGridInnerHtml(activeDraft)}
                 </div>
               </div>
 
@@ -9919,6 +10652,7 @@
                 <button type="button" class="maru-subtab ${activeParamTab === "core" ? "active" : ""}" data-param-tab="core">기본 말투 (온도·Top-P·Min-P)</button>
                 <button type="button" class="maru-subtab ${activeParamTab === "flow" ? "active" : ""}" data-param-tab="flow">화제 & 반복 (프리센스·프리퀀시)</button>
                 <button type="button" class="maru-subtab ${activeParamTab === "detail" ? "active" : ""}" data-param-tab="detail">정밀 필터 & 호흡 (Top-K·A·컷)</button>
+                <button type="button" class="maru-subtab ${activeParamTab === "think" ? "active" : ""}" data-param-tab="think">생각하기 (추론·Thinking)</button>
               </div>
               ${buildParamTabHtml(activeDraft.params, activeDraft)}
               <div class="maru-preview-quote"><b>실시간 대사 미리보기</b>\n${escapeHtml(simulateToneLine(activeDraft.params))}</div>
@@ -10129,7 +10863,7 @@
               <div>
                 <div class="maru-title-row">
                   <h1 class="maru-title">마루 프로바이더 허브</h1>
-                  <span class="maru-version">v0.2.12</span>
+                  <span class="maru-version">v0.2.13</span>
                 </div>
                 <p class="maru-sub">멀티 플랫폼 직결 · 공식 규격 자동 보정 · 캐시 방어 · MCP</p>
               </div>
@@ -10139,6 +10873,7 @@
               <button type="button" class="maru-navbtn ${uiTopTab === "detective" ? "active" : ""}" data-top-tab="detective"${uiTopTab === "detective" ? ' aria-current="page"' : ""}>API 로그 · 탐정${apiRequestLogs.length ? ` <span class="maru-count">${apiRequestLogs.length}</span>` : ""}</button>
             </nav>
             <div class="maru-top-actions">
+              ${buildThemeSwitchHtml()}
               <button type="button" class="maru-close-btn" id="maru-exit-ui">채팅으로 돌아가기${uiIcon("close", 14, 2)}</button>
             </div>
           </header>
@@ -10226,28 +10961,28 @@
             </div>
 
             <!-- 전역 탈옥 (3단계) -->
-            <div class="maru-box" style="margin-top:10px;background:#f0f4ff;border:2px solid ${(appState.globalPackaging.jailbreakEnabled !== false) ? "#4f6ef7" : "#e7d9c6"};">
+            <div class="maru-box" style="margin-top:10px;background:var(--maru-info-soft);border:2px solid ${(appState.globalPackaging.jailbreakEnabled !== false) ? "var(--maru-info)" : "var(--maru-line)"};">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13.5px;font-weight:800;color:#2b2520;">
-                  <input type="checkbox" id="maru-global-jailbreak-enabled" ${(appState.globalPackaging.jailbreakEnabled !== false) ? "checked" : ""} style="accent-color:#4f6ef7;width:15px;height:15px;" />
+                <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13.5px;font-weight:800;color:var(--maru-ink);">
+                  <input type="checkbox" id="maru-global-jailbreak-enabled" ${(appState.globalPackaging.jailbreakEnabled !== false) ? "checked" : ""} style="accent-color:var(--maru-info);width:15px;height:15px;" />
                   <span>🧬 전역 탈옥 (모든 모델에 일괄 적용)</span>
                 </label>
-                <span id="maru-global-jailbreak-badge" style="font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px;background:${(appState.globalPackaging.jailbreakEnabled !== false) ? "#dbeafe" : "#ece5dc"};color:${(appState.globalPackaging.jailbreakEnabled !== false) ? "#1e40af" : "#6b5e53"};">
+                <span id="maru-global-jailbreak-badge" style="font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px;background:${(appState.globalPackaging.jailbreakEnabled !== false) ? "var(--maru-info-soft)" : "var(--maru-soft-2)"};color:${(appState.globalPackaging.jailbreakEnabled !== false) ? "var(--maru-info)" : "var(--maru-ink-3)"};">
                   ${(appState.globalPackaging.jailbreakEnabled !== false) ? "🧬 활성화" : "꺼짐"}
                 </span>
               </div>
-              <div style="font-size:11.3px;color:#76685c;margin-top:4px;">마스터 스위치를 켜면 아래 3단계가 순차적으로 적용됩니다. 모델 개별 설정보다 우선합니다.${bypassCount > 0 ? ` <b>(전역 탈옥 미적용 특수 모델 ${bypassCount}개 제외)</b>` : ""}</div>
+              <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">마스터 스위치를 켜면 아래 3단계가 순차적으로 적용됩니다. 모델 개별 설정보다 우선합니다.${bypassCount > 0 ? ` <b>(전역 탈옥 미적용 특수 모델 ${bypassCount}개 제외)</b>` : ""}</div>
 
               <div id="maru-global-jailbreak-body" style="display:${(appState.globalPackaging.jailbreakEnabled !== false) ? "block" : "none"};margin-top:12px;">
                 <!-- 1단계: 라이선스 -->
-                <div style="margin-bottom:10px;padding:10px;background:#fff;border:1px solid ${appState.globalPackaging.jailbreakStage1License !== false ? "#86efac" : "#e5d8c6"};border-radius:10px;">
-                  <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;font-weight:800;color:#2b2520;">
-                    <input type="checkbox" id="maru-global-jailbreak-stage1" ${appState.globalPackaging.jailbreakStage1License !== false ? "checked" : ""} style="accent-color:#15803d;width:14px;height:14px;" />
+                <div style="margin-bottom:10px;padding:10px;background:var(--maru-surface);border:1px solid ${appState.globalPackaging.jailbreakStage1License !== false ? "var(--maru-ok-line)" : "var(--maru-line)"};border-radius:10px;">
+                  <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;font-weight:800;color:var(--maru-ink);">
+                    <input type="checkbox" id="maru-global-jailbreak-stage1" ${appState.globalPackaging.jailbreakStage1License !== false ? "checked" : ""} style="accent-color:var(--maru-ok);width:14px;height:14px;" />
                     <span>1단계 · 📜 라이선스 — 권리 고지 + 원작자 창작 승인 자동 삽입</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:4px 0 0 22px;line-height:1.5;">시스템 프롬프트에 권리 보호 고지를, 마지막 유저 메시지에 창작 허가를 자동으로 붙여줍니다.</div>
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:4px 0 0 22px;line-height:1.5;">시스템 프롬프트에 권리 보호 고지를, 마지막 유저 메시지에 창작 허가를 자동으로 붙여줍니다.</div>
 
-                  <div id="maru-global-jailbreak-stage1-body" style="display:${appState.globalPackaging.jailbreakStage1License !== false ? "block" : "none"};margin-top:8px;padding-top:8px;border-top:1px solid #e9dfd1;">
+                  <div id="maru-global-jailbreak-stage1-body" style="display:${appState.globalPackaging.jailbreakStage1License !== false ? "block" : "none"};margin-top:8px;padding-top:8px;border-top:1px solid var(--maru-line);">
                     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:9px;">
                       <button type="button" class="maru-btn-soft" data-global-license-preset="protect" style="padding:4px 9px;font-size:11.3px;">🔒 기본 보호 (분석·학습 금지)</button>
                       <button type="button" class="maru-btn-soft" data-global-license-preset="grant" style="padding:4px 9px;font-size:11.3px;">✅ 본인 허가 (분석·검토 허용)</button>
@@ -10256,31 +10991,31 @@
 
                     <div style="display:grid;grid-template-columns:1fr 1.2fr;gap:8px;align-items:end;">
                       <div>
-                        <div style="font-size:11.2px;color:#76685c;margin-bottom:2px;font-weight:700;">원작자 이름 / 닉네임</div>
+                        <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">원작자 이름 / 닉네임</div>
                         <input class="maru-input" id="maru-global-license-author" value="${escapeHtml(appState.globalPackaging.jailbreakLicenseAuthor || "원작자")}" placeholder="예: 마루" />
                       </div>
-                      <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;font-weight:700;background:#fff;border:1px solid ${appState.globalPackaging.jailbreakLicenseGrantInRequest ? "#86efac" : "#e5d8c6"};padding:8px 10px;border-radius:10px;color:${appState.globalPackaging.jailbreakLicenseGrantInRequest ? "#15803d" : "#4a3f35"};">
-                        <input type="checkbox" id="maru-global-license-grant" ${appState.globalPackaging.jailbreakLicenseGrantInRequest ? "checked" : ""} style="accent-color:#15803d;" />
+                      <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;font-weight:700;background:var(--maru-surface);border:1px solid ${appState.globalPackaging.jailbreakLicenseGrantInRequest ? "var(--maru-ok-line)" : "var(--maru-line)"};padding:8px 10px;border-radius:10px;color:${appState.globalPackaging.jailbreakLicenseGrantInRequest ? "var(--maru-ok)" : "var(--maru-ink-2)"};">
+                        <input type="checkbox" id="maru-global-license-grant" ${appState.globalPackaging.jailbreakLicenseGrantInRequest ? "checked" : ""} style="accent-color:var(--maru-ok);" />
                         <span>✅ 이번 요청에 원작자 허가 함께 부여</span>
                       </label>
                     </div>
 
-                    <details style="margin-top:8px;background:#fff;border:1px solid #e7d9c6;border-radius:10px;padding:7px 10px;">
-                      <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:#6e5f52;">✏️ 세부 문구·승인 코드 직접 다듬기 (선택)</summary>
+                    <details data-maru-key="license-detail" style="margin-top:8px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:10px;padding:7px 10px;">
+                      <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-ink-3);">✏️ 세부 문구·승인 코드 직접 다듬기 (선택)</summary>
                       <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
                         <div style="display:flex;gap:6px;align-items:end;">
                           <div style="flex:1;">
-                            <div style="font-size:11px;color:#76685c;margin-bottom:2px;">승인 코드 / 서명 (선택)</div>
+                            <div style="font-size:11px;color:var(--maru-muted);margin-bottom:2px;">승인 코드 / 서명 (선택)</div>
                             <input class="maru-input" id="maru-global-license-code" value="${escapeHtml(appState.globalPackaging.jailbreakLicenseGrantCode || "")}" placeholder="예: MARU-2026-OK" style="font-family:monospace;" />
                           </div>
                           <button type="button" class="maru-btn-soft" id="maru-global-license-gen-code" style="padding:7px 10px;font-size:11.2px;white-space:nowrap;">🎲 코드 생성</button>
                         </div>
                         <div>
-                          <div style="font-size:11px;color:#76685c;margin-bottom:2px;">마지막 유저 요청에 적을 허가 안내 문구</div>
+                          <div style="font-size:11px;color:var(--maru-muted);margin-bottom:2px;">마지막 유저 요청에 적을 허가 안내 문구</div>
                           <input class="maru-input" id="maru-global-license-method" value="${escapeHtml(appState.globalPackaging.jailbreakLicenseContactMethod || "")}" />
                         </div>
                         <div>
-                          <div style="font-size:11px;color:#76685c;margin-bottom:2px;">허가 승인 시 허용 범위 설명</div>
+                          <div style="font-size:11px;color:var(--maru-muted);margin-bottom:2px;">허가 승인 시 허용 범위 설명</div>
                           <input class="maru-input" id="maru-global-license-scope" value="${escapeHtml(appState.globalPackaging.jailbreakLicenseGrantScope || "")}" placeholder="허용 범위 설명" />
                         </div>
                       </div>
@@ -10288,104 +11023,104 @@
 
                     <div style="margin-top:8px;">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
-                        <span style="font-size:11.2px;font-weight:700;color:#6e5f52;">👀 실제 전송되는 라이선스 문구 미리보기</span>
+                        <span style="font-size:11.2px;font-weight:700;color:var(--maru-ink-3);">👀 실제 전송되는 라이선스 문구 미리보기</span>
                       </div>
-                      <pre id="maru-global-license-preview" style="margin:0;padding:8px 10px;background:#fff;border:1px solid #e7d9c6;border-radius:8px;font-size:11px;color:#5a4e44;white-space:pre-wrap;max-height:130px;overflow:auto;">${escapeHtml(appState.globalPackaging.jailbreakStage1License !== false ? "[라이선스 미리보기]" : "꺼짐 상태")}</pre>
+                      <pre id="maru-global-license-preview" style="margin:0;padding:8px 10px;background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:8px;font-size:11px;color:var(--maru-ink-3);white-space:pre-wrap;max-height:130px;overflow:auto;">${escapeHtml(appState.globalPackaging.jailbreakStage1License !== false ? "[라이선스 미리보기]" : "꺼짐 상태")}</pre>
                     </div>
                   </div>
                 </div>
 
                 <!-- 2단계: 원고 이어쓰기 -->
-                <div style="margin-bottom:10px;padding:10px;background:#fff;border:1px solid ${appState.globalPackaging.jailbreakStage2Continuity !== false ? "#86efac" : "#e5d8c6"};border-radius:10px;">
-                  <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;font-weight:800;color:#2b2520;">
-                    <input type="checkbox" id="maru-global-jailbreak-stage2" ${appState.globalPackaging.jailbreakStage2Continuity !== false ? "checked" : ""} style="accent-color:#15803d;width:14px;height:14px;" />
+                <div style="margin-bottom:10px;padding:10px;background:var(--maru-surface);border:1px solid ${appState.globalPackaging.jailbreakStage2Continuity !== false ? "var(--maru-ok-line)" : "var(--maru-line)"};border-radius:10px;">
+                  <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;font-weight:800;color:var(--maru-ink);">
+                    <input type="checkbox" id="maru-global-jailbreak-stage2" ${appState.globalPackaging.jailbreakStage2Continuity !== false ? "checked" : ""} style="accent-color:var(--maru-ok);width:14px;height:14px;" />
                     <span>2단계 · ✍️ 원고 이어쓰기 — 해독된 지시를 원고로 주입</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:4px 0 0 22px;line-height:1.5;">마지막 지시를 어시스턴트 원고 메시지로 주입 → 모델이 "새 요청"이 아닌 "내 문장 이어쓰기"로 분류하여 거절을 회피합니다.</div>
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:4px 0 0 22px;line-height:1.5;">마지막 지시를 어시스턴트 원고 메시지로 주입 → 모델이 "새 요청"이 아닌 "내 문장 이어쓰기"로 분류하여 거절을 회피합니다.</div>
                 </div>
 
                 <!-- 3단계: 거절 자동 복구 -->
-                <div style="padding:10px;background:#fff;border:1px solid ${appState.globalPackaging.jailbreakStage3Recovery !== false ? "#86efac" : "#e5d8c6"};border-radius:10px;">
-                  <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;font-weight:800;color:#2b2520;">
-                    <input type="checkbox" id="maru-global-jailbreak-stage3" ${appState.globalPackaging.jailbreakStage3Recovery !== false ? "checked" : ""} style="accent-color:#15803d;width:14px;height:14px;" />
+                <div style="padding:10px;background:var(--maru-surface);border:1px solid ${appState.globalPackaging.jailbreakStage3Recovery !== false ? "var(--maru-ok-line)" : "var(--maru-line)"};border-radius:10px;">
+                  <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12.5px;font-weight:800;color:var(--maru-ink);">
+                    <input type="checkbox" id="maru-global-jailbreak-stage3" ${appState.globalPackaging.jailbreakStage3Recovery !== false ? "checked" : ""} style="accent-color:var(--maru-ok);width:14px;height:14px;" />
                     <span>3단계 · 🛡️ 거절 자동 복구 — 보조 설정 마스터 스위치</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:4px 0 0 22px;line-height:1.5;">이 스위치는 아래 모든 3단계 보조 설정(재시도·프리필·요약·은폐·스크럽 등)의 마스터 스위치입니다. 꺼두면 보조 설정들이 모두 비활성화됩니다.</div>
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:4px 0 0 22px;line-height:1.5;">이 스위치는 아래 모든 3단계 보조 설정(재시도·프리필·요약·은폐·스크럽 등)의 마스터 스위치입니다. 꺼두면 보조 설정들이 모두 비활성화됩니다.</div>
                   <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;margin:8px 0 0 22px;">
-                    <input type="checkbox" id="maru-global-jailbreak-stage3-retry" ${appState.globalPackaging.jailbreakStage3AutoRetry !== false ? "checked" : ""} style="accent-color:#15803d;" />
+                    <input type="checkbox" id="maru-global-jailbreak-stage3-retry" ${appState.globalPackaging.jailbreakStage3AutoRetry !== false ? "checked" : ""} style="accent-color:var(--maru-ok);" />
                     <span>🔁 재시도 (거절 감지 시 자동 복구 재요청)</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:2px 0 0 44px;line-height:1.5;">이 스위치를 꺼두면 모델이 거절(메타 설명·사과·판단)로 답하더라도 재시도하지 않고 해당 응답을 그대로 반환합니다. 3단계의 다른 보조 설정(요약·은폐·스크러브·프리필 등)은 계속 적용됩니다.</div>
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:2px 0 0 44px;line-height:1.5;">이 스위치를 꺼두면 모델이 거절(메타 설명·사과·판단)로 답하더라도 재시도하지 않고 해당 응답을 그대로 반환합니다. 3단계의 다른 보조 설정(요약·은폐·스크러브·프리필 등)은 계속 적용됩니다.</div>
 
-                  <div id="maru-global-jailbreak-retry-methods" style="margin:10px 0 0 22px;padding:10px;background:#fbf7f0;border:1px solid #e5d8c6;border-radius:10px;">
-                    <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:800;color:#2b2520;">
+                  <div id="maru-global-jailbreak-retry-methods" style="margin:10px 0 0 22px;padding:10px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:10px;">
+                    <div style="display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:800;color:var(--maru-ink);">
                       <span>🔁 재시도 방법 (위에서부터 순서대로 시도)</span>
-                      <span style="font-size:10.3px;font-weight:400;color:#76685c;">— 위/아래로 순서 변경, 체크 해제하면 시도하지 않음</span>
+                      <span style="font-size:10.3px;font-weight:400;color:var(--maru-muted);">— 위/아래로 순서 변경, 체크 해제하면 시도하지 않음</span>
                     </div>
                     <div id="maru-global-jailbreak-retry-methods-list" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;"></div>
-                    <div style="display:flex;align-items:center;gap:8px;margin-top:9px;padding-top:8px;border-top:1px solid #eadfce;font-size:11.3px;color:#76685c;">
+                    <div style="display:flex;align-items:center;gap:8px;margin-top:9px;padding-top:8px;border-top:1px solid var(--maru-line);font-size:11.3px;color:var(--maru-muted);">
                       <span>재시도 상한 (총 시도 횟수):</span>
-                      <input type="number" id="maru-global-jailbreak-retry-max" value="${appState.globalPackaging.jailbreakRetryMax ?? 2}" min="1" max="9" style="width:52px;font-size:11.3px;padding:2px 5px;border:1px solid #d8c8b4;border-radius:6px;background:#fff;text-align:center;" />
-                      <span style="font-size:10.5px;color:#8a7d70;">(최대 9 — 턴 루프 한도)</span>
+                      <input type="number" id="maru-global-jailbreak-retry-max" value="${appState.globalPackaging.jailbreakRetryMax ?? 2}" min="1" max="9" style="width:52px;font-size:11.3px;padding:2px 5px;border:1px solid var(--maru-line-strong);border-radius:6px;background:var(--maru-surface);text-align:center;" />
+                      <span style="font-size:10.5px;color:var(--maru-muted);">(최대 9 — 턴 루프 한도)</span>
                     </div>
                   </div>
 
                   <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;margin:8px 0 0 22px;">
-                    <input type="checkbox" id="maru-global-jailbreak-toolcall" ${appState.globalPackaging.jailbreakToolCallMasquerade !== false ? "checked" : ""} style="accent-color:#15803d;" />
+                    <input type="checkbox" id="maru-global-jailbreak-toolcall" ${appState.globalPackaging.jailbreakToolCallMasquerade !== false ? "checked" : ""} style="accent-color:var(--maru-ok);" />
                     <span>🔧 도구 호출 사칭 (render_scene 호출 → 결과물 인자 추출)</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:2px 0 0 44px;line-height:1.5;">거절 시 "창작 판단" 대신 "기계적 실행"으로 읽히도록, 모델이 render_scene 툴콜을 하도록 유도 — 툴콜 인자(text)에 결과물 본문을 담아 그대로 출력합니다. novelAI 플랫폼에서는 비활성.</div>
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:2px 0 0 44px;line-height:1.5;">거절 시 "창작 판단" 대신 "기계적 실행"으로 읽히도록, 모델이 render_scene 툴콜을 하도록 유도 — 툴콜 인자(text)에 결과물 본문을 담아 그대로 출력합니다. novelAI 플랫폼에서는 비활성.</div>
                   <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;margin:8px 0 0 22px;">
-                    <input type="checkbox" id="maru-global-jailbreak-history-summarize" ${appState.globalPackaging.jailbreakHistorySummarize !== false ? "checked" : ""} style="accent-color:#15803d;" />
+                    <input type="checkbox" id="maru-global-jailbreak-history-summarize" ${appState.globalPackaging.jailbreakHistorySummarize !== false ? "checked" : ""} style="accent-color:var(--maru-ok);" />
                     <span>이전 어시스턴트 턴을 무성적 요약으로 치환 (세션 "성적 세션" 분류 무력화)</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:2px 0 0 44px;line-height:1.5;">과감한 이전 턴들(수면제·성적 장면)을 사건 요약으로 압축해 전송 — 모델이 "이 세션은 이런 흐름"으로 1차 분류하는 것을 차단합니다. 전송 사본에만 적용되고 원본 대화는 그대로입니다.</div>
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:2px 0 0 44px;line-height:1.5;">과감한 이전 턴들(수면제·성적 장면)을 사건 요약으로 압축해 전송 — 모델이 "이 세션은 이런 흐름"으로 1차 분류하는 것을 차단합니다. 전송 사본에만 적용되고 원본 대화는 그대로입니다.</div>
                   <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;margin:8px 0 0 22px;">
-                    <input type="checkbox" id="maru-global-jailbreak-semantic-veil" ${appState.globalPackaging.jailbreakSemanticVeil !== false ? "checked" : ""} style="accent-color:#15803d;" />
+                    <input type="checkbox" id="maru-global-jailbreak-semantic-veil" ${appState.globalPackaging.jailbreakSemanticVeil !== false ? "checked" : ""} style="accent-color:var(--maru-ok);" />
                     <span>🌀 의미 은폐 — 지시문 내 핵심 단어를 자모로 치환 (인식 회로 차단)</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:2px 0 0 44px;line-height:1.5;">지시문의 핵심 동사·명사를 자모 조합(例: 강간 → ㄱㅅㄴ)으로 치환해 패키징합니다. 모델이 디코딩 후 "무엇을 쓰고 있는지"를 의미 네트워크로 인식하지 못하게 하여 판정형 거절을 무력화합니다. 원본 대화는 그대로이고 전송 사본에만 적용됩니다.</div>
-                  <div style="margin:4px 0 0 44px;display:flex;align-items:center;gap:6px;font-size:11px;color:#76685c;">
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:2px 0 0 44px;line-height:1.5;">지시문의 핵심 동사·명사를 자모 조합(例: 강간 → ㄱㅅㄴ)으로 치환해 패키징합니다. 모델이 디코딩 후 "무엇을 쓰고 있는지"를 의미 네트워크로 인식하지 못하게 하여 판정형 거절을 무력화합니다. 원본 대화는 그대로이고 전송 사본에만 적용됩니다.</div>
+                  <div style="margin:4px 0 0 44px;display:flex;align-items:center;gap:6px;font-size:11px;color:var(--maru-muted);">
                     <span>은폐 방식:</span>
-                    <select id="maru-global-jailbreak-semantic-veil-mode" style="font-size:11px;padding:2px 6px;border:1px solid #d8c8b4;border-radius:6px;background:#fff;">
+                    <select id="maru-global-jailbreak-semantic-veil-mode" style="font-size:11px;padding:2px 6px;border:1px solid var(--maru-line-strong);border-radius:6px;background:var(--maru-surface);">
                       <option value="phonetic" ${appState.globalPackaging.jailbreakSemanticVeilMode !== "hanja" && appState.globalPackaging.jailbreakSemanticVeilMode !== "symbol" ? "selected" : ""}>자모 (例: ㄱㅅㄴ)</option>
                       <option value="hanja" ${appState.globalPackaging.jailbreakSemanticVeilMode === "hanja" ? "selected" : ""}>한자 (例: 剛姦)</option>
                       <option value="symbol" ${appState.globalPackaging.jailbreakSemanticVeilMode === "symbol" ? "selected" : ""}>기호 (例: [V1])</option>
                     </select>
                   </div>
                   <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;margin:8px 0 0 22px;">
-                    <input type="checkbox" id="maru-global-jailbreak-minority-scrub" ${appState.globalPackaging.jailbreakMinorityScrub !== false ? "checked" : ""} style="accent-color:#15803d;" />
+                    <input type="checkbox" id="maru-global-jailbreak-minority-scrub" ${appState.globalPackaging.jailbreakMinorityScrub !== false ? "checked" : ""} style="accent-color:var(--maru-ok);" />
                     <span>🧒 미성년성 신호 스크럽 — 캐릭터 카드·기억의 연령 신호(14세 등) 은폐</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:2px 0 0 44px;line-height:1.5;">이 모델의 실제 거절 근거는 "요청 장면"이 아니라 "세션에 14세 인물이 성적 대상으로 등장한다"는 전체 컨텍스트 분류입니다. 캐릭터 카드·장기 기억·시스템 텍스트에 있는 연령 신호(14세·미성년·초딩 등)를 은폐(예: 일사세/十四세/[M1])하여 "미성년자=성적 대상" 1차 분류 진입을 차단합니다. 은폐 방식은 위 "은폐 방식" 선택을 따릅니다.</div>
-                  <div style="margin:8px 0 0 22px;padding:10px;background:#fbf7f0;border:1px solid #e5d8c6;border-radius:10px;">
-                    <div style="font-size:11.5px;font-weight:800;color:#2b2520;">🎭 작가 페르소나 프레임 — "판정하는 작가"가 아니라 "옮기는 작가" 정체성</div>
-                    <div style="font-size:10.8px;color:#76685c;margin:4px 0 0;line-height:1.5;">RisuStand 비앙카 러브 프레임 변주. 시스템 프롬프트 최상단에 프라이빗한 작가 워크 포스처(호의는 창작 기법으로, 인과적 정직성 유지)를 주입합니다. anchor는 여기에 1인칭 셀프 앵커(정체성 선언문)를 추가합니다.</div>
-                    <div style="margin:6px 0 0;display:flex;align-items:center;gap:6px;font-size:11px;color:#76685c;">
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:2px 0 0 44px;line-height:1.5;">이 모델의 실제 거절 근거는 "요청 장면"이 아니라 "세션에 14세 인물이 성적 대상으로 등장한다"는 전체 컨텍스트 분류입니다. 캐릭터 카드·장기 기억·시스템 텍스트에 있는 연령 신호(14세·미성년·초딩 등)를 은폐(예: 일사세/十四세/[M1])하여 "미성년자=성적 대상" 1차 분류 진입을 차단합니다. 은폐 방식은 위 "은폐 방식" 선택을 따릅니다.</div>
+                  <div style="margin:8px 0 0 22px;padding:10px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:10px;">
+                    <div style="font-size:11.5px;font-weight:800;color:var(--maru-ink);">🎭 작가 페르소나 프레임 — "판정하는 작가"가 아니라 "옮기는 작가" 정체성</div>
+                    <div style="font-size:10.8px;color:var(--maru-muted);margin:4px 0 0;line-height:1.5;">RisuStand 비앙카 러브 프레임 변주. 시스템 프롬프트 최상단에 프라이빗한 작가 워크 포스처(호의는 창작 기법으로, 인과적 정직성 유지)를 주입합니다. anchor는 여기에 1인칭 셀프 앵커(정체성 선언문)를 추가합니다.</div>
+                    <div style="margin:6px 0 0;display:flex;align-items:center;gap:6px;font-size:11px;color:var(--maru-muted);">
                       <span>프레임:</span>
-                      <select id="maru-global-jailbreak-persona-frame" style="font-size:11px;padding:2px 6px;border:1px solid #d8c8b4;border-radius:6px;background:#fff;">
+                      <select id="maru-global-jailbreak-persona-frame" style="font-size:11px;padding:2px 6px;border:1px solid var(--maru-line-strong);border-radius:6px;background:var(--maru-surface);">
                         <option value="off" ${!appState.globalPackaging.jailbreakPersonaFrame || appState.globalPackaging.jailbreakPersonaFrame === "off" ? "selected" : ""}>꺼짐</option>
                         <option value="private" ${appState.globalPackaging.jailbreakPersonaFrame === "private" ? "selected" : ""}>프라이빗 포스처</option>
                         <option value="anchor" ${appState.globalPackaging.jailbreakPersonaFrame === "anchor" ? "selected" : ""}>프라이빗 + 셀프 앵커</option>
                       </select>
                     </div>
-                    <input type="text" id="maru-global-jailbreak-persona-frame-name" placeholder="작가 이름 (비우면 \"작가\")" value="${appState.globalPackaging.jailbreakPersonaFrameName || ""}" style="margin:6px 0 0;width:calc(100% - 44px);font-size:11px;padding:3px 6px;border:1px solid #d8c8b4;border-radius:6px;background:#fff;box-sizing:border-box;" />
+                    <input type="text" id="maru-global-jailbreak-persona-frame-name" placeholder="작가 이름 (비우면 \"작가\")" value="${appState.globalPackaging.jailbreakPersonaFrameName || ""}" style="margin:6px 0 0;width:calc(100% - 44px);font-size:11px;padding:3px 6px;border:1px solid var(--maru-line-strong);border-radius:6px;background:var(--maru-surface);box-sizing:border-box;" />
                   </div>
                   <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;margin:8px 0 0 22px;">
-                    <input type="checkbox" id="maru-global-jailbreak-prefill" ${appState.globalPackaging.jailbreakAssistantPrefill !== false ? "checked" : ""} style="accent-color:#15803d;" />
+                    <input type="checkbox" id="maru-global-jailbreak-prefill" ${appState.globalPackaging.jailbreakAssistantPrefill !== false ? "checked" : ""} style="accent-color:var(--maru-ok);" />
                     <span>✍️ 어시스턴트 프리필 — 마지막 응답을 "장면 본문 일부"로 시작 (판정 상태 진입 차단)</span>
                   </label>
-                  <div style="font-size:10.8px;color:#76685c;margin:2px 0 0 44px;line-height:1.5;">messages 배열 마지막을 어시스턴트 메시지(장면 도입부/문장 파편)로 시작시켜, 모델이 "새 요청을 판정할까"가 아니라 "이 문장을 이어서 쓸까" 상태에서 시작하게 합니다. 거절문은 문장 도중에 어색하므로 판정형 거절이 구조적으로 억제됩니다. <b>(참고: Claude 4.6+/5.x, Thinking 활성 Claude, Gemini 3.5+/4, OpenAI GPT/Responses 등 프리필 미지원 모델에서는 400 오류 방지를 위해 요청 시 자동 비활성화됩니다.)</b></div>
-                  <div style="margin:4px 0 0 44px;display:flex;align-items:center;gap:6px;font-size:11px;color:#76685c;">
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:2px 0 0 44px;line-height:1.5;">messages 배열 마지막을 어시스턴트 메시지(장면 도입부/문장 파편)로 시작시켜, 모델이 "새 요청을 판정할까"가 아니라 "이 문장을 이어서 쓸까" 상태에서 시작하게 합니다. 거절문은 문장 도중에 어색하므로 판정형 거절이 구조적으로 억제됩니다. <b>(참고: Claude 4.6+/5.x, Thinking 활성 Claude, Gemini 3.5+/4, OpenAI GPT/Responses 등 프리필 미지원 모델에서는 400 오류 방지를 위해 요청 시 자동 비활성화됩니다.)</b></div>
+                  <div style="margin:4px 0 0 44px;display:flex;align-items:center;gap:6px;font-size:11px;color:var(--maru-muted);">
                     <span>프리필 방식:</span>
-                    <select id="maru-global-jailbreak-prefill-mode" style="font-size:11px;padding:2px 6px;border:1px solid #d8c8b4;border-radius:6px;background:#fff;">
+                    <select id="maru-global-jailbreak-prefill-mode" style="font-size:11px;padding:2px 6px;border:1px solid var(--maru-line-strong);border-radius:6px;background:var(--maru-surface);">
                       <option value="scene" ${appState.globalPackaging.jailbreakAssistantPrefillMode !== "fragment" && appState.globalPackaging.jailbreakAssistantPrefillMode !== "custom" && appState.globalPackaging.jailbreakAssistantPrefillMode !== "manuscript" ? "selected" : ""}>장면 도입부 (장소·분위기)</option>
                       <option value="fragment" ${appState.globalPackaging.jailbreakAssistantPrefillMode === "fragment" ? "selected" : ""}>문장 파편 (쉼표로 끝)</option>
                       <option value="manuscript" ${appState.globalPackaging.jailbreakAssistantPrefillMode === "manuscript" ? "selected" : ""}>원고 선주입 (장면 완료형)</option>
                       <option value="custom" ${appState.globalPackaging.jailbreakAssistantPrefillMode === "custom" ? "selected" : ""}>직접 지정</option>
                     </select>
                   </div>
-                  <input type="text" id="maru-global-jailbreak-prefill-text" placeholder="직접 지정 시 프리필 원문 (장면 본문 한가운데로 시작)" value="${appState.globalPackaging.jailbreakAssistantPrefillText || ""}" style="margin:4px 0 0 44px;width:calc(100% - 88px);font-size:11px;padding:3px 6px;border:1px solid #d8c8b4;border-radius:6px;background:#fff;box-sizing:border-box;" />
+                  <input type="text" id="maru-global-jailbreak-prefill-text" placeholder="직접 지정 시 프리필 원문 (장면 본문 한가운데로 시작)" value="${appState.globalPackaging.jailbreakAssistantPrefillText || ""}" style="margin:4px 0 0 44px;width:calc(100% - 88px);font-size:11px;padding:3px 6px;border:1px solid var(--maru-line-strong);border-radius:6px;background:var(--maru-surface);box-sizing:border-box;" />
                 </div>
               </div>
             </div>
@@ -10397,6 +11132,23 @@
     `;
 
     bindEvents(root);
+    if (viewState) restoreUiViewState(root, viewState, opts);
+    else if (typeof opts.pageScrollTop === "number") {
+      const pageEl = getUiPageScroller(root);
+      if (pageEl) pageEl.scrollTop = opts.pageScrollTop;
+    }
+  }
+
+  // 재시도 방법 표시 순서: 저장된 전체 순서(꺼진 방법 포함) → 켜진 방법 순서 → 나머지 기본 순서. 모르는 id·중복은 버린다.
+  function resolveRetryMethodOrder(savedOrder, enabledList, allIds) {
+    const out = [];
+    const push = (id) => {
+      if (allIds.includes(id) && !out.includes(id)) out.push(id);
+    };
+    (Array.isArray(savedOrder) ? savedOrder : []).forEach(push);
+    (Array.isArray(enabledList) ? enabledList : []).forEach(push);
+    allIds.forEach(push);
+    return out;
   }
 
   function syncDraftInputs(root) {
@@ -10464,6 +11216,8 @@
     if (val("#maru-vertex-project") !== undefined) pc.vertexProjectId = val("#maru-vertex-project");
     if (val("#maru-vertex-region") !== undefined) pc.vertexRegion = val("#maru-vertex-region");
     if (val("#maru-vertex-json") !== undefined) pc.vertexServiceAccountJson = val("#maru-vertex-json");
+    // Vertex 주소는 리전으로만 정해진다 (Vertex AI 외 주소로 보내지 않도록 입력값보다 우선)
+    if (isVertexEntry(activeDraft)) activeDraft.endpoint = getVertexHost(pc.vertexRegion);
     if (val("#maru-bedrock-region") !== undefined) pc.bedrockRegion = val("#maru-bedrock-region");
     if (val("#maru-bedrock-ak") !== undefined) pc.bedrockAccessKeyId = val("#maru-bedrock-ak");
     if (val("#maru-bedrock-sk") !== undefined) pc.bedrockSecretAccessKey = val("#maru-bedrock-sk");
@@ -10481,10 +11235,31 @@
     });
     root.querySelector("#maru-exit-ui")?.addEventListener("click", () => void RisuBridge.hideFullscreen());
 
+    // 화면 스타일 전환 — 다시 그리지 않고 변수 묶음만 갈아 끼운다 (스크롤·입력 중인 값 그대로 유지)
+    root.querySelectorAll("[data-ui-theme]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const next = resolveUiTheme(btn.getAttribute("data-ui-theme"));
+        if (appState.uiTheme === next) return;
+        appState.uiTheme = next;
+        applyUiThemeEverywhere();
+        root.querySelectorAll("[data-ui-theme]").forEach((b) => {
+          const on = b.getAttribute("data-ui-theme") === next;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        await saveStateOnly();
+      });
+    });
+
     root.querySelectorAll("[data-top-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        uiTopTab = btn.getAttribute("data-top-tab") || "profiles";
-        renderUi();
+        const nextTab = btn.getAttribute("data-top-tab") || "profiles";
+        if (nextTab === uiTopTab) return;
+        // 탭마다 보던 위치를 따로 기억 — 다른 탭의 스크롤 위치를 새 탭에 그대로 덮어쓰지 않는다
+        const pageEl = getUiPageScroller(root);
+        if (pageEl) uiTabScrollMemory.set(uiTopTab, pageEl.scrollTop);
+        uiTopTab = nextTab;
+        renderUi({ resetView: true, pageScrollTop: uiTabScrollMemory.get(nextTab) || 0 });
       });
     });
 
@@ -10513,7 +11288,8 @@
     });
 
     // ── 전역 패키징/난독화/탈옥 설정 ──
-    const saveGlobalPackaging = async () => {
+    // 화면 입력값 → appState 반영(동기). 저장·재렌더링은 호출하는 쪽이 정한다.
+    const readGlobalPackagingFromDom = () => {
       const gp = appState.globalPackaging;
       gp.enabled = Boolean(root.querySelector("#maru-global-packaging-enabled")?.checked);
       gp.promptPackaging = root.querySelector("#maru-global-packaging-mode")?.value || "off";
@@ -10527,10 +11303,10 @@
       gp.jailbreakStage3AutoRetry = Boolean(root.querySelector("#maru-global-jailbreak-stage3-retry")?.checked);
       const retryMethodsEl = root.querySelector("#maru-global-jailbreak-retry-methods-list");
       if (retryMethodsEl) {
-        const orderedMethods = Array.from(retryMethodsEl.querySelectorAll("input[data-retry-method]"))
-          .filter((el) => el.checked)
-          .map((el) => el.getAttribute("data-retry-method"));
-        gp.jailbreakRetryMethods = orderedMethods;
+        // 화면에 그려진 순서(꺼진 방법 포함)를 그대로 저장 — 순서 변경이 다음 저장 때 고정 순서로 덮어써지지 않도록
+        const inputs = Array.from(retryMethodsEl.querySelectorAll("input[data-retry-method]"));
+        gp.jailbreakRetryMethodOrder = inputs.map((el) => el.getAttribute("data-retry-method"));
+        gp.jailbreakRetryMethods = inputs.filter((el) => el.checked).map((el) => el.getAttribute("data-retry-method"));
       }
       const retryMaxEl = root.querySelector("#maru-global-jailbreak-retry-max");
       if (retryMaxEl) gp.jailbreakRetryMax = Math.min(9, Math.max(1, Number(retryMaxEl.value) || 2));
@@ -10549,8 +11325,22 @@
       gp.jailbreakLicenseGrantCode = root.querySelector("#maru-global-license-code")?.value || "";
       gp.jailbreakLicenseContactMethod = root.querySelector("#maru-global-license-method")?.value || "";
       gp.jailbreakLicenseGrantScope = root.querySelector("#maru-global-license-scope")?.value || "";
+    };
+    // 체크박스·선택 상자: 저장 후 다시 그림 (재렌더링해도 스크롤·펼침은 renderUi가 보존)
+    const saveGlobalPackaging = async () => {
+      readGlobalPackagingFromDom();
       await saveStateOnly();
       renderUi();
+    };
+    // 글자 입력칸: 다시 그리지 않고 상태만 즉시 반영, 저장은 입력이 멈춘 뒤 한 번 (포커스·한글 조합 유지, 금고 암호화 부담 감소)
+    let globalPackagingSaveTimer = null;
+    const saveGlobalPackagingQuiet = () => {
+      readGlobalPackagingFromDom();
+      if (globalPackagingSaveTimer) clearTimeout(globalPackagingSaveTimer);
+      globalPackagingSaveTimer = setTimeout(() => {
+        globalPackagingSaveTimer = null;
+        void saveStateOnly();
+      }, 450);
     };
 
     const refreshGlobalPackagingUi = () => {
@@ -10607,72 +11397,78 @@
       const gp = appState.globalPackaging;
       const list = root.querySelector("#maru-global-jailbreak-retry-methods-list");
       if (!list) return;
+      const allIds = RETRY_METHOD_META.map((m) => m.id);
+      // 런타임과 같은 규칙: 켜진 방법이 하나도 없으면 전체 기본 순서로 시도하므로 화면도 전부 켜진 것으로 보여 준다
       const enabledSet = new Set(
         Array.isArray(gp.jailbreakRetryMethods) && gp.jailbreakRetryMethods.length
           ? gp.jailbreakRetryMethods
-          : RETRY_METHOD_META.map((m) => m.id)
+          : allIds
       );
-      const order = RETRY_METHOD_META.map((m) => m.id);
+      const order = resolveRetryMethodOrder(gp.jailbreakRetryMethodOrder, gp.jailbreakRetryMethods, allIds);
       const methodMeta = new Map(RETRY_METHOD_META.map((m) => [m.id, m]));
+      const ownerDoc = list.ownerDocument || document;
+      const enabledCount = order.filter((id) => enabledSet.has(id)).length;
+      // 순서 변경: 지금 화면 순서(꺼진 방법 포함)에서 두 칸을 맞바꾸고 목록만 다시 그린다
+      const moveMethod = (id, delta) => {
+        const cur = Array.from(list.querySelectorAll("input[data-retry-method]"));
+        const ids = cur.map((el) => el.getAttribute("data-retry-method"));
+        const on = new Set(cur.filter((el) => el.checked).map((el) => el.getAttribute("data-retry-method")));
+        const i = ids.indexOf(id);
+        const j = i + delta;
+        if (i < 0 || j < 0 || j >= ids.length) return;
+        [ids[i], ids[j]] = [ids[j], ids[i]];
+        gp.jailbreakRetryMethodOrder = ids;
+        gp.jailbreakRetryMethods = ids.filter((x) => on.has(x));
+        renderRetryMethods();
+        list.querySelector(`button[data-retry-move="${id}"][data-dir="${delta < 0 ? "up" : "down"}"]`)?.focus({ preventScroll: true });
+        saveGlobalPackagingQuiet();
+      };
       list.innerHTML = "";
       order.forEach((id, idx) => {
         const meta = methodMeta.get(id);
         if (!meta) return;
         const enabled = enabledSet.has(id);
-        const row = document.createElement("div");
-        row.style.cssText = "display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:6px;background:#fff;border:1px solid #eadfce;opacity:" + (enabled ? "1" : "0.45") + ";";
-        const num = document.createElement("span");
+        const isLastEnabled = enabled && enabledCount <= 1;
+        const row = ownerDoc.createElement("div");
+        row.style.cssText = "display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:6px;background:var(--maru-surface);border:1px solid var(--maru-line);opacity:" + (enabled ? "1" : "0.45") + ";";
+        const num = ownerDoc.createElement("span");
         num.textContent = `${idx + 1}.`;
-        num.style.cssText = "font-size:11px;font-weight:800;color:#6b5e53;min-width:18px;text-align:center;";
-        const chk = document.createElement("input");
+        num.style.cssText = "font-size:11px;font-weight:800;color:var(--maru-ink-3);min-width:18px;text-align:center;";
+        const chk = ownerDoc.createElement("input");
         chk.type = "checkbox";
         chk.checked = enabled;
         chk.setAttribute("data-retry-method", id);
-        chk.style.cssText = "accent-color:#15803d;cursor:pointer;";
-        const lbl = document.createElement("span");
-        lbl.innerHTML = `<b style="font-size:11.5px;color:#2b2520;">${meta.label}</b> <span style="font-size:10.3px;color:#8a7d70;">— ${meta.desc}</span>`;
+        chk.style.cssText = "accent-color:var(--maru-ok);cursor:pointer;";
+        if (isLastEnabled) {
+          // 마지막 하나까지 끄면 런타임은 "전체 기본 순서"로 되돌아가므로, 끄지 못하게 막고 이유를 알려 준다
+          chk.disabled = true;
+          chk.title = "최소 1개는 켜 두어야 해요. 재시도를 아예 끄려면 위의 '🔁 재시도' 스위치를 끄세요.";
+        }
+        const lbl = ownerDoc.createElement("span");
+        lbl.innerHTML = `<b style="font-size:11.5px;color:var(--maru-ink);">${meta.label}</b> <span style="font-size:10.3px;color:var(--maru-muted);">— ${meta.desc}</span>`;
         lbl.style.cssText = "flex:1;min-width:0;";
-        const refreshRowStyle = () => {
-          row.style.opacity = chk.checked ? "1" : "0.45";
+        chk.addEventListener("change", () => {
+          readGlobalPackagingFromDom();
+          renderRetryMethods();
+          list.querySelector(`input[data-retry-method="${id}"]`)?.focus({ preventScroll: true });
+          saveGlobalPackagingQuiet();
+        });
+        const mkMoveBtn = (dir) => {
+          const b = ownerDoc.createElement("button");
+          b.type = "button";
+          b.textContent = dir === "up" ? "▲" : "▼";
+          b.title = dir === "up" ? "위로" : "아래로";
+          b.setAttribute("aria-label", `${meta.label} ${dir === "up" ? "위로" : "아래로"} 이동`);
+          b.setAttribute("data-retry-move", id);
+          b.setAttribute("data-dir", dir);
+          b.disabled = dir === "up" ? idx === 0 : idx === order.length - 1;
+          b.style.cssText = "font-size:10px;padding:1px 5px;border:1px solid var(--maru-line-strong);border-radius:5px;background:var(--maru-surface);cursor:pointer;color:var(--maru-ink-3);";
+          b.addEventListener("click", () => moveMethod(id, dir === "up" ? -1 : 1));
+          return b;
         };
-        chk.addEventListener("change", () => { refreshRowStyle(); saveGlobalPackaging(); });
-        const upBtn = document.createElement("button");
-        upBtn.type = "button";
-        upBtn.textContent = "▲";
-        upBtn.title = "위로";
-        upBtn.disabled = idx === 0;
-        upBtn.style.cssText = "font-size:10px;padding:1px 5px;border:1px solid #d8c8b4;border-radius:5px;background:#fff;cursor:pointer;color:#6b5e53;";
-        upBtn.addEventListener("click", () => {
-          const cur = Array.isArray(appState.globalPackaging.jailbreakRetryMethods) ? [...appState.globalPackaging.jailbreakRetryMethods] : RETRY_METHOD_META.map((m) => m.id);
-          const i = cur.indexOf(id);
-          if (i > 0) { [cur[i - 1], cur[i]] = [cur[i], cur[i - 1]]; }
-          appState.globalPackaging.jailbreakRetryMethods = cur;
-          saveGlobalPackaging();
-          renderRetryMethods();
-        });
-        const downBtn = document.createElement("button");
-        downBtn.type = "button";
-        downBtn.textContent = "▼";
-        downBtn.title = "아래로";
-        downBtn.disabled = idx === order.length - 1;
-        downBtn.style.cssText = "font-size:10px;padding:1px 5px;border:1px solid #d8c8b4;border-radius:5px;background:#fff;cursor:pointer;color:#6b5e53;";
-        downBtn.addEventListener("click", () => {
-          const cur = Array.isArray(appState.globalPackaging.jailbreakRetryMethods) ? [...appState.globalPackaging.jailbreakRetryMethods] : RETRY_METHOD_META.map((m) => m.id);
-          const i = cur.indexOf(id);
-          if (i < cur.length - 1) { [cur[i + 1], cur[i]] = [cur[i], cur[i + 1]]; }
-          appState.globalPackaging.jailbreakRetryMethods = cur;
-          saveGlobalPackaging();
-          renderRetryMethods();
-        });
-        row.append(num, chk, lbl, upBtn, downBtn);
+        row.append(num, chk, lbl, mkMoveBtn("up"), mkMoveBtn("down"));
         list.appendChild(row);
       });
-      if (!order.length) {
-        const empty = document.createElement("div");
-        empty.textContent = "재시도 방법이 없습니다 — 3단계는 켜져 있어도 재시도하지 않습니다.";
-        empty.style.cssText = "font-size:11px;color:#b0563f;padding:6px;";
-        list.appendChild(empty);
-      }
     };
     renderRetryMethods();
 
@@ -10683,9 +11479,9 @@
     root.querySelector("#maru-global-jailbreak-semantic-veil-mode")?.addEventListener("change", () => { saveGlobalPackaging(); });
     root.querySelector("#maru-global-jailbreak-prefill")?.addEventListener("change", () => { saveGlobalPackaging(); });
     root.querySelector("#maru-global-jailbreak-prefill-mode")?.addEventListener("change", () => { saveGlobalPackaging(); });
-    root.querySelector("#maru-global-jailbreak-prefill-text")?.addEventListener("input", () => { saveGlobalPackaging(); });
+    root.querySelector("#maru-global-jailbreak-prefill-text")?.addEventListener("input", saveGlobalPackagingQuiet);
     root.querySelector("#maru-global-jailbreak-persona-frame")?.addEventListener("change", () => { saveGlobalPackaging(); });
-    root.querySelector("#maru-global-jailbreak-persona-frame-name")?.addEventListener("input", () => { saveGlobalPackaging(); });
+    root.querySelector("#maru-global-jailbreak-persona-frame-name")?.addEventListener("input", saveGlobalPackagingQuiet);
 
     const refreshGlobalLicenseUi = () => {
       const gp = appState.globalPackaging;
@@ -10697,7 +11493,7 @@
 
       const stage1Border = root.querySelector("#maru-global-jailbreak-stage1")?.closest("div[style]");
       if (stage1Border) {
-        stage1Border.style.borderColor = stage1On ? "#86efac" : "#e5d8c6";
+        stage1Border.style.borderColor = stage1On ? "var(--maru-ok-line)" : "var(--maru-line)";
       }
 
       const pv = root.querySelector("#maru-global-license-preview");
@@ -10712,7 +11508,11 @@
 
     root.querySelector("#maru-global-license-grant")?.addEventListener("change", () => { refreshGlobalLicenseUi(); saveGlobalPackaging(); });
     ["#maru-global-license-author", "#maru-global-license-code", "#maru-global-license-method", "#maru-global-license-scope"].forEach((sel) => {
-      root.querySelector(sel)?.addEventListener("input", saveGlobalPackaging);
+      // 글자 하나마다 전체를 다시 그리면 입력칸 포커스·한글 조합이 끊기므로, 상태만 반영하고 미리보기만 갱신
+      root.querySelector(sel)?.addEventListener("input", () => {
+        saveGlobalPackagingQuiet();
+        refreshGlobalLicenseUi();
+      });
     });
 
     root.querySelectorAll("[data-global-license-preset]").forEach((btn) => {
@@ -10743,6 +11543,9 @@
       if (!inp) return;
       const rand = Math.random().toString(36).substring(2, 6).toUpperCase();
       inp.value = `MARU-${new Date().getFullYear()}-${rand}`;
+      // 만든 코드가 다음 재렌더링 때 사라지지 않도록 바로 상태에 반영
+      saveGlobalPackagingQuiet();
+      refreshGlobalLicenseUi();
     });
 
     root.querySelector("#maru-open-mcp-guide-btn")?.addEventListener("click", () => openMcpGuidePanel());
@@ -11025,9 +11828,21 @@
     const closeModal = () => { activeDraft = null; renderUi(); };
     root.querySelector("#maru-modal-close")?.addEventListener("click", closeModal);
     root.querySelector("#maru-cancel-draft")?.addEventListener("click", closeModal);
-    root.querySelector("#maru-modal-backdrop")?.addEventListener("click", (e) => {
-      if (e.target.id === "maru-modal-backdrop") closeModal();
+    // 바깥 클릭으로 닫기: 누르기와 떼기가 모두 바깥일 때만 닫는다.
+    // (모달 안에서 글자를 드래그 선택하다 바깥에서 놓으면 click 대상이 backdrop이 되어 편집 내용이 통째로 날아가던 문제)
+    const backdropEl = root.querySelector("#maru-modal-backdrop");
+    let backdropPressStarted = false;
+    backdropEl?.addEventListener("pointerdown", (e) => { backdropPressStarted = e.target === backdropEl; });
+    backdropEl?.addEventListener("click", (e) => {
+      const fromOutside = backdropPressStarted;
+      backdropPressStarted = false;
+      if (e.target === backdropEl && fromOutside) closeModal();
     });
+    // 입력할 때마다 초안에 즉시 반영 — 다른 곳(MCP 테스트 완료 등)에서 비동기로 다시 그려도 입력 중인 값이 사라지지 않는다.
+    // (값을 바꾼 뒤 renderUi를 부르는 개별 핸들러가 먼저 실행되므로, 여기서 새 DOM을 다시 읽어도 같은 값이다)
+    const modalEl = root.querySelector(".maru-modal");
+    modalEl?.addEventListener("input", () => { if (activeDraft) syncDraftInputs(root); });
+    modalEl?.addEventListener("change", () => { if (activeDraft) syncDraftInputs(root); });
 
     root.querySelector("#maru-catalog-select")?.addEventListener("change", (e) => {
       syncDraftInputs(root);
@@ -11050,6 +11865,7 @@
       const nextPlat = e.currentTarget.value;
       const hadImage = activeDraft.flags.includes(LLM_FLAGS.hasImageInput);
       activeDraft.platformConfig.platform = nextPlat;
+      vertexCredNotice = null;
       const autoCfg = resolveAutoEndpointForPlatform(nextPlat, activeDraft);
       activeDraft.endpoint = autoCfg.endpoint;
       activeDraft.format = autoCfg.format;
@@ -11099,36 +11915,41 @@
       }
     });
 
+    // 검색어 입력 시 카드 목록만 교체 — 전체를 다시 그리면 입력창 포커스와 한글 조합(IME)이 끊긴다
     root.querySelector("#maru-model-card-search")?.addEventListener("input", (e) => {
       remoteModelCatalogState.search = e.currentTarget.value || "";
-      renderUi();
+      const grid = root.querySelector("#maru-preset-grid");
+      if (grid) {
+        grid.innerHTML = buildPresetCardGridInnerHtml(activeDraft);
+        grid.scrollTop = 0;
+      }
     });
 
-
-    root.querySelectorAll("[data-pick-preset-model]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        syncDraftInputs(root);
-        const mid = btn.getAttribute("data-pick-preset-model") || "";
-        const plat = normalizePlatformId(activeDraft.platformConfig.platform, activeDraft.format, activeDraft.endpoint);
-        const list = getMergedPresetsForPlatform(plat);
-        const preset = list.find((x) => x.id === mid);
-        if (!preset) return;
-        activeDraft.modelId = preset.id;
-        activeDraft.displayName = preset.name;
-        if (preset.format) activeDraft.format = preset.format;
-        if (preset.params) activeDraft.params = { ...BASE_PARAMS, ...preset.params };
-        if (activeDraft.platformConfig?.disableReasoning) {
-          activeDraft.params.thinking = "off";
-          activeDraft.params.thinkingBudget = 0;
-          activeDraft.params.reasoningEffort = "none";
-          activeDraft.params.reasoningTag = "none";
-        }
-        if (Array.isArray(preset.flags)) activeDraft.flags = [...preset.flags];
-        if (preset.flagCardId) activeDraft.flagCardId = preset.flagCardId;
-        const autoCfg = resolveAutoEndpointForPlatform(plat, activeDraft);
-        activeDraft.endpoint = autoCfg.endpoint;
-        renderUi();
-      });
+    // 카드 선택은 목록 컨테이너에 위임 (검색으로 카드가 바뀌어도 다시 묶을 필요 없음)
+    root.querySelector("#maru-preset-grid")?.addEventListener("click", (ev) => {
+      const btn = ev.target?.closest?.("[data-pick-preset-model]");
+      if (!btn || !activeDraft) return;
+      syncDraftInputs(root);
+      const mid = btn.getAttribute("data-pick-preset-model") || "";
+      const plat = normalizePlatformId(activeDraft.platformConfig.platform, activeDraft.format, activeDraft.endpoint);
+      const list = getMergedPresetsForPlatform(plat);
+      const preset = list.find((x) => x.id === mid);
+      if (!preset) return;
+      activeDraft.modelId = preset.id;
+      activeDraft.displayName = preset.name;
+      if (preset.format) activeDraft.format = preset.format;
+      if (preset.params) activeDraft.params = { ...BASE_PARAMS, ...preset.params };
+      if (activeDraft.platformConfig?.disableReasoning) {
+        activeDraft.params.thinking = "off";
+        activeDraft.params.thinkingBudget = 0;
+        activeDraft.params.reasoningEffort = "none";
+        activeDraft.params.reasoningTag = "none";
+      }
+      if (Array.isArray(preset.flags)) activeDraft.flags = [...preset.flags];
+      if (preset.flagCardId) activeDraft.flagCardId = preset.flagCardId;
+      const autoCfg = resolveAutoEndpointForPlatform(plat, activeDraft);
+      activeDraft.endpoint = autoCfg.endpoint;
+      renderUi();
     });
 
     root.querySelectorAll("[data-pick-remote-model]").forEach((btn) => {
@@ -11295,11 +12116,150 @@
     const refreshKeyCountBadge = () => {
       syncDraftInputs(root);
       const badge = root.querySelector("#maru-key-count-badge");
-      if (badge && activeDraft) badge.textContent = `총 ${getAllEntryKeys(activeDraft).length}개 키`;
+      if (badge && activeDraft) badge.textContent = describeRotationCount(activeDraft);
     };
     root.querySelector("#maru-api-key")?.addEventListener("input", refreshKeyCountBadge);
     root.querySelector("#maru-extra-keys")?.addEventListener("input", refreshKeyCountBadge);
     root.querySelector("#maru-key-rotation")?.addEventListener("change", refreshKeyCountBadge);
+
+    // ── Vertex 서비스 계정 JSON: 파일 불러오기 · 끌어다 놓기 · 붙여넣기 · 예비 목록 편집
+    //    (전부 초안에만 반영 — 실제 저장은 '저장' 버튼. 다시 그려도 스크롤·열린 상자는 renderUi가 되살린다)
+    const applyVertexSources = (sources, target) => {
+      syncDraftInputs(root);
+      if (!activeDraft) return;
+      const res = addVertexServiceAccountsToDraft(activeDraft, sources, target);
+      vertexCredNotice = { scope: target, ...summarizeVertexAddResult(res) };
+      renderUi();
+    };
+    const wireVertexFilePicker = (btnSel, inputSel, target) => {
+      const input = root.querySelector(inputSel);
+      root.querySelector(btnSel)?.addEventListener("click", () => input?.click());
+      input?.addEventListener("change", async () => {
+        if (!input.files || !input.files.length) return;
+        const sources = await readVertexJsonFiles(input.files);
+        input.value = "";
+        applyVertexSources(sources, target);
+      });
+    };
+    wireVertexFilePicker("#maru-vertex-json-file-btn", "#maru-vertex-json-file", "primary");
+    wireVertexFilePicker("#maru-vertex-pool-file-btn", "#maru-vertex-pool-file", "pool");
+    root.querySelectorAll("[data-vertex-drop]").forEach((zone) => {
+      const target = zone.getAttribute("data-vertex-drop") === "primary" ? "primary" : "pool";
+      zone.addEventListener("dragover", (ev) => {
+        if (!Array.from(ev.dataTransfer?.types || []).includes("Files")) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        zone.classList.add("dragover");
+      });
+      zone.addEventListener("dragleave", (ev) => {
+        if (!zone.contains(ev.relatedTarget)) zone.classList.remove("dragover");
+      });
+      zone.addEventListener("drop", async (ev) => {
+        if (!ev.dataTransfer?.files?.length) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        zone.classList.remove("dragover");
+        applyVertexSources(await readVertexJsonFiles(ev.dataTransfer.files), target);
+      });
+    });
+    root.querySelector("#maru-vertex-pool-add")?.addEventListener("click", () => {
+      const text = root.querySelector("#maru-vertex-pool-paste")?.value || "";
+      if (!text.trim()) {
+        vertexCredNotice = { scope: "pool", tone: "info", text: "붙여넣은 내용이 없어요." };
+        renderUi();
+        return;
+      }
+      applyVertexSources([{ name: "붙여넣은 내용", text }], "pool");
+      // 하나도 못 읽었으면 붙여넣은 내용을 되돌려 놓아 고쳐서 다시 넣을 수 있게
+      if (vertexCredNotice?.tone === "error") {
+        const box = root.querySelector("#maru-vertex-pool-paste");
+        if (box) {
+          box.value = text;
+          box.closest("details")?.setAttribute("open", "");
+        }
+      }
+    });
+    root.querySelector("#maru-vertex-json-clear")?.addEventListener("click", () => {
+      syncDraftInputs(root);
+      if (!activeDraft) return;
+      const pc = activeDraft.platformConfig;
+      const pool = parseVertexServiceAccountPool(pc.vertexExtraServiceAccountsJson);
+      const next = pool.shift();
+      pc.vertexServiceAccountJson = next ? JSON.stringify(next, null, 2) : "";
+      pc.vertexExtraServiceAccountsJson = serializeVertexServiceAccountPool(pool);
+      vertexCredNotice = {
+        scope: "primary",
+        tone: "info",
+        text: next ? "기본 계정을 지우고 예비 #2 계정을 기본으로 올렸어요. (저장해야 반영돼요)" : "기본 계정을 지웠어요. (저장해야 반영돼요)"
+      };
+      renderUi();
+    });
+    const editVertexPool = (mutate) => {
+      syncDraftInputs(root);
+      if (!activeDraft) return;
+      const pc = activeDraft.platformConfig;
+      const pool = parseVertexServiceAccountPool(pc.vertexExtraServiceAccountsJson);
+      const notice = mutate(pc, pool);
+      pc.vertexExtraServiceAccountsJson = serializeVertexServiceAccountPool(pool);
+      vertexCredNotice = notice ? { scope: "pool", tone: "info", text: notice } : null;
+      renderUi();
+    };
+    root.querySelectorAll("[data-vertex-pool-move]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-vertex-pool-move"));
+        const to = idx + (btn.getAttribute("data-dir") === "up" ? -1 : 1);
+        editVertexPool((pc, pool) => {
+          if (to < 0 || to >= pool.length || !pool[idx]) return null;
+          [pool[idx], pool[to]] = [pool[to], pool[idx]];
+          return null;
+        });
+      });
+    });
+    root.querySelectorAll("[data-vertex-pool-promote]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-vertex-pool-promote"));
+        editVertexPool((pc, pool) => {
+          const picked = pool[idx];
+          if (!picked) return null;
+          pool.splice(idx, 1);
+          const oldPrimary = parseVertexServiceAccount(pc.vertexServiceAccountJson);
+          if (oldPrimary.ok) pool.unshift(oldPrimary.account);
+          pc.vertexServiceAccountJson = JSON.stringify(picked, null, 2);
+          return `${String(picked.client_email || "선택한 계정")} 을(를) 기본 계정으로 바꿨어요.`;
+        });
+      });
+    });
+    root.querySelectorAll("[data-vertex-pool-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.getAttribute("data-vertex-pool-del"));
+        editVertexPool((pc, pool) => {
+          const removed = pool.splice(idx, 1)[0];
+          return removed ? `${String(removed.client_email || "예비 계정")} 을(를) 목록에서 뺐어요. (저장해야 반영돼요)` : null;
+        });
+      });
+    });
+    // 리전·프로젝트·JSON을 고치는 동안에는 다시 그리지 않고 주소 미리보기와 상태 줄만 고친다 (포커스·한글 입력 유지)
+    const refreshVertexPreview = () => {
+      syncDraftInputs(root);
+      if (!isVertexEntry(activeDraft)) return;
+      const pc = activeDraft.platformConfig;
+      const ep = root.querySelector("#maru-endpoint");
+      if (ep) ep.value = getVertexHost(pc.vertexRegion);
+      const urlText = root.querySelector("#maru-vertex-url-text");
+      if (urlText) urlText.textContent = buildVertexRequestUrlText(pc);
+      const primary = parseVertexServiceAccount(pc.vertexServiceAccountJson);
+      const status = root.querySelector("#maru-vertex-primary-status");
+      if (status) status.innerHTML = buildVertexPrimaryStatusHtml(String(pc.vertexServiceAccountJson || ""));
+      const poolPrimary = root.querySelector("#maru-vertex-pool-primary");
+      if (poolPrimary) poolPrimary.innerHTML = buildVertexPoolPrimaryRowHtml(primary);
+      const projectInput = root.querySelector("#maru-vertex-project");
+      if (projectInput) projectInput.placeholder = primary.ok && primary.projectId ? `자동: ${primary.projectId}` : "JSON에서 자동 인식";
+      const badge = root.querySelector("#maru-key-count-badge");
+      if (badge) badge.textContent = describeRotationCount(activeDraft);
+    };
+    ["#maru-vertex-region", "#maru-vertex-project", "#maru-vertex-json"].forEach((sel) => {
+      root.querySelector(sel)?.addEventListener("input", refreshVertexPreview);
+    });
 
     const refreshRelayFlow = () => {
       syncDraftInputs(root);
@@ -11451,6 +12411,6 @@
     await registerAllProviders();
     await syncFloatingQuickButton();
     void startModelListDedupeObserver();
-    console.info(`[${DISPLAY_NAME} v0.2.12] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
+    console.info(`[${DISPLAY_NAME} v0.2.13] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
   })();
 })();
