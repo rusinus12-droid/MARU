@@ -4704,6 +4704,10 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
     hasPeriodicRepetition: () => false,
     encodeThinkMarker: () => "\n<!-- maru:think:v1:TEST -->",
     executeClientTool: async () => "{}",
+    escapeHtml: (s) => String(s ?? ""),
+    renderUi: () => {},
+    disposed: false,
+    activeDraft: null,
     ReadableStream,
     TextEncoder,
     TextDecoder,
@@ -4730,25 +4734,13 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
     "MARU_LIBRA_CHANNEL", "LIBRA_CORE_PLUGIN_ID", "LIBRA_INFLIGHT_TTL_MS", "libraInFlightMap", "libraBridgeState",
     "normalizeLibraPromptKey", "extractLibraMsgText", "pruneExpiredLibraInFlight", "postLibraBridgeMessage",
     "handleLibraBridgeMessage", "detectLibraAuxRequest", "resolveLibraRoutingTarget",
-    "MARU_BUILTIN_IPC_PLUGINS", "MARU_HUB_CHANNEL", "MARU_EXT_PLUGIN_NAME_RE", "MARU_CUSTOM_IPC_BLOCK_RE", "MARU_EXTERNAL_INFLIGHT_TTL_MS",
-    "externalAuxInFlightMap", "maruHubPeers", "maruHubState", "externalIpcUiState",
-    "maruLastUsage", "maruLastUsageByEntry", "maruUsageHistory",
-    "normalizeMaruCustomIpcAllow", "normalizeExternalIpcPerm", "normalizeExternalIpcConfig",
-    "parseRisuPluginHeader", "patchMaruScriptIpc", "computeExternalIpcSyncStatus",
-    "readInstalledRisuPlugins", "syncMaruIpcHeader", "refreshExternalIpcState", "allowExternalIpcPlugin", "revokeExternalIpcPlugin",
-    "buildPublicUsageRecord", "recordAndBroadcastMaruUsage",
-    "isExternalIpcSenderAllowed", "getExternalIpcPeerPerms", "getProviderLabelForEntry",
-    "buildPublicModelSnapshot", "buildPublicModelCatalog", "postMaruHubMessage", "broadcastMaruModelsChanged",
-    "pruneExpiredExternalAuxInFlight", "detectExternalAuxRequest", "resolveExternalAuxRoutingTarget", "buildPromptChatFromInvokeMsg",
-    "handleMaruHubMessage", "startMaruHubIpc",
-    "makeCompatRuleId", "normalizeCompatRules", "matchCompatRule",
-    "parseCustomHttpHeaders", "parseCustomBodyPatch", "isPlainJsonObject", "deepMergePlainObjects", "applyCustomProtocolOverrides",
     "ENC_PREFIX", "vaultSessionPassphrase", "isEncryptedSecret", "maskSecret", "sanitizeTextForLog",
     "deriveVaultKey", "encryptSecretWithPassphrase", "decryptSecretWithPassphrase",
     "hasLockedSecretsInState", "encryptStateCopyForStorage", "unlockVaultWithPassphrase", "buildSafeConfigBackup",
     "isSpecialModelEntry", "buildSpecialModelDisplayName", "buildSpecialModelEntry",
     "isLibraModelEntry", "buildLibraModelDisplayName", "buildLibraModelEntry",
     "ensureEntryShape",
+    "createMaruCompatModule", "MaruCompatModule",
     "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
     "buildPersonaFrameBlock",
     "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
@@ -4759,22 +4751,24 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__ext = { ${deps.join(", ")} };`, ctx);
   const E = ctx.__ext;
+  const M = E.MaruCompatModule;
+  const S = M.getInternalState();
 
   // A) 동적 //@allowed-ipc 패치 · 드리프트 감지 · Risu DB 동기화
   assert.deepEqual(
-    [...E.normalizeMaruCustomIpcAllow(["my_custom_ext", "libra_world_manager", "maru-provider-hub", "my_custom_ext", "bad name!"])],
+    [...M.normalizeCustomIpcAllow(["my_custom_ext", "libra_world_manager", "maru-provider-hub", "my_custom_ext", "bad name!"])],
     ["my_custom_ext"],
     "내장/본체/중복/잘못된 이름은 제외"
   );
-  const patchedCrlf = E.patchMaruScriptIpc(mockDbPlugins[0].script, ["ext_a", "ext_b"]);
+  const patchedCrlf = M.patchScriptIpc(mockDbPlugins[0].script, ["ext_a", "ext_b"]);
   assert.ok(patchedCrlf.includes("//@allowed-ipc libra_world_manager\r\n// [MARU Custom IPC]\r\n//@allowed-ipc ext_a ext_b\r\n"), "CRLF 유지 및 헤더 삽입");
-  const patchedAgain = E.patchMaruScriptIpc(patchedCrlf, ["ext_c"]);
+  const patchedAgain = M.patchScriptIpc(patchedCrlf, ["ext_c"]);
   assert.equal((patchedAgain.match(/\/\/ \[MARU Custom IPC\]/g) || []).length, 1, "재적용 시 블록 중복 금지");
   assert.ok(patchedAgain.includes("//@allowed-ipc ext_c"));
-  assert.equal(E.patchMaruScriptIpc(patchedAgain, []).includes("[MARU Custom IPC]"), false, "목록 비우면 블록 제거");
+  assert.equal(M.patchScriptIpc(patchedAgain, []).includes("[MARU Custom IPC]"), false, "목록 비우면 블록 제거");
 
-  // allowExternalIpcPlugin -> Risu DB script/allowedIPC 갱신 + loadPlugins 호출
-  const allowRes = await E.allowExternalIpcPlugin("my_custom_ext");
+  // allowPlugin -> Risu DB script/allowedIPC 갱신 + loadPlugins 호출
+  const allowRes = await M.allowPlugin("my_custom_ext");
   assert.equal(allowRes.ok, true);
   assert.equal(loadPluginsCount, 1);
   assert.ok(mockDbPlugins[0].allowedIPC.includes("my_custom_ext"));
@@ -4783,20 +4777,20 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
   // 본체 업데이트로 헤더 초기화 시 드리프트 감지 및 복원
   mockDbPlugins[0].allowedIPC = ["libra_world_manager"];
   mockDbPlugins[0].script = "//@name maru-provider-hub\r\n//@version 0.3.2\r\n//@allowed-ipc libra_world_manager\r\n";
-  const refreshRes = await E.refreshExternalIpcState();
+  const refreshRes = await M.refreshState();
   assert.equal(refreshRes.drift?.needed, true);
   assert.deepEqual([...(refreshRes.drift?.missing || [])], ["my_custom_ext"]);
 
   // dbWrite 거부 시 manualLine 폴백 반환
   dbWritePerm = false;
-  const deniedSync = await E.syncMaruIpcHeader();
+  const deniedSync = await M.syncHeader();
   assert.equal(deniedSync.ok, false);
   assert.equal(deniedSync.reason, "db_write_denied");
   assert.equal(deniedSync.manualLine, "//@allowed-ipc my_custom_ext");
   dbWritePerm = true;
-  const restoredSync = await E.syncMaruIpcHeader();
+  const restoredSync = await M.syncHeader();
   assert.equal(restoredSync.ok, true);
-  assert.equal(E.externalIpcUiState.drift, null);
+  assert.equal(S.externalIpcUiState.drift, null);
 
   // B) maru-hub-ipc: 모델 카탈로그(시크릿 제외), 사용량 텔레메트리(실제 모델명/입력/캐시/요청 시각), aux 라우팅, llm:invoke
   const mainModel = E.ensureEntryShape({
@@ -4835,15 +4829,15 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
 
   // 미허용 sender 차단
   ipcPosted.length = 0;
-  assert.equal(E.handleMaruHubMessage({ p: E.MARU_HUB_CHANNEL, type: "models:list", reqId: "r0" }, { sender: "rogue_plugin" }), false);
+  assert.equal(M.handleMessage({ p: M.MARU_HUB_CHANNEL, type: "models:list", reqId: "r0" }, { sender: "rogue_plugin" }), false);
   assert.equal(ipcPosted.length, 0);
 
   // 허용된 sender hello + models:list (시크릿 미노출 검증)
-  assert.equal(E.handleMaruHubMessage({ p: E.MARU_HUB_CHANNEL, type: "hello", reqId: "h1", version: "1.2.0" }, { sender: "my_custom_ext" }), true);
+  assert.equal(M.handleMessage({ p: M.MARU_HUB_CHANNEL, type: "hello", reqId: "h1", version: "1.2.0" }, { sender: "my_custom_ext" }), true);
   assert.equal(ipcPosted.at(-1).msg.type, "maru-hub-hello");
   assert.ok(ipcPosted.at(-1).msg.capabilities.includes("usage:completed"));
 
-  assert.equal(E.handleMaruHubMessage({ p: E.MARU_HUB_CHANNEL, type: "models:list", reqId: "m1" }, { sender: "my_custom_ext" }), true);
+  assert.equal(M.handleMessage({ p: M.MARU_HUB_CHANNEL, type: "models:list", reqId: "m1" }, { sender: "my_custom_ext" }), true);
   const listMsg = ipcPosted.at(-1).msg;
   assert.equal(listMsg.ok, true);
   assert.equal(listMsg.models.length, 2);
@@ -4891,12 +4885,12 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
 
   // usage:latest & usage:history & models:get(lastUsage/actualModel 반영)
   ipcPosted.length = 0;
-  E.handleMaruHubMessage({ p: E.MARU_HUB_CHANNEL, type: "usage:latest", reqId: "u1" }, { sender: "my_custom_ext" });
+  M.handleMessage({ p: M.MARU_HUB_CHANNEL, type: "usage:latest", reqId: "u1" }, { sender: "my_custom_ext" });
   assert.equal(ipcPosted.at(-1).msg.type, "usage:latest:res");
   assert.equal(ipcPosted.at(-1).msg.usage.actualModel, "gpt-6.2-2026-12-01");
-  E.handleMaruHubMessage({ p: E.MARU_HUB_CHANNEL, type: "usage:history", reqId: "u2", limit: 5 }, { sender: "my_custom_ext" });
+  M.handleMessage({ p: M.MARU_HUB_CHANNEL, type: "usage:history", reqId: "u2", limit: 5 }, { sender: "my_custom_ext" });
   assert.equal(ipcPosted.at(-1).msg.items.length, 1);
-  E.handleMaruHubMessage({ p: E.MARU_HUB_CHANNEL, type: "models:get", reqId: "g1", entryId: mainModel.id }, { sender: "my_custom_ext" });
+  M.handleMessage({ p: M.MARU_HUB_CHANNEL, type: "models:get", reqId: "g1", entryId: mainModel.id }, { sender: "my_custom_ext" });
   assert.equal(ipcPosted.at(-1).msg.model.actualModel, "gpt-6.2-2026-12-01");
   assert.equal(ipcPosted.at(-1).msg.model.lastUsage.inputTokens, 1500);
 
@@ -4911,8 +4905,8 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
   fetchCalls.length = 0;
   const extSys = "EXT_HELPER_SYSTEM_PROMPT";
   const extUsr = "EXT_HELPER_USER_TEXT";
-  E.handleMaruHubMessage({
-    p: E.MARU_HUB_CHANNEL,
+  M.handleMessage({
+    p: M.MARU_HUB_CHANNEL,
     type: "aux-start",
     id: "ext-1",
     sysKey: extSys,
@@ -4936,12 +4930,12 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
   assert.equal(fetchCalls.at(-1).body.model, "gpt-mini-alias", "외부 플러그인 지정 모델로 자동 라우팅");
   assert.equal(fetchCalls.at(-1).body.stream, false);
   assert.equal(fetchCalls.at(-1).body.tools, undefined, "보조 라우팅 시 도구 비활성화");
-  E.handleMaruHubMessage({ p: E.MARU_HUB_CHANNEL, type: "aux-end", id: "ext-1" }, { sender: "my_custom_ext" });
-  assert.equal(E.externalAuxInFlightMap.size, 0);
+  M.handleMessage({ p: M.MARU_HUB_CHANNEL, type: "aux-end", id: "ext-1" }, { sender: "my_custom_ext" });
+  assert.equal(S.externalAuxInFlightMap.size, 0);
 
   // llm:invoke 권한 거부 vs 허용
   ipcPosted.length = 0;
-  E.handleMaruHubMessage({ p: E.MARU_HUB_CHANNEL, type: "llm:invoke", reqId: "inv-0", userContent: "hi" }, { sender: "my_custom_ext" });
+  M.handleMessage({ p: M.MARU_HUB_CHANNEL, type: "llm:invoke", reqId: "inv-0", userContent: "hi" }, { sender: "my_custom_ext" });
   assert.equal(ipcPosted.at(-1).msg.type, "llm:invoke:res");
   assert.equal(ipcPosted.at(-1).msg.ok, false);
   assert.equal(ipcPosted.at(-1).msg.code, "PERMISSION_DENIED");
@@ -4958,8 +4952,8 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
       usage: { prompt_tokens: 210, completion_tokens: 18, prompt_tokens_details: { cached_tokens: 80 } }
     })
   });
-  E.handleMaruHubMessage({
-    p: E.MARU_HUB_CHANNEL,
+  M.handleMessage({
+    p: M.MARU_HUB_CHANNEL,
     type: "llm:invoke",
     reqId: "inv-1",
     entryId: auxModel.id,
@@ -4978,11 +4972,11 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
 
   // models:changed 브로드캐스트
   ipcPosted.length = 0;
-  assert.equal(E.broadcastMaruModelsChanged(), 1);
+  assert.equal(M.broadcastModelsChanged(), 1);
   assert.equal(ipcPosted.at(-1).msg.type, "models:changed");
 
   // C) 2단계 무IPC 강제 호환 규칙 (compatRules)
-  ctx.appState.compatRules = E.normalizeCompatRules([
+  ctx.appState.compatRules = M.normalizeCompatRules([
     {
       name: "무IPC 요약기",
       enabled: true,
@@ -5031,14 +5025,15 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
   assert.equal(fetchCalls.at(-1).body.stream, true);
 
   // D) 2단계 커스텀 HTTP 헤더/바디 깊은 병합 + Bedrock SigV4 재서명 + 보안 금고
-  assert.deepEqual(JSON.parse(JSON.stringify(E.parseCustomHttpHeaders("X-One: 1\n# comment\nX-Two: two").headers)), { "X-One": "1", "X-Two": "two" });
-  assert.ok(E.parseCustomBodyPatch("[1,2,3]").error, "배열 바디는 거부");
-  const mergedSafe = E.deepMergePlainObjects({ a: { x: 1, y: 2 } }, JSON.parse('{"a":{"y":9},"__proto__":{"polluted":true}}'));
+  assert.deepEqual(JSON.parse(JSON.stringify(M.parseCustomHttpHeaders("X-One: 1\n# comment\nX-Two: two").headers)), { "X-One": "1", "X-Two": "two" });
+  assert.ok(M.parseCustomBodyPatch("[1,2,3]").error, "배열 바디는 거부");
+  const mergedSafe = M.deepMergePlainObjects({ a: { x: 1, y: 2 } }, JSON.parse('{"a":{"y":9},"__proto__":{"polluted":true}}'));
   assert.deepEqual(JSON.parse(JSON.stringify(mergedSafe)), { a: { x: 1, y: 9 } });
   assert.equal(({}).polluted, undefined, "__proto__ 오염 차단");
 
   fetchCalls.length = 0;
   ctx.__smartResponder = null;
+  await E.createProviderHandler; // keep ref
   await E.executeSingleTurnRequest({
     entry: mainModel,
     activeKey: mainModel.apiKey,
@@ -5093,4 +5088,48 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
   assert.ok(ctx.appState.entries[0].platformConfig.customHeadersJson.includes("sk-custom-secret"));
   const redactedBackup = JSON.parse(E.buildSafeConfigBackup(false));
   assert.equal(redactedBackup.entries[0].platformConfig.customHeadersJson, "", "시크릿 제외 백업 시 커스텀 헤더 마스킹");
+
+  // E) 모듈 결함 격리 (Fault Isolation): 모듈 내부 오류가 정규 MARU 기능을 절대 흔들지 않아야 함
+  // 1) postPluginChannelMessage 예외 발생 시에도 정규 요청 & 브로드캐스트는 실패하지 않음
+  const origPost = mockRisuApi.postPluginChannelMessage;
+  mockRisuApi.postPluginChannelMessage = () => { throw new Error("IPC_CHANNEL_BROKEN"); };
+  assert.equal(M.broadcastModelsChanged(), 0, "IPC 전송 오류 시 예외 없이 0 반환");
+  const isolatedRp = await E.createProviderHandler(mainModel.id)({
+    mode: "model",
+    useStreaming: false,
+    prompt_chat: [{ role: "user", content: "IPC가 망가져도 정규 채팅은 성공해야 함" }]
+  });
+  assert.equal(isolatedRp.success, true);
+  mockRisuApi.postPluginChannelMessage = origPost;
+
+  // 2) 커스텀 헤더/바디 깨진 입력 + Bedrock signBedrock 예외 시에도 fail-open 으로 원본 요청 유지
+  const origHeaders = { "Content-Type": "application/json" };
+  const origBody = { model: "x", max_tokens: 100 };
+  const failOpenProto = await M.applyHttpProtocolOverrides({
+    headers: origHeaders,
+    bodyObj: origBody,
+    pc: { customHeadersJson: "{broken json", customBodyJson: "{broken body" },
+    platform: "bedrock",
+    activeKey: "",
+    url: "https://bedrock-runtime.us-east-1.amazonaws.com/x",
+    signBedrock: async () => { throw new Error("SIGN_ERROR"); }
+  });
+  assert.equal(failOpenProto.headers["Content-Type"], "application/json");
+  assert.equal(failOpenProto.bodyObj.model, "x");
+
+  // 3) 손상된 compatRules 상태에서도 resolveRequestCompat 는 안전 기본값 반환
+  ctx.appState.compatRules = [{ enabled: true, pattern: "[unclosed-regex", scope: "all" }, null];
+  const safeCompat = M.resolveRequestCompat({
+    entry: mainModel,
+    arg: { prompt_chat: [{ role: "user", content: "hi" }] },
+    pc: mainModel.platformConfig,
+    visited: new Set(),
+    isLibraAuxRequest: false
+  });
+  assert.equal(safeCompat.routeTargetId, null);
+  assert.equal(safeCompat.forcePlainCompat, false);
+
+  // 4) UI 렌더러도 비정상 상태에서 절대 throw 하지 않음
+  assert.ok(typeof M.renderMainSectionsHtml() === "string");
+  assert.ok(typeof M.renderDraftProtocolBoxHtml(null) === "string");
 });
