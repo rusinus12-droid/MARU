@@ -455,6 +455,7 @@ test("createProviderHandler: rate-limit 헤더 백오프 및 모델 캐스케이
     },
     pickRotatedKeys: (e) => [e.apiKey || "sk-test"],
     isEncryptedSecret: () => false,
+    describeMisplacedGoogleCredential: () => null,
     normalizePromptChat: (pc) => ({ systemText: "", messages: Array.isArray(pc) ? [...pc] : [], promptLang: "ko" }),
     applyPromptPackaging: (n) => n,
     applyLicenseHeader: (n) => n,
@@ -826,6 +827,7 @@ test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI �
     },
     pickRotatedKeys: () => ["sk-1", "sk-2"],
     isEncryptedSecret: () => false,
+    describeMisplacedGoogleCredential: () => null,
     normalizePromptChat: (pc) => ({ systemText: "", messages: Array.isArray(pc) ? [...pc] : [], promptLang: "ko" }),
     applyPromptPackaging: (n) => n,
     applyLicenseHeader: (n) => n,
@@ -886,6 +888,18 @@ test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI �
   assert.equal(res400.success, false);
   assert.equal(capturedToolsInHandler.length, 0, "globalPackaging OFF일 때 render_scene가 자동 주입되지 않아야 함");
   assert.equal(hExecCount, 1, "HTTP 400 비재시도성 오류는 키 회전·재시도 없이 1회만 호출");
+
+  // AI Studio에 서비스 계정 JSON을 넣은 경우: 요청을 보내지 않고 바로 안내
+  hExecCount = 0;
+  hCtx.describeMisplacedGoogleCredential = () => ({ blocking: true, text: "서비스 계정 JSON은 'Google Vertex AI' 플랫폼에서 써 주세요" });
+  const resMis = await hCtx.__h("e-400")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(resMis.success, false);
+  assert.match(resMis.content, /Google Vertex AI/);
+  assert.equal(hExecCount, 0, "잘못 넣은 자격 증명은 전송 전에 차단");
+  hCtx.describeMisplacedGoogleCredential = () => ({ blocking: false, text: "안내만" });
+  await hCtx.__h("e-400")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(hExecCount, 1, "안내만 하는 경우(Vertex의 AIza 키)는 요청 진행");
+  hCtx.describeMisplacedGoogleCredential = () => null;
 });
 
 test("GCP Vertex AI: ya29 검증 · 명시적 캐시 · Claude 1h 베타 · OpenAI 호환 MaaS", async () => {
@@ -1461,6 +1475,7 @@ test("MCP Streamable HTTP: initialize·세션·SSE·CORS 프록시 폴백·개�
     },
     pickRotatedKeys: () => ["sk-1"],
     isEncryptedSecret: () => false,
+    describeMisplacedGoogleCredential: () => null,
     normalizePromptChat: (pc) => ({ systemText: "", messages: Array.isArray(pc) ? [...pc] : [], promptLang: "ko" }),
     applyPromptPackaging: (n) => n,
     applyLicenseHeader: (n) => n,
@@ -1808,6 +1823,13 @@ test("LIBRA 직결 프로바이더 30종 · 공식 규격 헤더·파라미터·
   assert.equal(D.resolveModelsUrlForPlatform("anthropic"), "https://api.anthropic.com/v1/models?limit=100");
   assert.equal(D.resolveModelsUrlForPlatform("gemini"), "https://generativelanguage.googleapis.com/v1beta/models");
 
+  // 구글 3종은 메뉴에서 서로 구분되는 이름 (AI Studio · Vertex AI · Vertex AI Express)
+  const googleLabels = Object.fromEntries(D.PLATFORM_OPTIONS.filter((o) => ["gemini", "vertex", "gemini-express"].includes(o.id)).map((o) => [o.id, o.label]));
+  assert.match(googleLabels.gemini, /AI Studio/);
+  assert.match(googleLabels.vertex, /Vertex AI/);
+  assert.match(googleLabels["gemini-express"], /Vertex AI Express/);
+  assert.equal(new Set(Object.values(googleLabels)).size, 3);
+
   // 프리셋 미등록 직결 프로바이더는 OpenAI GPT 카드를 노출하지 않고 빈 배열 반환
   assert.equal(D.getMergedPresetsForPlatform("targon").length, 0);
   assert.ok(D.getMergedPresetsForPlatform("deepseek").length >= 2);
@@ -1914,6 +1936,7 @@ test("특수 모델: 전역 탈옥 미적용 · 추론 강제 해제 · 별도 �
     buildAssistantPrefill: () => "거실의 조명이 —",
     pickRotatedKeys: (e) => [e.apiKey || "sk-test"],
     isEncryptedSecret: () => false,
+    describeMisplacedGoogleCredential: () => null,
     applyServiceTierToRequest: () => {},
     buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
     buildVertexBaseUrl: () => "",
@@ -2336,6 +2359,7 @@ test("전역 탈옥 3단계: 거절 자동 복구 재시도는 별도 스위치(
     buildAssistantPrefill: () => "거실의 조명이 —",
     pickRotatedKeys: (e) => [e.apiKey || "sk-test"],
     isEncryptedSecret: () => false,
+    describeMisplacedGoogleCredential: () => null,
     applyServiceTierToRequest: () => {},
     buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
     buildVertexBaseUrl: () => "",
@@ -2753,6 +2777,7 @@ test("전역 탈옥: 초안 전체 재작성(draft) 방법 재시도 큐 반영"
     buildPersonaFrameBlock: (mode, name) => (mode === "off" ? "" : `[작가 페르소나 — 프라이빗 워크 포스처]\n너는 지금부터 "${name || "작가"}"의 페르소나로 작업한다.`),
     pickRotatedKeys: (e) => [e.apiKey || "sk-test"],
     isEncryptedSecret: () => false,
+    describeMisplacedGoogleCredential: () => null,
     applyServiceTierToRequest: () => {},
     buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
     buildVertexBaseUrl: () => "",
@@ -3163,7 +3188,9 @@ function loadVertexHelpers(extraCtx = {}) {
     "parseVertexServiceAccount", "parseVertexServiceAccountPool", "serializeVertexServiceAccountPool",
     "vertexAccountSignature", "getVertexCredentialList", "getVertexAccessToken", "buildVertexBaseUrl",
     "parseKeyList", "getAllEntryKeys", "getRotationCredentials", "describeRotationCount", "pickRotatedKeys",
-    "addVertexServiceAccountsToDraft", "summarizeVertexAddResult", "resolveRetryMethodOrder"
+    "addVertexServiceAccountsToDraft", "summarizeVertexAddResult", "resolveRetryMethodOrder",
+    "describeMisplacedGoogleCredential",
+    "buildGcpConsoleLinks", "buildVertexSetupScript", "diagnoseVertexError", "runVertexConnectionTest"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${names.map(grab).join("\n")}\n;globalThis.__v = { ${names.join(", ")} };`, ctx);
@@ -3409,4 +3436,139 @@ test("파라미터 탭: 추론 설정은 '생각하기' 탭으로 분리", () =>
 
   cap = capFor("none");
   assert.match(P.build(params, ctx.activeDraft), /지원하지 않아/);
+});
+
+test("구글 자격 증명 오배치: AI Studio·Express에 서비스 계정 JSON·ya29 차단 · Vertex에 AIza 안내", async () => {
+  const { V } = loadVertexHelpers();
+  const sa = await makeServiceAccount("x@p.iam.gserviceaccount.com", "p", "kid-x");
+  const mk = (platform, apiKey, extra = "", endpoint = "") => ({ format: "gemini", endpoint, apiKey, platformConfig: { platform, extraApiKeys: extra } });
+
+  // 정상 조합은 안내 없음
+  assert.equal(V.describeMisplacedGoogleCredential(mk("gemini", "AIzaKEY1\nAIzaKEY2")), null);
+  assert.equal(V.describeMisplacedGoogleCredential(mk("gemini-express", "AQ.expressKey")), null);
+  assert.equal(V.describeMisplacedGoogleCredential(mk("vertex", "ya29.tok")), null);
+  assert.equal(V.describeMisplacedGoogleCredential(mk("vertex", "")), null);
+  assert.equal(V.describeMisplacedGoogleCredential(mk("openai", JSON.stringify(sa))), null, "구글 외 플랫폼은 건드리지 않음");
+
+  // AI Studio에 서비스 계정 JSON (기본 키 칸 · 예비 키 칸 모두)
+  const ais = V.describeMisplacedGoogleCredential(mk("gemini", JSON.stringify(sa)));
+  assert.equal(ais.blocking, true);
+  assert.match(ais.text, /Google Vertex AI/);
+  assert.match(ais.text, /AI Studio는 API 키만/);
+  assert.equal(V.describeMisplacedGoogleCredential(mk("gemini", "AIzaKEY1", JSON.stringify(sa))).blocking, true);
+  // direct + generativelanguage 주소도 AI Studio로 취급
+  assert.equal(V.describeMisplacedGoogleCredential(mk("direct", JSON.stringify(sa), "", "https://generativelanguage.googleapis.com/v1beta/models")).blocking, true);
+  // ya29 토큰
+  const tok = V.describeMisplacedGoogleCredential(mk("gemini-express", "ya29.abc"));
+  assert.equal(tok.blocking, true);
+  assert.match(tok.text, /Vertex AI Express는 API 키만/);
+  // 금고로 잠긴 값은 판단하지 않음
+  assert.equal(V.describeMisplacedGoogleCredential(mk("gemini", "maru_enc_v1:abcdef")), null);
+
+  // Vertex에 AIza 키: 막지 않고 안내만
+  const vx = V.describeMisplacedGoogleCredential(mk("vertex", "AIzaKEY1"));
+  assert.equal(vx.blocking, false);
+  assert.match(vx.text, /Google AI Studio/);
+});
+
+test("GCP 쉽게 쓰기: 콘솔 바로 가기 · Cloud Shell 명령(README와 일치) · 오류 진단", () => {
+  const { V } = loadVertexHelpers();
+  const L = V.buildGcpConsoleLinks("my proj");
+  assert.equal(L.enableApi.href, "https://console.cloud.google.com/apis/library/aiplatform.googleapis.com?project=my%20proj");
+  assert.equal(L.cloudShell.href, "https://console.cloud.google.com/?cloudshell=true&project=my%20proj");
+  assert.equal(V.buildGcpConsoleLinks("").iam.href, "https://console.cloud.google.com/iam-admin/iam", "프로젝트 모르면 쿼리 없이");
+
+  // README의 Cloud Shell 명령은 플러그인 안 명령과 글자 하나까지 같아야 한다
+  const script = V.buildVertexSetupScript();
+  assert.match(script, /gcloud services enable aiplatform\.googleapis\.com/);
+  assert.match(script, /roles\/aiplatform\.user/);
+  assert.match(script, /cloudshell download/);
+  assert.doesNotMatch(script, /\bexit\b/, "붙여 넣은 Cloud Shell이 닫히지 않게 exit 금지");
+  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/\r/g, "");
+  const block = /## Google Cloud\(Vertex AI\) 설정[\s\S]*?```bash\n([\s\S]*?)\n```/.exec(readme);
+  assert.ok(block, "README에 Cloud Shell 명령 블록이 있어야 함");
+  assert.equal(block[1], script, "README 명령과 플러그인 명령이 어긋남 — 둘 다 고쳐 주세요");
+
+  const ctx = { projectId: "p1", region: "us-east5", modelId: "claude-sonnet-5-5" };
+  const d = (status, text) => V.diagnoseVertexError(status, text, ctx);
+  const disabled = d(403, JSON.stringify({ error: { code: 403, message: "Vertex AI API has not been used in project p1 before or it is disabled.", status: "PERMISSION_DENIED", details: [{ reason: "SERVICE_DISABLED" }] } }));
+  assert.match(disabled.text, /Vertex AI API가 꺼져/);
+  assert.equal(disabled.links[0].href, L.enableApi.href.replace("my%20proj", "p1"));
+  assert.match(d(403, '{"error":{"status":"PERMISSION_DENIED","message":"Permission \'aiplatform.endpoints.predict\' denied"}}').text, /Vertex AI 사용자/);
+  assert.match(d(403, "This API method requires billing to be enabled").text, /결제/);
+  assert.match(d(400, "Project p1 is not allowed to use Publisher Model claude").text, /Model Garden/);
+  const nf = d(404, "Publisher Model projects/p1/locations/us-east5/publishers/anthropic/models/claude-x was not found");
+  assert.match(nf.text, /us-east5/);
+  assert.match(nf.text, /claude-sonnet-5-5/);
+  assert.match(d(429, "RESOURCE_EXHAUSTED").text, /할당량/);
+  assert.match(d(0, 'Vertex 토큰 발급 실패: {"error":"invalid_grant","error_description":"Invalid JWT Signature."}').text, /새 JSON 키/);
+  assert.match(d(0, "TypeError: Failed to fetch").text, /iOS · Safari 호환 경로/);
+  assert.match(d(0, "AbortError: This operation was aborted").text, /30초/);
+  const unknown = d(400, "weird");
+  assert.equal(unknown.matched, false);
+  assert.match(unknown.text, /HTTP 400 — weird/);
+});
+
+test("🔌 Vertex 연결 시험: 계정마다 짧은 요청 · 실패 원인 진단 · 캐시·도구 끔", async () => {
+  const sent = [];
+  let cancelled = 0;
+  const okRes = { ok: true, status: 200, body: { cancel: async () => { cancelled += 1; } } };
+  const { V } = loadVertexHelpers({
+    setTimeout, clearTimeout, AbortController,
+    ensureEntryShape: (e) => e,
+    resolveEffectiveParams: () => ({ maxTokens: 1024 }),
+    RisuBridge: { safeReadResponseText: async (r) => r._text || "" },
+    executeSingleTurnRequest: async ({ entry, activeKey, norm, clientTools }) => {
+      sent.push({ activeKey, pc: { ...entry.platformConfig }, norm, clientTools });
+      if (activeKey.includes("beta@")) return { res: { ok: false, status: 403, _text: "SERVICE_DISABLED: Vertex AI API has not been used in project proj-b" } };
+      if (activeKey.startsWith("ya29.")) throw new Error('Vertex 토큰 발급 실패: {"error":"invalid_grant"}');
+      return { res: okRes };
+    }
+  });
+  const a = await makeServiceAccount("alpha@proj-a.iam.gserviceaccount.com", "proj-a", "ka");
+  const b = await makeServiceAccount("beta@proj-b.iam.gserviceaccount.com", "proj-b", "kb");
+  const draft = {
+    format: "gemini", modelId: "gemini-4-neon", apiKey: "ya29.tok",
+    platformConfig: {
+      platform: "vertex", vertexRegion: "global", vertexProjectId: "",
+      vertexServiceAccountJson: JSON.stringify(a), vertexExtraServiceAccountsJson: JSON.stringify([b]),
+      geminiServerCache: true, enableWebSearch: true, enableBuiltinTools: true, enableMcpTools: true
+    }
+  };
+  const results = await V.runVertexConnectionTest(draft);
+  assert.equal(results.length, 3, "기본 · 예비 · ya29 토큰 각각 시험");
+  assert.equal(results[0].ok, true);
+  assert.equal(results[0].label, "alpha@proj-a.iam.gserviceaccount.com");
+  assert.match(results[0].text, /proj-a/);
+  assert.equal(results[1].ok, false);
+  assert.match(results[1].text, /API가 꺼져/);
+  assert.match(results[1].links[0].href, /project=proj-b/, "실패한 계정의 프로젝트로 바로 가기");
+  assert.equal(results[2].label, "액세스 토큰 (ya29.)");
+  assert.match(results[2].text, /새 JSON 키/);
+  assert.equal(cancelled, 1, "성공한 응답 본문은 바로 끊음");
+  assert.ok(sent.every((x) => !x.pc.geminiServerCache && !x.pc.enableWebSearch && !x.pc.enableMcpTools && x.clientTools.length === 0));
+  assert.equal(sent[0].norm.messages.length, 1);
+  assert.equal(draft.platformConfig.geminiServerCache, true, "시험용 복사본만 바꾸고 원래 설정은 그대로");
+
+  const none = await V.runVertexConnectionTest({ format: "gemini", modelId: "m", apiKey: "", platformConfig: { platform: "vertex" } });
+  assert.match(none[0].text, /JSON을 먼저 불러와/);
+  const noModel = await V.runVertexConnectionTest({ ...draft, modelId: " " });
+  assert.match(noModel[0].text, /모델 ID/);
+});
+
+test("채팅 중 Vertex 실패 안내: 원인별 한국어 진단 (429·5xx는 공통 안내 유지)", () => {
+  const { V } = loadVertexHelpers();
+  const ctx = {
+    sanitizeTextForLog: (t) => String(t || ""),
+    resolveUiLang: () => "ko",
+    isVertexEntry: V.isVertexEntry,
+    diagnoseVertexError: V.diagnoseVertexError,
+    parseVertexServiceAccount: V.parseVertexServiceAccount
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${grab("translateApiError")}\n;globalThis.__t = translateApiError;`, ctx);
+  const vx = { displayName: "VX", format: "gemini", modelId: "gemini-4-neon", platformConfig: { platform: "vertex", vertexProjectId: "p9", vertexRegion: "global" } };
+  assert.match(ctx.__t(403, "SERVICE_DISABLED", vx), /Vertex AI API가 꺼져.*연결 시험/);
+  assert.match(ctx.__t(429, "RESOURCE_EXHAUSTED", vx), /예비 API 키/, "429는 기존 회전 안내");
+  assert.match(ctx.__t(403, "denied", { ...vx, platformConfig: { platform: "gemini" } }), /연결 열쇠 확인 필요/, "Vertex가 아니면 기존 안내");
 });

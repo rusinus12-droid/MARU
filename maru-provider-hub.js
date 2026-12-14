@@ -2041,6 +2041,88 @@
     return out;
   }
 
+  // GCP 콘솔 바로 가기 — 프로젝트가 정해져 있으면 그 프로젝트 화면으로 바로 연다
+  function buildGcpConsoleLinks(projectId) {
+    const pid = String(projectId || "").trim();
+    const q = pid ? `?project=${encodeURIComponent(pid)}` : "";
+    const base = "https://console.cloud.google.com";
+    return {
+      cloudShell: { label: "Cloud Shell 열기", href: `${base}/?cloudshell=true${pid ? `&project=${encodeURIComponent(pid)}` : ""}` },
+      enableApi: { label: "Vertex AI API 사용 설정", href: `${base}/apis/library/aiplatform.googleapis.com${q}` },
+      serviceAccounts: { label: "서비스 계정", href: `${base}/iam-admin/serviceaccounts${q}` },
+      iam: { label: "IAM 역할", href: `${base}/iam-admin/iam${q}` },
+      modelGarden: { label: "Model Garden", href: `${base}/vertex-ai/model-garden${q}` },
+      quotas: { label: "할당량", href: `${base}/iam-admin/quotas${q}` },
+      billing: { label: "결제 연결", href: `${base}/billing/linkedaccount${q}` }
+    };
+  }
+
+  // Cloud Shell에 붙여 넣으면: Vertex AI API 사용 설정 → 서비스 계정 만들기 → 'Vertex AI 사용자' 역할 → JSON 키 내려받기
+  // (exit를 쓰지 않는다 — 붙여 넣은 셸이 닫히지 않게)
+  function buildVertexSetupScript() {
+    return [
+      "# 마루 × Vertex AI: 서비스 계정 JSON 키 만들기 (Cloud Shell에 그대로 붙여 넣기)",
+      'PROJECT_ID="$(gcloud config get-value project 2>/dev/null)"',
+      'if [ -z "$PROJECT_ID" ]; then',
+      '  echo "⚠️ 프로젝트가 선택되지 않았어요. 먼저 실행: gcloud config set project 프로젝트-ID"',
+      "else",
+      '  SA="maru-vertex@${PROJECT_ID}.iam.gserviceaccount.com"',
+      "  gcloud services enable aiplatform.googleapis.com \\",
+      '  && { gcloud iam service-accounts describe "$SA" >/dev/null 2>&1 || { gcloud iam service-accounts create maru-vertex --display-name="Maru Vertex" && sleep 10; }; } \\',
+      '  && gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" --role="roles/aiplatform.user" --condition=None --quiet >/dev/null \\',
+      '  && gcloud iam service-accounts keys create "maru-vertex-$PROJECT_ID.json" --iam-account="$SA" \\',
+      '  && cloudshell download "maru-vertex-$PROJECT_ID.json" \\',
+      '  && echo "✅ 완료 — 내려받은 maru-vertex-$PROJECT_ID.json 을 마루에서 불러오세요. 다 받은 뒤: rm maru-vertex-$PROJECT_ID.json"',
+      "fi"
+    ].join("\n");
+  }
+
+  // Vertex 요청 실패를 사람이 고칠 수 있는 말로 바꾼다 — { matched, text, links: [{label, href}] }
+  //  status 0 = 요청 전에 난 오류(토큰 발급·네트워크·시간 초과 등)
+  function diagnoseVertexError(status, rawText, ctx = {}) {
+    const text = String(rawText || "");
+    const lower = text.toLowerCase();
+    const L = buildGcpConsoleLinks(ctx.projectId);
+    const region = normalizeVertexRegion(ctx.region);
+    const model = String(ctx.modelId || "").trim() || "(모델 ID 없음)";
+    const hit = (msg, links = []) => ({ matched: true, text: msg, links });
+    if (/invalid_grant/.test(lower)) {
+      return hit("서비스 계정 키가 삭제·비활성화됐거나 기기 시계가 크게 틀려요. 새 JSON 키를 만들어 다시 불러와 주세요.", [L.serviceAccounts]);
+    }
+    if (/서비스 계정 json|ya29\.|프로젝트 id/i.test(text) && status === 0) return hit(text, [L.serviceAccounts]);
+    if (/aborterror|aborted|timed? ?out/.test(lower) && status === 0) {
+      return hit("30초 안에 응답이 없었어요. 네트워크 상태를 확인하거나 잠시 뒤 다시 시험해 주세요.");
+    }
+    if (/failed to fetch|networkerror|load failed|cors/.test(lower) && status === 0) {
+      return hit("브라우저가 요청을 막았어요(네트워크·CORS). 마루 첫 화면의 'iOS · Safari 호환 경로'를 켜고 다시 시험해 주세요.");
+    }
+    if (/service_disabled|has not been used in project|api has not been used|is disabled\. enable it/.test(lower)) {
+      return hit("이 프로젝트에서 Vertex AI API가 꺼져 있어요. 사용 설정한 뒤 2~3분 기다렸다가 다시 시험해 주세요.", [L.enableApi]);
+    }
+    if (/billing_disabled|billing account|billing to be enabled|enable billing/.test(lower)) {
+      return hit("프로젝트에 결제 계정이 연결되어 있지 않아요. 결제를 연결한 뒤 다시 시험해 주세요.", [L.billing]);
+    }
+    if (/not allowed to use publisher model|publisher model .* not enabled|terms of service|accept the terms/.test(lower)) {
+      return hit(`Model Garden에서 '${model}' 모델을 아직 사용 설정하지 않았어요. 모델 카드에서 '사용 설정'(약관 동의)을 눌러 주세요.`, [L.modelGarden]);
+    }
+    if (status === 403 || /permission_denied|iam_permission_denied|aiplatform\.endpoints\.predict|caller does not have permission/.test(lower)) {
+      return hit("서비스 계정에 권한이 없어요. IAM에서 이 서비스 계정에 'Vertex AI 사용자'(roles/aiplatform.user) 역할을 주세요. 다른 프로젝트의 키라면 프로젝트 ID 칸도 확인해 주세요.", [L.iam]);
+    }
+    if (status === 401 || /unauthenticated|invalid authentication|request had invalid authentication/.test(lower)) {
+      return hit("인증이 거부됐어요. 토큰이 만료됐거나 키가 잘못됐어요 — ya29 토큰이면 새로 받고, JSON 키면 다시 불러와 주세요.", [L.serviceAccounts]);
+    }
+    if (status === 404 || /not_found|was not found|is not found|not supported in (?:this )?(?:location|region)|unsupported location/.test(lower)) {
+      return hit(`'${region}' 리전에서 '${model}' 모델을 찾지 못했어요. 모델 ID 철자(Claude는 Model Garden에 적힌 '@날짜'까지), 모델이 지원하는 리전, Model Garden 사용 설정을 확인해 주세요.`, [L.modelGarden]);
+    }
+    if (status === 429 || /resource_exhausted|quota/.test(lower)) {
+      return hit("할당량(분당 요청·토큰)을 넘었어요. 할당량 늘리기를 요청하거나, 다른 프로젝트의 서비스 계정을 키 회전 목록에 추가해 주세요.", [L.quotas]);
+    }
+    if (status === 400 && /location|region/.test(lower)) {
+      return hit(`리전 '${region}'이(가) 이 요청에 맞지 않아요. 모델이 지원하는 리전으로 바꿔 보세요.`, [L.modelGarden]);
+    }
+    return { matched: false, text: `${status ? `HTTP ${status} — ` : ""}${text.slice(0, 240) || "알 수 없는 오류"}`, links: [] };
+  }
+
   // (A) Google Vertex AI: 서비스 계정 JSON 또는 액세스 토큰 → Bearer 토큰 발급·캐시
   //  credential: 키 회전이 고른 자격 증명 — 서비스 계정 JSON 문자열 / "ya29." 액세스 토큰 / 빈 값(기본 JSON 사용)
   //  프로젝트 ID 입력칸이 비어 있으면 각 JSON의 project_id를 따로 쓴다 (프로젝트별 할당량 분산 회전).
@@ -4266,6 +4348,42 @@
     return isVertexEntry(entry) ? getVertexCredentialList(entry) : getAllEntryKeys(entry);
   }
 
+  // 구글 자격 증명이 엉뚱한 플랫폼 칸에 들어간 경우를 알려 준다.
+  //  · Google AI Studio(Gemini API)·Vertex AI Express: API 키만 받는다 → 서비스 계정 JSON·ya29 토큰은 보내지 않고 막는다
+  //  · Vertex AI: API 키를 쓰지 않는다 → ya29 토큰이 아닌 값은 무시된다는 안내만 (요청은 서비스 계정으로 진행)
+  // 반환: { text, blocking } 또는 null
+  function describeMisplacedGoogleCredential(entry) {
+    if (!entry || entry.format === "ollama") return null;
+    const pc = entry.platformConfig || {};
+    let platform = pc.platform || "direct";
+    if (platform === "direct" && String(entry.endpoint || "").toLowerCase().includes("generativelanguage.googleapis.com")) platform = "gemini";
+    if (platform === "vertex") {
+      const stray = parseKeyList(entry.apiKey).filter((k) => !k.startsWith("ya29.") && !isEncryptedSecret(k));
+      return stray.length
+        ? { blocking: false, text: "Vertex AI는 API 키를 쓰지 않아요 — ya29. 토큰이 아닌 값은 무시돼요. AI Studio 키(AIza…)는 'Google AI Studio' 플랫폼에서 써 주세요." }
+        : null;
+    }
+    if (platform !== "gemini" && platform !== "gemini-express") return null;
+    const raw = [entry.apiKey, pc.extraApiKeys]
+      .map((v) => String(v || ""))
+      .filter((v) => !isEncryptedSecret(v))
+      .join("\n");
+    const where = platform === "gemini" ? "Google AI Studio는" : "Vertex AI Express는";
+    if (/[{}]|service_account|PRIVATE KEY|client_email/i.test(raw)) {
+      return { blocking: true, text: `서비스 계정 JSON은 'Google Vertex AI' 플랫폼에서 써 주세요 — ${where} API 키만 받아요.` };
+    }
+    if (parseKeyList(raw).some((k) => k.startsWith("ya29."))) {
+      return { blocking: true, text: `ya29. 액세스 토큰은 'Google Vertex AI' 플랫폼에서 써 주세요 — ${where} API 키만 받아요.` };
+    }
+    return null;
+  }
+
+  function buildCredentialHintHtml(hint) {
+    if (!hint) return "";
+    const color = hint.blocking ? "var(--maru-danger)" : "var(--maru-accent-ink)";
+    return `<div style="font-size:11px;color:${color};margin-top:3px;line-height:1.45;">${hint.blocking ? "⚠️ " : ""}${escapeHtml(hint.text)}</div>`;
+  }
+
   // 키 회전 배지 문구 — Vertex는 서비스 계정(+ya29 토큰) 수, 그 밖은 API 키 수
   function describeRotationCount(entry) {
     const n = getRotationCredentials(entry).length;
@@ -5482,6 +5600,16 @@
     rawText = sanitizeTextForLog(rawText);
     const lower = (rawText || "").toLowerCase();
     const lang = resolveUiLang();
+    // Vertex AI: 원인별로 고칠 곳을 알려 준다 (429·5xx는 아래 공통 안내 — 키 회전·릴레이가 더 맞는 처방)
+    if (lang === "ko" && isVertexEntry(entry) && status !== 429 && !(status >= 500)) {
+      const vpc = entry.platformConfig || {};
+      const d = diagnoseVertexError(status, rawText, {
+        projectId: (vpc.vertexProjectId || "").trim() || parseVertexServiceAccount(vpc.vertexServiceAccountJson).projectId,
+        region: vpc.vertexRegion,
+        modelId: entry.modelId
+      });
+      if (d.matched) return `🔑 [Vertex AI 확인 필요 (${status || "연결"})] [${entry.displayName}] ${d.text} — 마루 설정의 '🔌 연결 시험'으로 계정별로 확인할 수 있어요.`;
+    }
     if (status === 401 || status === 403 || lower.includes("invalid x-api-key") || lower.includes("api_key_invalid")) {
       if (lang === "en") return `🔑 [Auth Check Needed (${status})] Please verify your API key or cloud credentials for [${entry.displayName}].`;
       if (lang === "ja") return `🔑 [認証キー確認 (${status})] [${entry.displayName}] のAPIキーまたはクラウド権限を確認してください。`;
@@ -6293,7 +6421,7 @@
           return {
             success: false,
             content: platform === "vertex"
-              ? `🔑 [${entry.displayName}] Vertex AI 서비스 계정 JSON이 없어요. '${DISPLAY_NAME}' → 모델 조율 → 'Google Vertex AI 연결'에서 키 파일(.json)을 불러와 주세요!`
+              ? `🔑 [${entry.displayName}] Vertex AI 서비스 계정 JSON이 없어요. '${DISPLAY_NAME}' → 모델 조율 → 'Google Vertex AI 연결'에서 키 파일(.json)을 불러와 주세요!${describeMisplacedGoogleCredential(entry) ? " (입력된 AIza… 같은 API 키는 'Google AI Studio' 플랫폼용이에요.)" : ""}`
               : `🔑 [${entry.displayName}] 인증 열쇠가 비어 있어요. 햄버거(≡) 메뉴나 채팅창 메뉴의 '${DISPLAY_NAME}'에서 키를 입력해 주세요!`
           };
         }
@@ -6305,6 +6433,11 @@
           success: false,
           content: `[마루 프로바이더 허브] 🔒 보안 금고가 잠겨 있어요! '${DISPLAY_NAME}' → '2. 캐시 탐정 & 운영 도구' 탭에서 금고 암호를 입력해 잠금을 풀어 주세요.`
         };
+      }
+      // AI Studio·Vertex Express에 서비스 계정 JSON·ya29 토큰을 넣은 경우: 엉터리 키로 보내지 말고 바로 알려 준다
+      const misplacedCred = describeMisplacedGoogleCredential(entry);
+      if (misplacedCred?.blocking) {
+        return { success: false, content: `🔑 [${entry.displayName}] ${misplacedCred.text}` };
       }
       const eff = resolveEffectiveParams(arg, entry);
       const entrySupportsPrefill = canUseAssistantPrefill(entry, eff);
@@ -7499,6 +7632,7 @@
 
   function openProfileModal(profile, existingEntry = null) {
     vertexCredNotice = null;
+    vertexTestState = { running: false, results: [] };
     const baseProfile = profile || DEFAULT_MODEL_PROFILE;
     const baseModelKey = existingEntry?.catalogKey || baseProfile.presetModelKey;
     const cat = MODEL_CATALOG[baseModelKey] || MODEL_CATALOG["claude-sonnet-4-6"];
@@ -7571,7 +7705,7 @@
     { id: "dark", label: "다크", swatch: ["#12151B", "#F0A35E"] },
     { id: "pastel", label: "파스텔", swatch: ["#F7F4FB", "#8B5CC7"] }
   ];
-  const UI_STYLE_VERSION = "0.2.13-themes";
+  const UI_STYLE_VERSION = "0.2.13-gcp";
 
   function resolveUiTheme(raw = appState?.uiTheme) {
     return UI_THEMES.some((t) => t.id === raw) ? raw : "light";
@@ -7796,6 +7930,8 @@
       .maru-drop-zone { border: 1.5px dashed var(--maru-line-strong); border-radius: 10px; padding: 9px 10px; transition: border-color 0.15s, background 0.15s; }
       .maru-drop-zone.dragover { border-color: var(--maru-accent); background: var(--maru-accent-wash); }
       .maru-notice { font-size: 11.5px; font-weight: 700; margin-top: 7px; }
+      .maru-link-chip { display: inline-flex; align-items: center; gap: 3px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--maru-line-strong); background: var(--maru-surface); color: var(--maru-accent-ink); font-size: 11.5px; font-weight: 700; text-decoration: none; white-space: nowrap; }
+      .maru-link-chip:hover { background: var(--maru-accent-wash); border-color: var(--maru-accent-line); }
       .maru-notice.ok { color: var(--maru-ok); }
       .maru-notice.error { color: var(--maru-danger); }
       .maru-notice.info { color: var(--maru-info); }
@@ -7990,7 +8126,7 @@
     // 3. Google Gemini (Direct / Vertex Gemini / Gemini Express)
     if (platform === "gemini" || fmt === "gemini" || platform === "gemini-express" || (platform === "vertex" && fmt === "gemini")) {
       return {
-        providerLabel: platform === "vertex" ? "Google Vertex AI (Gemini)" : platform === "gemini-express" ? "Gemini Express" : "Google Gemini",
+        providerLabel: platform === "vertex" ? "Google Vertex AI (Gemini)" : platform === "gemini-express" ? "Vertex AI Express (Gemini)" : "Google AI Studio (Gemini)",
         supportedParams: ["temperature", "topP", "topK", "presencePenalty", "frequencyPenalty", "stopSequences", "seed"],
         tempMax: 2.0,
         verbositySupported: false,
@@ -8913,14 +9049,14 @@
     { id: "anthropic", label: "🟠 Anthropic 공식 직결 API (Claude)" },
     { id: "openai", label: "🟢 OpenAI 공식 직결 API (Chat Completions)" },
     { id: "responses", label: "⚡ OpenAI Responses API (/v1/responses · 끊김복구)" },
-    { id: "gemini", label: "🔵 Google Gemini 공식 직결 API" },
+    { id: "gemini", label: "🔵 Google AI Studio (Gemini API · API 키)" },
     { id: "openrouter", label: "🔀 OpenRouter 통합 게이트웨이" },
     { id: "ollama-cloud", label: "☁️ Ollama Cloud (ollama.com)" },
     { id: "nanogpt", label: "✨ NanoGPT 구독제 전용 (api.nano-gpt.com · 추가과금 없음)" },
     { id: "copilot", label: "🐙 GitHub Copilot (8자리 코드 로그인)" },
     { id: "vertex", label: "☁️ Google Vertex AI (서비스 계정 JSON)" },
     { id: "bedrock", label: "🟠 AWS Bedrock (IAM SigV4 / EventStream)" },
-    { id: "gemini-express", label: "⚡ Gemini Express Mode" },
+    { id: "gemini-express", label: "⚡ Vertex AI Express Mode (API 키)" },
     { id: "novelai", label: "✒️ NovelAI 호환" },
     { id: "ollama", label: "🏠 로컬 Ollama Native (/api/chat)" },
     ...Object.values(DIRECT_LLM_PROVIDERS).map((p) => ({ id: p.id, label: p.label }))
@@ -9000,10 +9136,10 @@
       { id: "openai.gpt-5.6-luna", name: "Bedrock GPT-5.6 Luna", owner: "AWS Bedrock", badge: "5.6 경량·OpenAI호환", context: "1.05M", format: "openai", flagCardId: "director-whisper", flags: [6, 5, 8, 0], params: { maxTokens: 8192, reasoningEffort: "low" } }
     ],
     "gemini-express": [
-      { id: "gemini-4-carbon", name: "Gemini 4 Carbon Express", owner: "Gemini Express", badge: "최상위·API키 직결", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-neon", name: "Gemini 4 Neon Express", owner: "Gemini Express", badge: "고속 프론티어", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
-      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen Express", owner: "Gemini Express", badge: "초장문 출력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 32768, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
-      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite Express", owner: "Gemini Express", badge: "초고속 응답", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
+      { id: "gemini-4-carbon", name: "Gemini 4 Carbon Express", owner: "Vertex AI Express", badge: "최상위·API키 직결", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "gemini-4-neon", name: "Gemini 4 Neon Express", owner: "Vertex AI Express", badge: "고속 프론티어", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
+      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen Express", owner: "Vertex AI Express", badge: "초장문 출력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 32768, thinkingBudget: 2048, reasoningTag: "Thoughts" } },
+      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite Express", owner: "Vertex AI Express", badge: "초고속 응답", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: [7, 5, 8, 9, 0], params: { temperature: 0.88, topP: 0.93, topK: 40, maxTokens: 8192, thinkingBudget: 0, reasoningTag: "Thoughts" } }
     ],
     novelai: [
       { id: "glm-4-6", name: "NovelAI GLM-4.6", owner: "NovelAI", badge: "OpenAI 채팅 호환·주력", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 1.0, topP: 0.92, minP: 0.05, repetitionPenalty: 1.05, maxTokens: 2048 } },
@@ -9374,7 +9510,7 @@
           return {
             id: cleanId,
             name: m.displayName || cleanId,
-            owner: "Google Gemini",
+            owner: "Google AI Studio",
             context: ctx,
             badge: "공식 API",
             desc: (m.description || "").slice(0, 72) || "Google Gemini 모델"
@@ -9495,6 +9631,104 @@
     "asia-southeast1", "australia-southeast1"
   ];
   let vertexCredNotice = null; // { scope: "primary" | "pool", tone: "ok" | "error" | "info", text }
+
+  let vertexTestState = { running: false, results: [] }; // 🔌 연결 시험 결과 — [{ label, ok, text, links }]
+
+  // 🔌 연결 시험: 회전 목록의 계정마다 실제와 같은 경로로 아주 짧은 요청을 1번 보내고, 실패하면 원인과 고칠 곳을 알려 준다.
+  //  응답 머리(상태 코드)만 확인하고 본문은 바로 끊는다 — 서버 캐시·웹 검색·도구는 끈 채로 보낸다.
+  async function runVertexConnectionTest(draft) {
+    const testEntry = ensureEntryShape(JSON.parse(JSON.stringify(draft)));
+    const pc = testEntry.platformConfig;
+    pc.geminiServerCache = false;
+    pc.enableWebSearch = false;
+    pc.enableBuiltinTools = false;
+    pc.enableMcpTools = false;
+    testEntry.autoCache = false;
+    const primary = parseVertexServiceAccount(pc.vertexServiceAccountJson);
+    const fail = (label, text, links = []) => [{ label, ok: false, text, links }];
+    const creds = getVertexCredentialList(testEntry).slice(0, 8);
+    if (!creds.length) return fail("기본 계정", "서비스 계정 JSON을 먼저 불러와 주세요.", [buildGcpConsoleLinks("").cloudShell]);
+    if (!String(testEntry.modelId || "").trim()) return fail("모델", "모델 ID를 먼저 입력하거나 프리셋 카드를 골라 주세요.");
+    const eff = resolveEffectiveParams({}, testEntry);
+    const norm = { systemText: "", messages: [{ role: "user", content: "Reply with OK." }] };
+    const cachePlan = { cacheSystem: false, messageBreakpointIndices: new Set() };
+    const out = [];
+    for (const cred of creds) {
+      const info = cred.startsWith("{") ? parseVertexServiceAccount(cred) : null;
+      const label = info?.ok ? info.clientEmail : cred.startsWith("ya29.") ? "액세스 토큰 (ya29.)" : "기본 계정";
+      const projectId = (pc.vertexProjectId || "").trim() || (info?.ok ? info.projectId : "") || (primary.ok ? primary.projectId : "");
+      const diagCtx = { projectId, region: pc.vertexRegion, modelId: testEntry.modelId };
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 30000);
+      try {
+        const { res } = await executeSingleTurnRequest({ entry: testEntry, activeKey: cred, norm, eff, cachePlan, clientTools: [], signal: ctl.signal });
+        if (res.ok) {
+          try { await res.body?.cancel?.(); } catch {}
+          out.push({ label, ok: true, text: `연결됨 — 프로젝트 ${projectId || "?"} · 리전 ${normalizeVertexRegion(pc.vertexRegion)} · 모델 ${testEntry.modelId}`, links: [] });
+        } else {
+          const body = await RisuBridge.safeReadResponseText(res);
+          const d = diagnoseVertexError(res.status, body, diagCtx);
+          out.push({ label, ok: false, text: d.text, links: d.links });
+        }
+      } catch (err) {
+        const d = diagnoseVertexError(0, `${err?.name || ""} ${err?.message || err}`.trim(), diagCtx);
+        out.push({ label, ok: false, text: d.text, links: d.links });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return out;
+  }
+
+  function buildGcpLinkChipsHtml(links) {
+    return (links || [])
+      .filter(Boolean)
+      .map((l) => `<a class="maru-link-chip" href="${escapeHtml(l.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(l.label)} ↗</a>`)
+      .join("");
+  }
+
+  function buildVertexConsoleLinksInnerHtml(projectId) {
+    const L = buildGcpConsoleLinks(projectId);
+    return `<span style="font-size:11px;color:var(--maru-muted);font-weight:700;">GCP 콘솔${projectId ? ` · ${escapeHtml(projectId)}` : ""}</span>${buildGcpLinkChipsHtml([L.enableApi, L.iam, L.modelGarden, L.quotas])}`;
+  }
+
+  function buildVertexTestResultHtml() {
+    if (vertexTestState.running) {
+      return `<div class="maru-notice info" role="status">⏳ 계정마다 짧은 요청을 보내 확인하는 중이에요…</div>`;
+    }
+    if (!vertexTestState.results.length) return "";
+    return vertexTestState.results.map((r) => `
+      <div class="maru-sa-row" style="align-items:flex-start;">
+        <span style="font-size:13px;">${r.ok ? "✅" : "❌"}</span>
+        <div class="maru-sa-main">
+          <div class="maru-sa-email">${escapeHtml(r.label)}</div>
+          <div style="font-size:11.5px;line-height:1.5;color:${r.ok ? "var(--maru-ok)" : "var(--maru-danger)"};margin-top:2px;">${escapeHtml(r.text)}</div>
+          ${r.links?.length ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:5px;">${buildGcpLinkChipsHtml(r.links)}</div>` : ""}
+        </div>
+      </div>
+    `).join("");
+  }
+
+  // 처음 쓰는 사람용: Cloud Shell에 붙여 넣을 명령 + 콘솔 바로 가기
+  function buildVertexSetupGuideHtml(rawPrimary, projectId) {
+    const L = buildGcpConsoleLinks(projectId);
+    const hasKey = Boolean(String(rawPrimary || "").trim());
+    return `
+      <details data-maru-key="vertex-setup-${hasKey ? "set" : "empty"}" ${hasKey ? "" : "open"} style="margin-top:8px;">
+        <summary style="cursor:pointer;font-size:11.5px;font-weight:700;color:var(--maru-ink-2);">☁️ 키 파일이 없다면 — Cloud Shell로 한 번에 만들기</summary>
+        <ol style="margin:6px 0 0;padding-left:18px;font-size:11.5px;color:var(--maru-ink-3);line-height:1.6;">
+          <li>${buildGcpLinkChipsHtml([L.cloudShell])} — 위쪽에서 쓸 프로젝트를 고른 뒤 터미널을 열어요.</li>
+          <li>아래 명령을 복사해 붙여 넣고 Enter. (API 사용 설정 → 서비스 계정 → 'Vertex AI 사용자' 역할 → JSON 키 내려받기)</li>
+          <li>내려받은 <span class="maru-mono">maru-vertex-프로젝트.json</span>을 위 '📂 JSON 키 파일 불러오기'로 넣어요.</li>
+        </ol>
+        <textarea class="maru-textarea" id="maru-vertex-setup-script" rows="5" readonly spellcheck="false" style="margin-top:6px;font-family:var(--maru-mono);font-size:10.5px;">${escapeHtml(buildVertexSetupScript())}</textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:5px;">
+          <span style="font-size:11px;color:var(--maru-muted);">Claude는 Model Garden에서 모델별 '사용 설정'(약관 동의)을 한 번 더 해 주세요.</span>
+          <button type="button" class="maru-btn-soft" id="maru-vertex-script-copy">명령 복사</button>
+        </div>
+      </details>
+    `;
+  }
 
   function buildVertexNoticeHtml(scope) {
     if (!vertexCredNotice || vertexCredNotice.scope !== scope) return "";
@@ -9617,6 +9851,7 @@
     const rawPrimary = String(pc.vertexServiceAccountJson || "");
     const locked = isEncryptedSecret(rawPrimary);
     const primary = parseVertexServiceAccount(rawPrimary);
+    const projectForLinks = (pc.vertexProjectId || "").trim() || (primary.ok ? primary.projectId : "");
     return `
       <div class="maru-drop-zone" data-vertex-drop="primary" style="margin-top:10px;background:var(--maru-wash);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
@@ -9629,6 +9864,7 @@
         </div>
         <div id="maru-vertex-primary-status">${buildVertexPrimaryStatusHtml(rawPrimary)}</div>
         ${buildVertexNoticeHtml("primary")}
+        ${locked ? "" : buildVertexSetupGuideHtml(rawPrimary, projectForLinks)}
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:9px;">
           <div>
             <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">프로젝트 ID <span style="font-weight:500;">(비우면 계정마다 JSON의 project_id)</span></div>
@@ -9648,6 +9884,13 @@
           요청 주소: <span class="maru-mono" id="maru-vertex-url-text" style="color:var(--maru-ink-2);">${escapeHtml(buildVertexRequestUrlText(pc))}</span><br>
           Vertex AI(aiplatform.googleapis.com) 전용으로 고정 — Google AI Studio(generativelanguage) 주소로는 보내지 않아요.
         </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:9px;padding-top:9px;border-top:1px solid var(--maru-line);">
+          <div id="maru-vertex-console-links" style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            ${buildVertexConsoleLinksInnerHtml(projectForLinks)}
+          </div>
+          <button type="button" class="maru-btn-soft" id="maru-vertex-test-btn" ${locked || vertexTestState.running ? "disabled" : ""} title="회전 목록의 계정마다 아주 짧은 요청을 1번 보내 확인해요">${vertexTestState.running ? "⏳ 시험 중…" : "🔌 연결 시험"}</button>
+        </div>
+        <div id="maru-vertex-test-result">${buildVertexTestResultHtml()}</div>
       </div>
     `;
   }
@@ -10549,7 +10792,7 @@
                 // Vertex는 API 키 대신 서비스 계정 JSON으로 인증하고, 주소는 Vertex AI 전용으로 고정된다.
                 // 키 회전 상자는 하나만 두고, 플랫폼이 Vertex면 내용만 서비스 계정 회전으로 바뀐다.
                 const isVertexDraft = isVertexEntry(activeDraft);
-                const strayKey = isVertexDraft && parseKeyList(activeDraft.apiKey).some((k) => !k.startsWith("ya29."));
+                const credHint = describeMisplacedGoogleCredential(activeDraft);
                 const rotationOpen = isVertexDraft
                   ? parseVertexServiceAccountPool(pc.vertexExtraServiceAccountsJson).length > 0
                   : Boolean((pc.extraApiKeys || "").trim());
@@ -10558,7 +10801,7 @@
                 <div>
                   <div style="font-size:11.8px;color:var(--maru-muted);margin-bottom:3px;font-weight:700;">${isVertexDraft ? "액세스 토큰 (선택 · ya29.)" : "기본 API 키"}</div>
                   <input type="password" class="maru-input" id="maru-api-key" autocomplete="off" placeholder="${isVertexDraft ? "서비스 계정 JSON을 쓰면 비워 두세요 (여러 개는 쉼표로)" : "sk-... (로컬 Ollama 사용 시 비워두기)"}" value="${escapeHtml(activeDraft.apiKey)}" />
-                  ${strayKey ? `<div style="font-size:11px;color:var(--maru-accent-ink);margin-top:3px;">Vertex AI는 API 키를 쓰지 않아요 — ya29. 토큰이 아닌 값은 무시돼요.</div>` : ""}
+                  <div id="maru-api-key-hint">${buildCredentialHintHtml(credHint)}</div>
                 </div>
                 <div>
                   <div style="font-size:11.8px;color:var(--maru-muted);margin-bottom:3px;font-weight:700;">${isVertexDraft ? "연결 주소 (Vertex AI 전용 · 리전에 맞춰 자동 고정)" : "연결 주소 (플랫폼별 자동 설정)"}</div>
@@ -11866,6 +12109,7 @@
       const hadImage = activeDraft.flags.includes(LLM_FLAGS.hasImageInput);
       activeDraft.platformConfig.platform = nextPlat;
       vertexCredNotice = null;
+      if (!vertexTestState.running) vertexTestState = { running: false, results: [] };
       const autoCfg = resolveAutoEndpointForPlatform(nextPlat, activeDraft);
       activeDraft.endpoint = autoCfg.endpoint;
       activeDraft.format = autoCfg.format;
@@ -12117,6 +12361,8 @@
       syncDraftInputs(root);
       const badge = root.querySelector("#maru-key-count-badge");
       if (badge && activeDraft) badge.textContent = describeRotationCount(activeDraft);
+      const hintBox = root.querySelector("#maru-api-key-hint");
+      if (hintBox && activeDraft) hintBox.innerHTML = buildCredentialHintHtml(describeMisplacedGoogleCredential(activeDraft));
     };
     root.querySelector("#maru-api-key")?.addEventListener("input", refreshKeyCountBadge);
     root.querySelector("#maru-extra-keys")?.addEventListener("input", refreshKeyCountBadge);
@@ -12254,11 +12500,45 @@
       if (poolPrimary) poolPrimary.innerHTML = buildVertexPoolPrimaryRowHtml(primary);
       const projectInput = root.querySelector("#maru-vertex-project");
       if (projectInput) projectInput.placeholder = primary.ok && primary.projectId ? `자동: ${primary.projectId}` : "JSON에서 자동 인식";
+      const linksBox = root.querySelector("#maru-vertex-console-links");
+      if (linksBox) linksBox.innerHTML = buildVertexConsoleLinksInnerHtml((pc.vertexProjectId || "").trim() || (primary.ok ? primary.projectId : ""));
       const badge = root.querySelector("#maru-key-count-badge");
       if (badge) badge.textContent = describeRotationCount(activeDraft);
     };
     ["#maru-vertex-region", "#maru-vertex-project", "#maru-vertex-json"].forEach((sel) => {
       root.querySelector(sel)?.addEventListener("input", refreshVertexPreview);
+    });
+    // 🔌 연결 시험 — 끝나면 결과를 그 자리에 그린다 (그 사이 다른 모델 창으로 바뀌었으면 버림)
+    root.querySelector("#maru-vertex-test-btn")?.addEventListener("click", async () => {
+      syncDraftInputs(root);
+      if (!isVertexEntry(activeDraft) || vertexTestState.running) return;
+      const draftRef = activeDraft;
+      vertexTestState = { running: true, results: [] };
+      renderUi();
+      let results;
+      try {
+        results = await runVertexConnectionTest(draftRef);
+      } catch (err) {
+        results = [{ label: "연결 시험", ok: false, text: String(err?.message || err), links: [] }];
+      }
+      vertexTestState = { running: false, results: activeDraft === draftRef ? results : [] };
+      renderUi();
+    });
+    root.querySelector("#maru-vertex-script-copy")?.addEventListener("click", async (ev) => {
+      const btn = ev.currentTarget;
+      const box = root.querySelector("#maru-vertex-setup-script");
+      let ok = false;
+      try {
+        await navigator.clipboard.writeText(buildVertexSetupScript());
+        ok = true;
+      } catch {}
+      if (!ok && box) {
+        box.focus();
+        box.select();
+        try { ok = box.ownerDocument.execCommand("copy"); } catch {}
+      }
+      btn.textContent = ok ? "복사됨 ✓" : "상자 안 글을 직접 복사해 주세요";
+      setTimeout(() => { if (btn.isConnected) btn.textContent = "명령 복사"; }, 1800);
     });
 
     const refreshRelayFlow = () => {
