@@ -919,6 +919,7 @@
     cacheTtl,
     pc,
     pricingSchedule,
+    serviceTier,
     inputTokens,
     cachedReadTokens,
     cacheWriteTokens,
@@ -926,6 +927,16 @@
     reportedCostUsd
   }) {
     const pricing = lookupModelPricing(modelId, format, platform, cacheTtl, pc, pricingSchedule);
+    const effectiveTier = serviceTier || pc?.serviceTier || "auto";
+    const tierInfo = (!pricing.isFreeLocal && pc?.pricingMode !== "custom" && typeof getServiceTierPricingMultiplier === "function")
+      ? getServiceTierPricingMultiplier(effectiveTier, platform, format)
+      : { mult: 1.0, label: "", appliedTier: typeof normalizeReportedServiceTier === "function" ? (normalizeReportedServiceTier(effectiveTier) || "auto") : String(effectiveTier || "auto") };
+    const mult = tierInfo.mult;
+    const effInputPerM = pricing.inputPerM * mult;
+    const effOutputPerM = pricing.outputPerM * mult;
+    const effCacheReadPerM = pricing.cacheReadPerM * mult;
+    const effCacheWritePerM = pricing.cacheWritePerM * mult;
+
     const totalIn = Math.max(0, Number(inputTokens) || 0);
     const cacheRead = Math.min(totalIn, Math.max(0, Number(cachedReadTokens) || 0));
     const cacheWrite = Math.min(Math.max(0, totalIn - cacheRead), Math.max(0, Number(cacheWriteTokens) || 0));
@@ -933,25 +944,31 @@
     const totalOut = Math.max(0, Number(outputTokens) || 0);
 
     const baselineUsd = (totalIn * pricing.inputPerM + totalOut * pricing.outputPerM) / 1e6;
-    const readSavedUsd = (cacheRead * Math.max(0, pricing.inputPerM - pricing.cacheReadPerM)) / 1e6;
-    const writeExtraUsd = (cacheWrite * Math.max(0, pricing.cacheWritePerM - pricing.inputPerM)) / 1e6;
+    const readSavedUsd = (cacheRead * Math.max(0, effInputPerM - effCacheReadPerM)) / 1e6;
+    const writeExtraUsd = (cacheWrite * Math.max(0, effCacheWritePerM - effInputPerM)) / 1e6;
     const calcActualUsd =
-      (uncachedIn * pricing.inputPerM +
-        cacheRead * pricing.cacheReadPerM +
-        cacheWrite * pricing.cacheWritePerM +
-        totalOut * pricing.outputPerM) / 1e6;
+      (uncachedIn * effInputPerM +
+        cacheRead * effCacheReadPerM +
+        cacheWrite * effCacheWritePerM +
+        totalOut * effOutputPerM) / 1e6;
 
     const hasReported = typeof reportedCostUsd === "number" && Number.isFinite(reportedCostUsd) && reportedCostUsd >= 0;
     const actualUsd = hasReported ? reportedCostUsd : calcActualUsd;
-    const netSavedUsd = hasReported ? (baselineUsd - actualUsd) : (readSavedUsd - writeExtraUsd);
+    const netSavedUsd = (hasReported || Math.abs(mult - 1.0) > 1e-9)
+      ? (baselineUsd - actualUsd)
+      : (readSavedUsd - writeExtraUsd);
     const savedPct = baselineUsd > 0 ? Math.round((netSavedUsd / baselineUsd) * 1000) / 10 : 0;
     const hitPct = totalIn > 0 ? Math.round((cacheRead / totalIn) * 1000) / 10 : 0;
+    const baseSource = tierInfo.label && !hasReported ? `${pricing.source} · ${tierInfo.label}` : pricing.source;
 
     return {
-      pricingSource: hasReported ? `실제 청구 보고값 (${pricing.source})` : pricing.source,
+      pricingSource: hasReported ? `실제 청구 보고값 (${pricing.source})` : baseSource,
       isSubscription: Boolean(pricing.isSubscription),
       isFreeLocal: Boolean(pricing.isFreeLocal),
       hasReportedCost: hasReported,
+      tierMultiplier: mult,
+      tierLabel: tierInfo.label,
+      effectiveServiceTier: tierInfo.appliedTier,
       totalIn,
       uncachedIn,
       cacheRead,
@@ -965,10 +982,10 @@
       netSavedUsd,
       savedPct,
       unitPrices: {
-        inputPerM: pricing.inputPerM,
-        cacheReadPerM: pricing.cacheReadPerM,
-        cacheWritePerM: pricing.cacheWritePerM,
-        outputPerM: pricing.outputPerM
+        inputPerM: effInputPerM,
+        cacheReadPerM: effCacheReadPerM,
+        cacheWritePerM: effCacheWritePerM,
+        outputPerM: effOutputPerM
       }
     };
   }
@@ -1025,6 +1042,7 @@
     modelId: "",
     modeLabel: "",
     serviceTier: "",
+    actualServiceTier: "",
     stage: "",
     progressPct: 12,
     startedAt: 0,
@@ -1158,6 +1176,7 @@
       cacheTtl: liveDash.cacheTtl,
       pc: liveDash.pcRef,
       pricingSchedule: liveDash.pricingSchedule,
+      serviceTier: liveDash.actualServiceTier || liveDash.serviceTier,
       inputTokens: inTok,
       cachedReadTokens: liveDash.cachedReadTokens,
       cacheWriteTokens: liveDash.cacheWriteTokens,
@@ -1217,6 +1236,14 @@
   }
 
   function buildDashboardDetailHtml(m) {
+    const dispActualTier = String(liveDash.actualServiceTier || "").toLowerCase();
+    const dispReqTier = String(liveDash.serviceTier || "auto").toLowerCase();
+    const tierBadgeText = dispActualTier && dispReqTier !== "auto" && dispActualTier !== dispReqTier
+      ? `${dispReqTier.toUpperCase()}→${dispActualTier.toUpperCase()}`
+      : (dispActualTier || dispReqTier);
+    const tierBadgeHtml = tierBadgeText && tierBadgeText !== "auto" && tierBadgeText !== "default" && tierBadgeText !== "standard"
+      ? " · " + escapeHtml(tierBadgeText.toUpperCase())
+      : "";
     return `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;font-size:11px;color:#D9CCBE;pointer-events:none;">
         <span style="font-family:'IBM Plex Mono','JetBrains Mono',D2Coding,ui-monospace,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml((liveDash.platform || "api").toUpperCase())} · ${escapeHtml(liveDash.modelId || "-")}</span>
@@ -1225,7 +1252,7 @@
       <div style="background:rgba(255,255,255,0.06);border-radius:8px;padding:6px 8px;margin-bottom:7px;pointer-events:none;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.2px;font-weight:700;color:#FBF6EF;">
           <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(liveDash.stage || tUi("stageSend"))}</span>
-          <span style="flex-shrink:0;font-size:10.5px;color:#BFB0A1;">${escapeHtml(liveDash.modeLabel || tUi("modeStream"))}${liveDash.serviceTier && liveDash.serviceTier !== "auto" ? " · " + escapeHtml(liveDash.serviceTier.toUpperCase()) : ""}</span>
+          <span style="flex-shrink:0;font-size:10.5px;color:#BFB0A1;">${escapeHtml(liveDash.modeLabel || tUi("modeStream"))}${tierBadgeHtml}</span>
         </div>
         ${liveDash.errorText ? `<div style="margin-top:4px;font-size:10.8px;color:#F4B4A8;line-height:1.35;word-break:break-word;">${escapeHtml(liveDash.errorText)}</div>` : ""}
       </div>
@@ -1507,6 +1534,7 @@
       modelId: modelId || "-",
       modeLabel: modeLabel || tUi("modeStream"),
       serviceTier: serviceTier || "auto",
+      actualServiceTier: "",
       stage: tUi("stageSend"),
       progressPct: 18,
       startedAt: Date.now(),
@@ -1539,13 +1567,14 @@
     scheduleLiveDashboardRender(force);
   }
 
-  function finishLiveDashboard({ inputTokens, outputTokens, cachedReadTokens, cacheWriteTokens, reportedCostUsd, charCount, autoHideMs = 8000 } = {}) {
+  function finishLiveDashboard({ inputTokens, outputTokens, cachedReadTokens, cacheWriteTokens, reportedCostUsd, actualServiceTier, charCount, autoHideMs = 8000 } = {}) {
     if (!appState.liveHudEnabled) return;
     stopDashTicker();
     const finalIn = Number(inputTokens) > 0 ? Number(inputTokens) : liveDash.estInputTokens;
     const finalOut = Number(outputTokens) > 0 ? Number(outputTokens) : Math.max(0, liveDash.estOutputTokens || 0);
     const finalCached = Number(cachedReadTokens) || liveDash.cachedReadTokens || 0;
     const finalWrite = Number(cacheWriteTokens) || liveDash.cacheWriteTokens || 0;
+    if (actualServiceTier) liveDash.actualServiceTier = actualServiceTier;
     const receipt = computeDiscountReceipt({
       modelId: liveDash.modelId,
       format: liveDash.format,
@@ -1553,6 +1582,7 @@
       cacheTtl: liveDash.cacheTtl,
       pc: liveDash.pcRef,
       pricingSchedule: liveDash.pricingSchedule,
+      serviceTier: liveDash.actualServiceTier || liveDash.serviceTier,
       inputTokens: finalIn,
       cachedReadTokens: finalCached,
       cacheWriteTokens: finalWrite,
@@ -2497,29 +2527,159 @@
     return { headers, apiBase: prof.apiBase };
   }
 
-  // (D) 서비스 티어 ("좌석 등급") 헤더 및 바디 매핑
-  function applyServiceTierToRequest(tier, platform, format, headers, bodyObj) {
-    if (!tier || tier === "auto") return;
-    if (platform === "vertex") {
-      if (tier === "priority" || tier === "flex") {
-        headers["X-Vertex-AI-LLM-Shared-Request-Type"] = tier;
+  // (D) 서비스 티어 ("좌석 등급") 지원 판별 · 정규화 · 단가 배율 · 헤더/바디 매핑
+  const SERVICE_TIER_META = {
+    auto: { label: "일반석 (기본 요금·표준 속도)", shortLabel: "일반석" },
+    priority: { label: "급행 특실 (Priority · 우선 처리·할증)", shortLabel: "급행" },
+    flex: { label: "여유 알뜰석 (Flex · 지연 허용·할인)", shortLabel: "알뜰석" },
+    standard_only: { label: "정가 안전석 (Standard Only · 우선 과금 차단)", shortLabel: "정가석" }
+  };
+
+  function getServiceTierCapabilities(platform, format, url = "") {
+    const rawPlat = String(platform || "direct").toLowerCase().trim();
+    const fmt = String(format || "openai").toLowerCase().trim();
+    const ep = String(url || "").toLowerCase().trim();
+
+    if (rawPlat === "gemini-express") {
+      return {
+        supported: true,
+        mode: "vertex-header",
+        tiers: ["auto", "priority", "flex"],
+        note: "Vertex AI Express: 급행(Priority · ~1.8배) / 알뜰석(Flex · 50% 할인) 헤더 적용"
+      };
+    }
+    if (rawPlat === "vertex" || (rawPlat === "direct" && ep.includes("aiplatform.googleapis.com"))) {
+      if (fmt === "gemini" || ep.includes("/publishers/google/")) {
+        return {
+          supported: true,
+          mode: "vertex-header",
+          tiers: ["auto", "priority", "flex"],
+          note: "Vertex AI Gemini PayGo: 급행(Priority · ~1.8배) / 알뜰석(Flex · 50% 할인) 헤더 적용"
+        };
       }
-      return;
+      return {
+        supported: false,
+        mode: "none",
+        tiers: ["auto"],
+        note: "Vertex AI의 Claude·OpenAI 호환 엔드포인트는 좌석 등급을 지원하지 않아요."
+      };
     }
-    if (platform === "bedrock") {
-      if (tier === "priority" || tier === "flex") {
-        headers["x-amzn-bedrock-service-tier"] = tier;
+    if (rawPlat === "bedrock" || (rawPlat === "direct" && (ep.includes("bedrock-mantle.") || ep.includes("bedrock-runtime.")))) {
+      if (fmt === "responses" || fmt === "openai" || ep.includes("bedrock-mantle.")) {
+        return {
+          supported: true,
+          mode: "openai-body",
+          tiers: ["auto", "priority", "flex", "standard_only"],
+          note: "AWS Bedrock Mantle: 바디 service_tier(priority · flex · default) 적용"
+        };
       }
-      return;
+      return {
+        supported: true,
+        mode: "bedrock-header",
+        tiers: ["auto", "priority", "flex"],
+        note: "AWS Bedrock: 급행(Priority) / 알뜰석(Flex) 헤더(x-amzn-bedrock-service-tier) 적용"
+      };
     }
-    if (format === "anthropic") {
-      bodyObj.service_tier = tier === "standard_only" ? "standard_only" : "auto";
-      return;
+    if (rawPlat === "gemini" || (rawPlat === "direct" && (ep.includes("generativelanguage.googleapis.com") || (!ep && fmt === "gemini")))) {
+      return {
+        supported: true,
+        mode: "gemini-body",
+        tiers: ["auto", "priority", "flex", "standard_only"],
+        note: "Google AI Studio (Gemini API): 급행(priority · ~1.8배) / 알뜰석(flex · 50% 할인) / 정가 안전석(standard) 지원"
+      };
     }
-    if (format === "openai" || format === "responses" || platform === "responses") {
-      if (tier === "priority" || tier === "flex") bodyObj.service_tier = tier;
-      else if (tier === "standard_only") bodyObj.service_tier = "default";
+    if (rawPlat === "anthropic" || (rawPlat === "direct" && (ep.includes("anthropic.com") || (!ep && fmt === "anthropic")))) {
+      return {
+        supported: true,
+        mode: "anthropic-body",
+        tiers: ["auto", "standard_only"],
+        note: "Anthropic 공식 API는 일반석(auto)과 정가 안전석(standard_only · Priority 용량 차단)만 지원해요."
+      };
     }
+    if (rawPlat === "openai" || rawPlat === "responses" || (rawPlat === "direct" && (ep.includes("api.openai.com") || (!ep && (fmt === "openai" || fmt === "responses"))))) {
+      return {
+        supported: true,
+        mode: "openai-body",
+        tiers: ["auto", "priority", "flex", "standard_only"],
+        note: "OpenAI 공식 API: 급행(priority · 2배) / 알뜰석(flex · 50% 할인) / 정가 안전석(default) 지원"
+      };
+    }
+    return {
+      supported: false,
+      mode: "none",
+      tiers: ["auto"],
+      note: "이 플랫폼은 좌석 등급(Service Tier)을 지원하지 않아 기본값으로 요청돼요."
+    };
+  }
+
+  function normalizeServiceTierForPlatform(tier, platform, format, url = "") {
+    const t = String(tier || "auto").trim();
+    const cap = getServiceTierCapabilities(platform, format, url);
+    return cap.tiers.includes(t) ? t : "auto";
+  }
+
+  function normalizeReportedServiceTier(raw) {
+    if (typeof raw !== "string") return "";
+    const s = raw.trim().toLowerCase();
+    if (!s) return "";
+    if (s === "fast") return "priority";
+    return s;
+  }
+
+  function getServiceTierPricingMultiplier(serviceTier, platform, format, url = "") {
+    const raw = normalizeReportedServiceTier(serviceTier);
+    if (!raw || raw === "auto" || raw === "default" || raw === "standard" || raw === "standard_only") {
+      return { mult: 1.0, label: "", appliedTier: raw || "auto" };
+    }
+    const cap = getServiceTierCapabilities(platform, format, url);
+    if (!cap.supported) return { mult: 1.0, label: "", appliedTier: raw };
+    if (raw === "flex" && cap.tiers.includes("flex")) {
+      return { mult: 0.5, label: "Flex 0.5×", appliedTier: "flex" };
+    }
+    if (raw === "priority" && cap.tiers.includes("priority")) {
+      if (cap.mode === "vertex-header" || cap.mode === "gemini-body") {
+        return { mult: 1.8, label: "Priority ~1.8×", appliedTier: "priority" };
+      }
+      if (cap.mode === "bedrock-header") {
+        return { mult: 1.75, label: "Priority ~1.75×", appliedTier: "priority" };
+      }
+      return { mult: 2.0, label: "Priority ~2×", appliedTier: "priority" };
+    }
+    return { mult: 1.0, label: "", appliedTier: raw };
+  }
+
+  function applyServiceTierToRequest(tier, platform, format, headers, bodyObj, url = "") {
+    if (!tier || tier === "auto") return { applied: false, mode: "none", wireValue: "" };
+    const cap = getServiceTierCapabilities(platform, format, url);
+    if (!cap.supported || !cap.tiers.includes(tier)) {
+      return { applied: false, mode: cap.mode, wireValue: "" };
+    }
+    if (cap.mode === "vertex-header") {
+      headers["X-Vertex-AI-LLM-Shared-Request-Type"] = tier;
+      return { applied: true, mode: cap.mode, wireValue: tier };
+    }
+    if (cap.mode === "bedrock-header") {
+      headers["x-amzn-bedrock-service-tier"] = tier;
+      return { applied: true, mode: cap.mode, wireValue: tier };
+    }
+    if (cap.mode === "gemini-body") {
+      const wireVal = tier === "standard_only" ? "standard" : tier;
+      bodyObj.serviceTier = wireVal;
+      return { applied: true, mode: cap.mode, wireValue: wireVal };
+    }
+    if (cap.mode === "anthropic-body") {
+      if (tier === "standard_only") {
+        bodyObj.service_tier = "standard_only";
+        return { applied: true, mode: cap.mode, wireValue: "standard_only" };
+      }
+      return { applied: false, mode: cap.mode, wireValue: "" };
+    }
+    if (cap.mode === "openai-body") {
+      const wireVal = tier === "standard_only" ? "default" : tier;
+      bodyObj.service_tier = wireVal;
+      return { applied: true, mode: cap.mode, wireValue: wireVal };
+    }
+    return { applied: false, mode: "none", wireValue: "" };
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -3974,6 +4134,12 @@
 
     async function stop() {
       return safeRunAsync("stop", async () => {
+        closeGuidePanel();
+        try {
+          const doc = RisuBridge.getDoc();
+          doc?.getElementById?.("maru-ext-ipc-guide-panel")?.remove?.();
+          doc?.getElementById?.("maru-ext-ipc-guide-backdrop")?.remove?.();
+        } catch {}
         if (maruHubPeers.size > 0) {
           for (const peerName of maruHubPeers.keys()) {
             void postMessage(peerName, { type: "maru-hub-bye", version: "0.3.1" });
@@ -4347,6 +4513,7 @@
               <span>외부 확장 연결 (서드파티 IPC 허용 · maru-hub-ipc)</span>
             </label>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="maru-btn secondary" id="maru-open-ext-ipc-guide-btn" style="min-height:28px;padding:3px 10px;font-size:11.5px;">외부 확장 가이드</button>
               <button type="button" class="maru-btn-soft" id="maru-ext-ipc-refresh" style="min-height:28px;padding:3px 9px;font-size:11.2px;">${externalIpcUiState.loading ? "조회 중..." : "후보 새로고침"}</button>
               <button type="button" class="maru-btn-soft" id="maru-ext-ipc-reapply" style="min-height:28px;padding:3px 9px;font-size:11.2px;">본체 헤더 재적용</button>
             </div>
@@ -4376,6 +4543,9 @@
               <div>2) 채널명 <code>maru-hub-ipc</code> 로 <code>{ p: "maru-hub-ipc", v: 1, type, reqId }</code> 송신</div>
               <div>3) 지원 명령: <code>hello</code>, <code>models:list</code>, <code>models:get</code>, <code>usage:latest</code>, <code>usage:history</code>, <code>aux-start</code>/<code>aux-end</code>, <code>llm:invoke</code></div>
               <div>4) 응답·완료 이벤트(<code>usage:completed</code>) 포함 필드: <code>actualModel</code>(실제 모델명), <code>inputTokens</code>(입력 토큰), <code>cachedTokens</code>/<code>cachedReadTokens</code>(캐시된 토큰), <code>requestedAt</code>/<code>timestamp</code>/<code>isoTime</code>/<code>time</code>(요청을 보낸 시각)</div>
+              <div style="margin-top:6px;">
+                <button type="button" class="maru-btn-soft" id="maru-open-ext-ipc-guide-inline" style="min-height:26px;padding:3px 9px;font-size:11.2px;">자세한 가이드 · AI 레시피 · 스타터 코드 열기 →</button>
+              </div>
             </div>
           </details>
         </div>`;
@@ -4429,6 +4599,479 @@
           </div>
           <div style="display:flex;flex-direction:column;gap:8px;">${rulesHtml}</div>
         </div>`;
+    }
+
+    let extIpcGuidePanelOpen = false;
+
+    const EXT_IPC_PROTOCOL_SPEC_TEXT = [
+      "=== MARU 외부 확장 연결 (maru-hub-ipc) 규격 v1 ===",
+      "",
+      "1. 필수 RisuAI @api 3.0 헤더 선언 (양방향 필수)",
+      "   - 외부 플러그인 상단: //@allowed-ipc maru-provider-hub",
+      "   - 마루 본체 상단: //@allowed-ipc <외부플러그인_//@name>",
+      "   ※ 마루 UI에서 [양방향 강제 패치]를 누르면 양쪽 헤더가 자동 패치·복원됩니다.",
+      "",
+      "2. 채널 & 메시지 Envelope",
+      "   - 채널명: \"maru-hub-ipc\"",
+      "   - 송신 포맷: postPluginChannelMessage(\"maru-provider-hub\", \"maru-hub-ipc\", { p: \"maru-hub-ipc\", v: 1, type, reqId, ... })",
+      "",
+      "3. 지원 명령 (요청 -> 응답 / 푸시)",
+      "   - hello / ping -> hello:ack / pong (연결 확인, 마루 시작 시 maru-hub-hello 푸시)",
+      "   - bye -> 피어 연결 해제 (onUnload 시 호출 권장)",
+      "   - models:list -> models:list:res { ok, models: [...], activeEntryId, count }",
+      "     * 각 모델 항목: entryId, displayName, modelId, format, platform, providerLabel, isLibra, isSpecial, enabled, supportsStreaming, supportsCache, maxContextTokens",
+      "     * 주의: apiKey, serviceAccountJson, oauthTokens, customHeadersJson 등 시크릿은 절대 미노출",
+      "   - models:get { entryId? } -> models:get:res { ok, model }",
+      "   - models:changed (마루 푸시): 모델 추가·수정·삭제·토글 시 자동 전송",
+      "   - usage:latest { entryId? } -> usage:latest:res { ok, usage }",
+      "   - usage:history { limit? (1~50) } -> usage:history:res { ok, items }",
+      "   - usage:completed (마루 푸시): 매 LLM 요청 종료 시 readModels 권한 피어에 브로드캐스트",
+      "   - aux-start { id?, reqId?, task?, label?, targetEntryId?, userKey?, sysKey?, maxTokens?, temp?, forceCompat? } -> aux-start:ack",
+      "   - aux-end { id?, reqId? } -> aux-end:ack (try { ... } finally { aux-end } 권장)",
+      "   - llm:invoke { reqId, entryId?, systemPrompt?, userContent?, promptChat?, messages?, maxTokens?, temperature? } -> llm:invoke:res",
+      "     * invokeLlm 권한 필요 (기본 OFF — 사용자가 마루 UI에서 직접 허용해야 동작)",
+      "",
+      "4. 사용량 텔레메트리 필드 (usage:latest / usage:history / usage:completed / llm:invoke:res)",
+      "   - entryId / displayName / modelId",
+      "   - actualModel : API가 응답한 실제 모델 이름 (미응답 시 modelId 폴백)",
+      "   - inputTokens : 입력 토큰 수",
+      "   - cachedTokens : 캐시 읽기 토큰 수 (cachedReadTokens 호환 별칭)",
+      "   - cachedReadTokens : 캐시 히트(읽기) 토큰",
+      "   - cacheWriteTokens : 캐시 쓰기(생성) 토큰",
+      "   - outputTokens : 출력 토큰 수",
+      "   - requestedAt : 요청을 보낸 시각 (Unix epoch ms)",
+      "   - timestamp : requestedAt 동일 숫자 밀리초 타임스탬프",
+      "   - isoTime : 요청을 보낸 시각 (ISO 8601 문자열)",
+      "   - time : 요청을 보낸 시각 (로컬 시:분:초 표시 문자열)",
+      "",
+      "5. 피어별 권한 플래그",
+      "   - readModels (기본 ON): 모델 목록 조회(models:*) + 사용량 텔레메트리(usage:*)",
+      "   - auxRouting (기본 ON): aux-start/aux-end 기반 보조 요청 모델 라우팅 & 탈옥·포장 우회",
+      "   - invokeLlm (기본 OFF): llm:invoke 직접 호출 권한"
+    ].join("\n");
+
+    const EXT_IPC_STARTER_SNIPPET = [
+      "//@api 3.0",
+      "//@name my_maru_ext",
+      "//@display-name 내 마루 연동 확장",
+      "//@version 0.1.0",
+      "//@allowed-ipc maru-provider-hub",
+      "",
+      "(async () => {",
+      "  const MARU_ID = \"maru-provider-hub\";",
+      "  const CH = \"maru-hub-ipc\";",
+      "  const risu = typeof Risuai !== \"undefined\" ? Risuai : (typeof risuai !== \"undefined\" ? risuai : null);",
+      "  if (!risu?.addPluginChannelListener || !risu?.postPluginChannelMessage) return;",
+      "",
+      "  const pending = new Map();",
+      "  function sendIpc(type, payload = {}) {",
+      "    return risu.postPluginChannelMessage(MARU_ID, CH, { p: CH, v: 1, type, ...payload });",
+      "  }",
+      "  function requestIpc(type, payload = {}, timeoutMs = 8000) {",
+      "    const reqId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;",
+      "    return new Promise((resolve, reject) => {",
+      "      const timer = setTimeout(() => {",
+      "        pending.delete(reqId);",
+      "        reject(new Error(`MARU IPC timeout: ${type}`));",
+      "      }, timeoutMs);",
+      "      pending.set(reqId, (msg) => { clearTimeout(timer); resolve(msg); });",
+      "      void sendIpc(type, { ...payload, reqId });",
+      "    });",
+      "  }",
+      "",
+      "  await risu.addPluginChannelListener(CH, (msg, meta) => {",
+      "    if (!msg || msg.p !== CH) return;",
+      "    if (meta?.sender && meta.sender !== MARU_ID) return;",
+      "    if (msg.reqId && pending.has(msg.reqId)) {",
+      "      const done = pending.get(msg.reqId);",
+      "      pending.delete(msg.reqId);",
+      "      done(msg);",
+      "      return;",
+      "    }",
+      "    if (msg.type === \"maru-hub-hello\") {",
+      "      void sendIpc(\"hello\", { version: \"0.1.0\" });",
+      "    } else if (msg.type === \"models:changed\") {",
+      "      console.log(\"[Ext] MARU 모델 목록 변경:\", msg.models);",
+      "    } else if (msg.type === \"usage:completed\") {",
+      "      const u = msg.usage || msg;",
+      "      console.log(\"[Ext] 요청 완료:\", {",
+      "        actualModel: u.actualModel,",
+      "        inputTokens: u.inputTokens,",
+      "        cachedTokens: u.cachedTokens,",
+      "        outputTokens: u.outputTokens,",
+      "        requestedTime: u.time,",
+      "        requestedAt: u.requestedAt",
+      "      });",
+      "    }",
+      "  });",
+      "",
+      "  void sendIpc(\"hello\", { version: \"0.1.0\" });",
+      "  // 예시 1: 모델 목록 & 최근 요청 텔레메트리 조회",
+      "  // const modelsRes = await requestIpc(\"models:list\");",
+      "  // const usageRes = await requestIpc(\"usage:latest\");",
+      "  // 예시 2: RisuAI runLLMModel 보조 작업 래핑",
+      "  // const auxId = `aux-${Date.now()}`;",
+      "  // await requestIpc(\"aux-start\", { id: auxId, task: \"summary\", userKey: promptHead });",
+      "  // try { await runMyAuxJob(); } finally { void sendIpc(\"aux-end\", { id: auxId }); }",
+      "  // 예시 3: 마루 모델 직접 호출 (직접 LLM 호출 권한 ON 필요)",
+      "  // const llmRes = await requestIpc(\"llm:invoke\", { systemPrompt: \"요약해줘\", userContent: \"...\" });",
+      "",
+      "  risu.onUnload?.(async () => {",
+      "    pending.clear();",
+      "    void sendIpc(\"bye\");",
+      "    await risu.removePluginChannelListener?.(CH);",
+      "  });",
+      "})();"
+    ].join("\n");
+
+    const EXTERNAL_IPC_GUIDE_RECIPES = [
+      {
+        id: "usage-hud",
+        num: "1",
+        title: "실시간 모델 · 토큰 · 캐시 · 요청 시각 HUD 확장",
+        tags: ["usage:completed 푸시", "실제 모델명 · 캐시 히트율", "요청 시각 표시"],
+        defaultPluginName: "maru_usage_hud",
+        channelsSummary: "hello · models:list · usage:latest · usage:history · usage:completed",
+        actionType: "fill-name",
+        description: "메인 RP나 보조 요청이 끝날 때마다 마루가 보내주는 actualModel(실제 응답 모델명), inputTokens(입력 토큰), cachedTokens(캐시된 토큰), outputTokens(출력 토큰), requestedAt/time(요청을 보낸 시각)을 화면 구석 미니 HUD로 실시간 표시합니다.",
+        prompt: [
+          "RisuAI @api 3.0 단일 파일 플러그인 `maru_usage_hud.js`를 만들어줘.",
+          "",
+          "[요구사항]",
+          "1. 파일 최상단 헤더: `//@api 3.0`, `//@name maru_usage_hud`, `//@display-name MARU 실시간 토큰·시각 HUD`, `//@version 1.0.0`, `//@allowed-ipc maru-provider-hub`",
+          "2. `addPluginChannelListener(\"maru-hub-ipc\", ...)`로 마루 허브(`maru-provider-hub`)와 통신하고, 시작 시 `{ p: \"maru-hub-ipc\", v: 1, type: \"hello\", version: \"1.0.0\" }` 및 `usage:latest`, `usage:history`, `models:list` 요청을 보내 초기 상태를 채워.",
+          "3. `usage:completed` 푸시 이벤트와 `usage:latest:res` 응답에서 아래 필드를 파싱해 드래그 가능한 플로팅 HUD 배지에 표시해:",
+          "   - `actualModel || modelId` (API가 실제 응답한 모델 이름)",
+          "   - `inputTokens` (입력 토큰)",
+          "   - `cachedTokens` (또는 `cachedReadTokens`, 캐시 히트율 `%` 계산 표시)",
+          "   - `outputTokens` (출력 토큰)",
+          "   - `time || isoTime || requestedAt` (요청을 보낸 시각)",
+          "4. HUD를 클릭하면 최근 10건(`usage:history`) 내역 팝오버를 토글하고, `maru-hub-hello` 수신 시 자동 재동기화해.",
+          "5. `onUnload`에서 HUD DOM, 타이머, `bye` 송신, `removePluginChannelListener(\"maru-hub-ipc\")`를 정리해."
+        ].join("\n")
+      },
+      {
+        id: "llm-invoke-helper",
+        num: "2",
+        title: "마루 모델 직접 호출 보조 플러그인 (llm:invoke)",
+        tags: ["API 키 중복 입력 불필요", "모델 선택기 연동", "invokeLlm 권한"],
+        defaultPluginName: "maru_aux_summarizer",
+        channelsSummary: "models:list · models:changed · llm:invoke -> llm:invoke:res",
+        actionType: "fill-name",
+        description: "외부 플러그인이 자체 API 키나 프록시 설정을 보관하지 않고, 마루에 등록된 모델 카탈로그(models:list)를 불러와 원하는 모델을 직접 호출(llm:invoke)합니다. 시크릿은 마루 내부에만 안전하게 남습니다.",
+        prompt: [
+          "RisuAI @api 3.0 단일 파일 플러그인 `maru_aux_summarizer.js`를 만들어줘.",
+          "",
+          "[요구사항]",
+          "1. 상단 헤더에 `//@api 3.0`, `//@name maru_aux_summarizer`, `//@allowed-ipc maru-provider-hub`를 선언해.",
+          "2. `maru-hub-ipc` 채널로 `models:list`를 조회해 드롭다운 UI를 만들고, `models:changed` 푸시 수신 시 목록을 자동 갱신해.",
+          "3. 사용자가 텍스트를 입력하고 실행 버튼을 누르면 `{ p: \"maru-hub-ipc\", v: 1, type: \"llm:invoke\", reqId, entryId, systemPrompt, userContent, maxTokens: 1200, temperature: 0.3 }`를 전송해.",
+          "4. `llm:invoke:res`에서 `ok`, `content`, `actualModel`, `inputTokens`, `cachedTokens`, `outputTokens`, `time`(요청을 보낸 시각), `error`를 처리해 결과 창에 표시해.",
+          "5. `error`에 권한 거부 안내가 오면 '마루 설정 -> 외부 확장 연결에서 직접 LLM 호출 체크박스를 켜세요' 안내 배너를 띄우고, `onUnload`에서 리스너와 UI를 정리해."
+        ].join("\n")
+      },
+      {
+        id: "aux-router-helper",
+        num: "3",
+        title: "RisuAI 보조 요청 무오탐 라우팅 (aux-start / aux-end)",
+        tags: ["보조 모델 자동 전환", "탈옥·도구 우회", "스트리밍 충돌 방지"],
+        defaultPluginName: "maru_aux_router_ext",
+        channelsSummary: "aux-start -> aux-start:ack · RisuAI LLM 호출 · aux-end",
+        actionType: "fill-name",
+        description: "플러그인이 RisuAI 기본 LLM 호출 경로를 탈 때도 마루가 본편 RP와 혼동하지 않도록 시작/종료 시그널(aux-start/aux-end)을 보냅니다. 마루 설정에서 지정한 전용 모델로 정확히 라우팅되고 탈옥/포장/도구/스트리밍 충돌이 자동 차단됩니다.",
+        prompt: [
+          "기존 또는 신규 RisuAI @api 3.0 플러그인에 MARU 보조 요청 라우팅 신호를 연동해줘.",
+          "",
+          "[연동 규칙]",
+          "1. 헤더에 `//@allowed-ipc maru-provider-hub`를 추가해.",
+          "2. RisuAI LLM 호출 직전에 `maru-hub-ipc`로 `{ p: \"maru-hub-ipc\", v: 1, type: \"aux-start\", id, task: \"aux_job\", label: \"요약/분석\", userKey: userText.slice(-160), sysKey: systemText.slice(0, 160), forceCompat: true }`를 전송해.",
+          "3. 응답 대기(선택적 150ms 타임아웃 내 `aux-start:ack`) 후 원래 LLM 호출을 실행하고, `try ... finally` 블록에서 반드시 `{ p: \"maru-hub-ipc\", v: 1, type: \"aux-end\", id }`를 전송해.",
+          "4. 마루 허브가 설치·연결되지 않은 환경에서도 타임아웃 후 원래 흐름대로 조용히 폴백되도록 비파괴적으로 작성해."
+        ].join("\n")
+      },
+      {
+        id: "existing-plugin-adapter",
+        num: "4",
+        title: "기존 외부 플러그인에 마루 IPC 붙이기 (AI 개조 프롬프트)",
+        tags: ["기존 코드 개조", "비파괴 폴백", "모델명·토큰·시각 수신"],
+        defaultPluginName: "",
+        channelsSummary: "기존 플러그인 코드 + MARU IPC 어댑터 삽입",
+        actionType: "fill-name",
+        description: "이미 설치해 둔 커뮤니티/개인 플러그인 코드를 AI에게 붙여넣어, 원래 동작을 망가뜨리지 않으면서 마루 허브의 모델 목록·실제 모델명·입력/캐시 토큰·요청 시각이나 보조 라우팅을 받아쓰도록 개조하는 만능 프롬프트입니다.",
+        prompt: [
+          "아래 RisuAI 플러그인 코드를 MARU Provider Hub(`maru-provider-hub`)의 `maru-hub-ipc` 채널과 호환되도록 최소 침습으로 개조해줘.",
+          "",
+          "[개조 지침]",
+          "1. 상단 메타데이터에 `//@allowed-ipc maru-provider-hub`를 추가해.",
+          "2. 마루 IPC 어댑터 모듈을 추가하되, 마루가 없거나 응답이 타임아웃돼도 기존 기능이 그대로 작동하게 폴백을 유지해.",
+          "3. 채널명 `maru-hub-ipc`, Envelope `{ p: \"maru-hub-ipc\", v: 1, type, reqId, ... }` 규격을 준수해.",
+          "4. 필요에 따라:",
+          "   - 모델 목록/텔레메트리가 필요하면 `models:list`, `usage:latest`, `usage:completed`의 `actualModel`, `inputTokens`, `cachedTokens`, `outputTokens`, `requestedAt`, `time`(요청을 보낸 시각)을 연결하고,",
+          "   - 보조 LLM 요청이 있으면 전후로 `aux-start` / `aux-end`를 감싸고,",
+          "   - 마루 모델을 직접 호출하려면 `llm:invoke` 옵션을 추가해.",
+          "5. 변경된 부분과 마루 설정에서 허용해야 하는 권한(`readModels` / `auxRouting` / `invokeLlm`)을 한국어로 요약해줘.",
+          "",
+          "[원본 플러그인 코드]",
+          "// 여기에 개조할 플러그인 전체 코드를 붙여넣으세요"
+        ].join("\n")
+      },
+      {
+        id: "no-ipc-and-custom-protocol",
+        num: "5",
+        title: "IPC 없는 플러그인 & 특수 프로토콜(커스텀 헤더·바디) 가이드",
+        tags: ["무IPC 호환 규칙", "정규식 자동 감지", "커스텀 헤더 · JSON 병합"],
+        defaultPluginName: "",
+        channelsSummary: "무IPC 강제 호환 규칙(compatRules) · 모델 편집 고급 프로토콜",
+        actionType: "scroll-compat",
+        description: "IPC 코드를 넣기 어려운 외부 플러그인은 아래쪽 '무IPC 강제 호환 규칙'에서 시스템/유저 프롬프트 정규식으로 자동 감지해 비스트리밍·탈옥 해제·도구 끄기·추론 해제·전용 모델 전환을 강제할 수 있습니다. 비표준 프록시 헤더/바디도 모델 편집 화면에서 설정합니다.",
+        prompt: [
+          "# 1) 무IPC 강제 호환 규칙 예시 (프롬프트 패턴 기반)",
+          "- 규칙 이름: 외부 요약/상태창 플러그인",
+          "- 적용 범위: 시스템 (또는 전체)",
+          "- 정규식 패턴: \\[STAGE:|narrative memory archivist|<STATUS_REQUEST>",
+          "- 동작: 대상 전용 모델 지정 + [비스트리밍] + [탈옥·포장 미적용] + [도구 끄기]",
+          "",
+          "# 2) 모델별 특수 프로토콜 · 커스텀 HTTP 헤더 예시 (JSON 또는 Header: Value)",
+          "{",
+          "  \"X-Gateway-Mode\": \"compat-v2\",",
+          "  \"X-Custom-Auth\": \"Bearer your-proxy-token\"",
+          "}",
+          "",
+          "# 3) 요청 바디 JSON 깊은 병합 예시 (Deep Merge, 비표준 벤더 파라미터)",
+          "{",
+          "  \"extra_body\": {",
+          "    \"thinking_mode\": \"fast\",",
+          "    \"provider\": { \"sort\": \"throughput\" }",
+          "  }",
+          "}",
+          "",
+          "※ 참고: Bedrock 모델은 커스텀 헤더/바디 병합 후 AWS SigV4 서명이 자동 재계산되며,",
+          "   커스텀 헤더 내 인증값은 마루 보안 금고 암호화 및 시크릿 제외 백업 마스킹 대상에 포함됩니다."
+        ].join("\n")
+      }
+    ];
+
+    function ensureGuideBackdrop() {
+      const doc = RisuBridge.getDoc();
+      let backdrop = doc.getElementById("maru-ext-ipc-guide-backdrop");
+      if (!backdrop) {
+        backdrop = doc.createElement("div");
+        backdrop.id = "maru-ext-ipc-guide-backdrop";
+        backdrop.style.cssText = "position:fixed;inset:0;z-index:2147483001;background:rgba(28,21,16,0.42);backdrop-filter:blur(2px);display:none;";
+        backdrop.addEventListener("click", closeGuidePanel);
+        (doc.body || doc.documentElement).appendChild(backdrop);
+      }
+      return backdrop;
+    }
+
+    function ensureGuidePanelRoot() {
+      const doc = RisuBridge.getDoc();
+      ensureGuideBackdrop();
+      let host = doc.getElementById("maru-ext-ipc-guide-panel");
+      if (!host) {
+        host = doc.createElement("div");
+        host.id = "maru-ext-ipc-guide-panel";
+        host.className = "maru-panel";
+        host.style.cssText = "position:fixed;top:0;right:0;bottom:0;width:min(720px,96vw);z-index:2147483002;background:var(--maru-bg);color:var(--maru-ink);border-left:1px solid var(--maru-line);box-shadow:-12px 0 40px rgba(38,24,14,.22);display:none;flex-direction:column;font-family:-apple-system,BlinkMacSystemFont,'Pretendard',sans-serif;";
+        (doc.body || doc.documentElement).appendChild(host);
+      }
+      return host;
+    }
+
+    function buildGuidePanelHtml() {
+      return safeRun("buildGuidePanelHtml", () => {
+        const cardsHtml = EXTERNAL_IPC_GUIDE_RECIPES.map((r) => `
+          <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+              <div>
+                <div style="font-size:14px;font-weight:800;color:var(--maru-ink);">${escapeHtml(r.num)}. ${escapeHtml(r.title)}</div>
+                <div style="font-size:11.2px;font-family:var(--maru-mono);color:var(--maru-accent-ink);margin-top:2px;">${escapeHtml(r.channelsSummary)}</div>
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                ${(r.tags || []).map((t) => `<span style="font-size:10.5px;background:var(--maru-soft);color:var(--maru-ink-3);padding:2px 7px;border-radius:999px;font-weight:700;">${escapeHtml(t)}</span>`).join("")}
+              </div>
+            </div>
+            <div style="font-size:12.2px;color:var(--maru-ink-2);line-height:1.55;">${escapeHtml(r.description)}</div>
+            <pre style="margin:0;padding:10px 12px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:10px;font-size:11.2px;line-height:1.5;color:var(--maru-ink-2);white-space:pre-wrap;word-break:break-word;max-height:210px;overflow:auto;">${escapeHtml(r.prompt)}</pre>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+              ${r.actionType === "scroll-compat"
+                ? `<button type="button" class="maru-btn-soft" data-scroll-compat-rules="1">호환 규칙 섹션으로 이동</button>`
+                : (r.defaultPluginName
+                  ? `<button type="button" class="maru-btn-soft" data-fill-ext-guide-name="${escapeHtml(r.id)}">마루에 이름 채우기</button>`
+                  : "")}
+              <button type="button" class="maru-btn" style="min-height:32px;padding:0 12px;font-size:12px;" data-copy-ext-prompt="${escapeHtml(r.id)}">${r.actionType === "scroll-compat" ? "예시 복사" : "프롬프트 복사"}</button>
+            </div>
+          </div>
+        `).join("");
+
+        return `
+          <div style="padding:14px 18px;border-bottom:1px solid var(--maru-line);background:var(--maru-surface);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div>
+              <div style="font-size:15.5px;font-weight:800;">외부 확장 연결 가이드 (서드파티 IPC · 무IPC 호환 · 커스텀 프로토콜)</div>
+              <div style="font-size:11.5px;color:var(--maru-muted);margin-top:2px;"><code>maru-hub-ipc</code> 채널 규격, 양방향 강제 패치, 텔레메트리 필드, AI용 제작·개조 프롬프트를 한눈에 확인하세요.</div>
+            </div>
+            <button type="button" id="maru-ext-guide-close" class="maru-btn-soft">닫기 ✕</button>
+          </div>
+          <div style="padding:16px 18px;overflow:auto;flex:1;display:flex;flex-direction:column;gap:12px;">
+            <div style="background:var(--maru-accent-wash);border:1px solid var(--maru-accent-line);border-radius:12px;padding:11px 13px;font-size:12px;line-height:1.6;color:var(--maru-ink-2);">
+              <b>빠른 시작 3단계:</b> ① 아래 레시피의 <b>「프롬프트 복사」</b>로 외부 확장을 만들거나 기존 플러그인을 개조 → ② <b>「마루에 이름 채우기」</b> 또는 설치된 플러그인 선택 후 <b>「양방향 강제 패치」</b> 클릭 → ③ 필요 권한(<code>모델·사용량 읽기</code> / <code>보조 라우팅</code> / <code>직접 LLM 호출</code>) 체크!
+              <div style="font-size:11.2px;color:var(--maru-muted);margin-top:4px;">※ RisuAI는 <b>보내는 쪽과 받는 쪽 양쪽 모두</b> <code>//@allowed-ipc</code>가 선언돼야 통신할 수 있습니다. IPC 수정이 불가능한 구형 확장은 아래 <b>무IPC 강제 호환 규칙</b>으로 정규식 우회 처리하세요.</div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:9px;">
+              <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:12px;padding:10px 12px;font-size:11.6px;line-height:1.5;color:var(--maru-ink-2);">
+                <div style="font-weight:800;color:var(--maru-ink);margin-bottom:3px;">1. 연결 허용</div>
+                마루 본체 상단에만 <code>//@allowed-ipc &lt;상대&gt;</code>를 추가합니다. 상대 플러그인 코드에 이미 <code>//@allowed-ipc maru-provider-hub</code>가 선언돼 있을 때 사용하세요.
+              </div>
+              <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:12px;padding:10px 12px;font-size:11.6px;line-height:1.5;color:var(--maru-ink-2);">
+                <div style="font-weight:800;color:var(--maru-ink);margin-bottom:3px;">2. 양방향 강제 패치</div>
+                마루 본체와 <b>상대 플러그인 상단 양쪽 모두</b>에 <code>//@allowed-ipc</code>를 삽입하고 재로드합니다. (해제 시 삽입한 블록도 깨끗이 회수 · 단, 상대 내부 IPC 송수신 코드는 필요)
+              </div>
+              <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:12px;padding:10px 12px;font-size:11.6px;line-height:1.5;color:var(--maru-ink-2);">
+                <div style="font-weight:800;color:var(--maru-ink);margin-bottom:3px;">3. 본체 헤더 재적용</div>
+                마루 또는 외부 플러그인을 새 버전으로 덮어써 헤더가 초기화된 경우(<code>드리프트 경고</code>), 기존 허용 목록과 양방향 패치를 한 번에 다시 입힙니다.
+              </div>
+              <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:12px;padding:10px 12px;font-size:11.6px;line-height:1.5;color:var(--maru-ink-2);">
+                <div style="font-weight:800;color:var(--maru-ink);margin-bottom:3px;">4. 무IPC 강제 호환 규칙</div>
+                IPC가 전혀 없는 외부 플러그인 요청도 프롬프트 정규식으로 자동 감지해 비스트리밍·탈옥 해제·도구 끄기·전용 모델 라우팅을 적용합니다.
+              </div>
+            </div>
+
+            <div style="background:var(--maru-surface);border:1px solid var(--maru-line);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:9px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <div style="font-size:14px;font-weight:800;color:var(--maru-ink);">프로토콜 &amp; 텔레메트리 규격 (<code>maru-hub-ipc</code> · v1)</div>
+                  <div style="font-size:11.2px;color:var(--maru-muted);margin-top:2px;">공통 Envelope: <code>{ p: "maru-hub-ipc", v: 1, type, reqId, ... }</code></div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="maru-btn-soft" data-copy-ext-spec="1">프로토콜 규격 복사</button>
+                  <button type="button" class="maru-btn" style="min-height:30px;padding:0 11px;font-size:11.5px;" data-copy-ext-starter="1">스타터 코드 복사</button>
+                </div>
+              </div>
+              <div style="font-size:11.5px;line-height:1.55;color:var(--maru-ink-2);display:grid;grid-template-columns:1fr;gap:4px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:10px;padding:10px 12px;">
+                <div>• <code>hello</code> / <code>ping</code> → <code>hello:ack</code> / <code>pong</code> · 종료 시 <code>bye</code> (마루 시작 시 <code>maru-hub-hello</code> 푸시)</div>
+                <div>• <code>models:list</code> / <code>models:get</code> → 활성 모델 카탈로그(시크릿·API 키 제외) · 변경 시 <code>models:changed</code> 자동 푸시</div>
+                <div>• <code>usage:latest</code> / <code>usage:history</code> · 완료 푸시 <code>usage:completed</code>:</div>
+                <div style="padding-left:12px;">
+                  <code>actualModel</code>(실제 모델 이름, 미응답 시 <code>modelId</code>) · <code>inputTokens</code>(입력 토큰) · <code>cachedTokens</code> / <code>cachedReadTokens</code> / <code>cacheWriteTokens</code>(캐시된 토큰) · <code>outputTokens</code>(출력 토큰) · <code>requestedAt</code> / <code>timestamp</code> / <code>isoTime</code> / <code>time</code>(<b>요청을 보낸 시각</b>)
+                </div>
+                <div>• <code>aux-start</code> / <code>aux-end</code> → <code>RisuAI</code> 보조 LLM 요청 무오탐 라우팅 &amp; 탈옥·포장·도구 자동 우회</div>
+                <div>• <code>llm:invoke</code> → 마루 모델 직접 호출 (보안을 위해 <b>직접 LLM 호출</b> 권한 기본 OFF — 사용자 직접 체크 필요)</div>
+              </div>
+              <details style="font-size:11.5px;color:var(--maru-ink-2);">
+                <summary style="cursor:pointer;font-weight:700;color:var(--maru-accent-ink);">최소 동작 @api 3.0 스타터 코드 미리보기</summary>
+                <pre style="margin:6px 0 0;padding:10px 12px;background:var(--maru-wash);border:1px solid var(--maru-line);border-radius:10px;font-size:11px;line-height:1.45;color:var(--maru-ink-2);white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;">${escapeHtml(EXT_IPC_STARTER_SNIPPET)}</pre>
+              </details>
+            </div>
+
+            ${cardsHtml}
+          </div>
+        `;
+      }, "");
+    }
+
+    function openGuidePanel() {
+      safeRun("openGuidePanel", () => {
+        extIpcGuidePanelOpen = true;
+        if (typeof isApi3 !== "undefined" && isApi3 && typeof RisuBridge?.showFullscreen === "function") {
+          RisuBridge.showFullscreen();
+        }
+        renderGuidePanel();
+      });
+    }
+
+    function closeGuidePanel() {
+      safeRun("closeGuidePanel", () => {
+        extIpcGuidePanelOpen = false;
+        const doc = RisuBridge.getDoc();
+        const host = doc?.getElementById?.("maru-ext-ipc-guide-panel");
+        if (host) host.style.display = "none";
+        const backdrop = doc?.getElementById?.("maru-ext-ipc-guide-backdrop");
+        if (backdrop) backdrop.style.display = "none";
+      });
+    }
+
+    function syncGuideTheme() {
+      safeRun("syncGuideTheme", () => {
+        if (typeof applyUiTheme !== "function") return;
+        const doc = RisuBridge.getDoc();
+        applyUiTheme(doc?.getElementById?.("maru-ext-ipc-guide-panel"));
+        applyUiTheme(doc?.getElementById?.("maru-ext-ipc-guide-backdrop"));
+      });
+    }
+
+    function renderGuidePanel() {
+      safeRun("renderGuidePanel", () => {
+        if (typeof injectStyles === "function") injectStyles();
+        const doc = RisuBridge.getDoc();
+        const host = ensureGuidePanelRoot();
+        const backdrop = doc?.getElementById?.("maru-ext-ipc-guide-backdrop");
+        if (typeof applyUiTheme === "function") {
+          applyUiTheme(host);
+          applyUiTheme(backdrop);
+        }
+        if (!extIpcGuidePanelOpen) {
+          host.style.display = "none";
+          if (backdrop) backdrop.style.display = "none";
+          return;
+        }
+        if (backdrop) backdrop.style.display = "block";
+        host.style.display = "flex";
+        host.innerHTML = buildGuidePanelHtml();
+
+        host.querySelector?.("#maru-ext-guide-close")?.addEventListener("click", closeGuidePanel);
+
+        const bindCopyBtn = (selector, resolveText) => {
+          host.querySelectorAll?.(selector)?.forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const txt = resolveText(btn);
+              if (!txt || typeof copyTextSmart !== "function") return;
+              try {
+                await copyTextSmart(txt);
+                const prev = btn.textContent;
+                btn.textContent = "✔ 복사됨!";
+                setTimeout(() => { btn.textContent = prev; }, 1400);
+              } catch {}
+            });
+          });
+        };
+        bindCopyBtn("[data-copy-ext-spec]", () => EXT_IPC_PROTOCOL_SPEC_TEXT);
+        bindCopyBtn("[data-copy-ext-starter]", () => EXT_IPC_STARTER_SNIPPET);
+        bindCopyBtn("[data-copy-ext-prompt]", (btn) => {
+          const id = btn.getAttribute("data-copy-ext-prompt");
+          return EXTERNAL_IPC_GUIDE_RECIPES.find((x) => x.id === id)?.prompt || "";
+        });
+
+        host.querySelectorAll?.("[data-fill-ext-guide-name]")?.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const id = btn.getAttribute("data-fill-ext-guide-name");
+            const recipe = EXTERNAL_IPC_GUIDE_RECIPES.find((x) => x.id === id);
+            if (!recipe?.defaultPluginName) return;
+            externalIpcUiState.inputDraft = recipe.defaultPluginName;
+            try { if (typeof uiTopTab !== "undefined") uiTopTab = "profiles"; } catch {}
+            closeGuidePanel();
+            if (typeof renderUi === "function") renderUi();
+            const root = typeof RisuBridge?.getMountRoot === "function" ? RisuBridge.getMountRoot() : null;
+            const inp = root?.querySelector?.("#maru-ext-ipc-input");
+            if (inp) {
+              inp.value = recipe.defaultPluginName;
+              inp.focus?.();
+            }
+          });
+        });
+
+        host.querySelectorAll?.("[data-scroll-compat-rules]")?.forEach((btn) => {
+          btn.addEventListener("click", () => {
+            try { if (typeof uiTopTab !== "undefined") uiTopTab = "profiles"; } catch {}
+            closeGuidePanel();
+            if (typeof renderUi === "function") renderUi();
+            const root = typeof RisuBridge?.getMountRoot === "function" ? RisuBridge.getMountRoot() : null;
+            const addBtn = root?.querySelector?.("#maru-add-compat-rule");
+            addBtn?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+            addBtn?.focus?.();
+          });
+        });
+      });
     }
 
     function renderMainSectionsHtml() {
@@ -4501,6 +5144,8 @@
     function bindMainEvents(root) {
       safeRun("bindMainEvents", () => {
         if (!root) return;
+        root.querySelector("#maru-open-ext-ipc-guide-btn")?.addEventListener("click", () => openGuidePanel());
+        root.querySelector("#maru-open-ext-ipc-guide-inline")?.addEventListener("click", () => openGuidePanel());
         root.querySelector("#maru-ext-ipc-installed-pick")?.addEventListener("change", (e) => {
           const picked = String(e.currentTarget.value || "").trim();
           if (!picked) return;
@@ -4750,6 +5395,14 @@
       deepMergePlainObjects,
       applyCustomProtocolOverrides,
       applyHttpProtocolOverrides,
+      EXTERNAL_IPC_GUIDE_RECIPES,
+      EXT_IPC_PROTOCOL_SPEC_TEXT,
+      EXT_IPC_STARTER_SNIPPET,
+      buildGuidePanelHtml,
+      openGuidePanel,
+      closeGuidePanel,
+      renderGuidePanel,
+      syncGuideTheme,
       renderMainSectionsHtml,
       renderDraftProtocolBoxHtml,
       syncDraftProtocolInputs,
@@ -4761,6 +5414,7 @@
         maruHubPeers,
         maruHubState,
         externalIpcUiState,
+        extIpcGuidePanelOpen,
         maruLastUsageByEntry,
         maruUsageHistory
       })
@@ -7335,6 +7989,9 @@
     entry.platformConfig.disableReasoning = Boolean(entry.platformConfig.disableReasoning);
     entry.platformConfig.customHeadersJson = String(entry.platformConfig.customHeadersJson || "");
     entry.platformConfig.customBodyJson = String(entry.platformConfig.customBodyJson || "");
+    if (!["auto", "priority", "flex", "standard_only"].includes(entry.platformConfig.serviceTier)) {
+      entry.platformConfig.serviceTier = "auto";
+    }
     // Google Gemini (AIS / Vertex / Express) 최신 모델: 옛 thinkingBudget 저장값을 thinkingLevel로 자동 이행
     {
       const plat = entry.platformConfig.platform;
@@ -7950,7 +8607,7 @@
         bodyObj.model = entry.modelId.trim();
         bodyObj.stream = wantStream;
       }
-      applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj);
+      applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj, url);
       if (isBedrockBinaryStream) {
         const signed = await signBedrockRequest(pc, activeKey, "POST", url, headers, JSON.stringify(bodyObj));
         headers = signed;
@@ -8101,7 +8758,7 @@
 
       if (gemTools.length > 0 && !serverCacheHit) bodyObj.tools = gemTools;
 
-      applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj);
+      applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj, url);
     }
 
     // 3) OPENAI RESPONSES API (/v1/responses + Background Resumable Streaming + 24h Cache)
@@ -8192,7 +8849,7 @@
       if (pc.enableWebSearch && isDirectResponses) rTools.push({ type: "web_search" });
       if (rTools.length > 0) bodyObj.tools = rTools;
 
-      applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj);
+      applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj, url);
       if (platform === "bedrock") {
         headers = await signBedrockRequest(pc, activeKey, "POST", url, headers, JSON.stringify(bodyObj));
       }
@@ -8462,7 +9119,7 @@
         bodyObj.prompt_cache_key = `maru-${entry.id}`;
         if (pc.cacheTtl === "24h") bodyObj.prompt_cache_retention = "24h";
       }
-      applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj);
+      applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj, url);
       if (platform === "bedrock") {
         headers = await signBedrockRequest(pc, activeKey, "POST", url, headers, JSON.stringify(bodyObj));
       }
@@ -8569,6 +9226,18 @@
         if (disableReasoning && effFormat === "responses" && /temperature|top_p|unsupported/i.test(probeErr)) {
           if (bodyObj.temperature !== undefined) { delete bodyObj.temperature; shouldRetry400 = true; }
           if (bodyObj.top_p !== undefined) { delete bodyObj.top_p; shouldRetry400 = true; }
+        }
+        if (
+          (bodyObj.service_tier !== undefined ||
+            bodyObj.serviceTier !== undefined ||
+            headers["X-Vertex-AI-LLM-Shared-Request-Type"] !== undefined ||
+            headers["x-amzn-bedrock-service-tier"] !== undefined) &&
+          /service[_\s-]?tier|shared[_\s-]?request[_\s-]?type|x-amzn-bedrock-service-tier|(?:unrecognized|unknown|unsupported|invalid|extra).*(?:service_tier|serviceTier|tier)/i.test(probeErr)
+        ) {
+          if (bodyObj.service_tier !== undefined) { delete bodyObj.service_tier; shouldRetry400 = true; }
+          if (bodyObj.serviceTier !== undefined) { delete bodyObj.serviceTier; shouldRetry400 = true; }
+          if (headers["X-Vertex-AI-LLM-Shared-Request-Type"] !== undefined) { delete headers["X-Vertex-AI-LLM-Shared-Request-Type"]; shouldRetry400 = true; }
+          if (headers["x-amzn-bedrock-service-tier"] !== undefined) { delete headers["x-amzn-bedrock-service-tier"]; shouldRetry400 = true; }
         }
         if (shouldRetry400) {
           if (platform === "bedrock") {
@@ -8801,16 +9470,20 @@
       };
 
       const estInputTokens = estimateNormPromptTokens(norm);
+      const liveNormPlat = normalizePlatformId(platform, entry.format, entry.endpoint);
+      const initRequestedTier = typeof normalizeServiceTierForPlatform === "function"
+        ? normalizeServiceTierForPlatform(pc.serviceTier, liveNormPlat, entry.format, entry.endpoint)
+        : (pc.serviceTier || "auto");
       beginLiveDashboard({
         profileName: entry.displayName,
-        platform: normalizePlatformId(platform, entry.format, entry.endpoint),
+        platform: liveNormPlat,
         format: entry.format,
         cacheTtl: pc.cacheTtl || "5m",
         pcRef: pc,
         pricingSchedule: entry.pricingSchedule,
         modelId: entry.modelId,
         modeLabel: isPlainCompat ? tUi("modeBatch") : tUi("modeStream"),
-        serviceTier: pc.serviceTier || "auto",
+        serviceTier: initRequestedTier,
         estInputTokens
       });
 
@@ -8975,7 +9648,8 @@
         cacheWriteTokens: 0,
         outputTokens: 0,
         reportedCostUsd: undefined,
-        actualModel: ""
+        actualModel: "",
+        actualServiceTier: ""
       };
       let estOutWeight = 0; // 청크별 누적 추정치 (전체 문자열 재스캔 방지)
       const normPlatformForReceipt = normalizePlatformId(platform, activeEntry.format, activeEntry.endpoint);
@@ -9000,7 +9674,14 @@
                 cacheWriteTokens: 0,
                 outputTokens: 0,
                 reportedCostUsd: undefined,
-                actualModel: ""
+                actualModel: "",
+                actualServiceTier: ""
+              };
+              const setTurnServiceTier = (raw) => {
+                const normTier = typeof normalizeReportedServiceTier === "function"
+                  ? normalizeReportedServiceTier(raw)
+                  : (typeof raw === "string" ? raw.trim().toLowerCase() : "");
+                if (normTier) turnUsage.actualServiceTier = normTier;
               };
               let openedThought = false;
               let accText = "";
@@ -9021,6 +9702,7 @@
                 usageSnapshot.reportedCostUsd !== undefined || turnUsage.reportedCostUsd !== undefined
                   ? (usageSnapshot.reportedCostUsd || 0) + (turnUsage.reportedCostUsd || 0)
                   : undefined;
+              const liveActualServiceTier = () => turnUsage.actualServiceTier || usageSnapshot.actualServiceTier || "";
 
               const closeThought = () => {
                 if (openedThought) {
@@ -9046,7 +9728,8 @@
                   actualOutputTokens: liveTotalOut(),
                   cachedReadTokens: liveTotalCached(),
                   cacheWriteTokens: liveTotalWrite(),
-                  reportedCostUsd: liveReportedCost()
+                  reportedCostUsd: liveReportedCost(),
+                  actualServiceTier: liveActualServiceTier()
                 });
               };
 
@@ -9069,7 +9752,8 @@
                   estOutputTokens: Math.round(estOutWeight),
                   actualInputTokens: liveTotalIn(),
                   cachedReadTokens: liveTotalCached(),
-                  cacheWriteTokens: liveTotalWrite()
+                  cacheWriteTokens: liveTotalWrite(),
+                  actualServiceTier: liveActualServiceTier()
                 });
               };
 
@@ -9098,6 +9782,7 @@
                     turnUsage.cacheWriteTokens = cWrite;
                     turnUsage.inputTokens = uncached + cRead + cWrite;
                     if (u.output_tokens) turnUsage.outputTokens = Number(u.output_tokens);
+                    if (u.service_tier) setTurnServiceTier(u.service_tier);
                   }
                 } else if (evt.type === "content_block_start" && evt.content_block?.type === "tool_use") {
                   toolArgBuffers.set(evt.index, {
@@ -9128,6 +9813,7 @@
                   if (evt.usage.cache_read_input_tokens != null) {
                     turnUsage.cachedReadTokens = Number(evt.usage.cache_read_input_tokens);
                   }
+                  if (evt.usage.service_tier) setTurnServiceTier(evt.usage.service_tier);
                 }
               };
 
@@ -9212,6 +9898,7 @@
                     turnUsage.inputTokens = Number(u.promptTokenCount || turnUsage.inputTokens);
                     turnUsage.cachedReadTokens = Number(u.cachedContentTokenCount || turnUsage.cachedReadTokens);
                     turnUsage.outputTokens = Number((u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)) || turnUsage.outputTokens;
+                    if (u.serviceTier || u.service_tier) setTurnServiceTier(u.serviceTier || u.service_tier);
                   }
                   const cand = evt?.candidates?.[0];
                   if (cand?.finishReason) gemFinishReason = String(cand.finishReason);
@@ -9230,6 +9917,7 @@
                   }
                 } else if (currentExec.effFormat === "responses") {
                   if (evt.response?.model) turnUsage.actualModel = String(evt.response.model);
+                  if (evt.response?.service_tier) setTurnServiceTier(evt.response.service_tier);
                   if (evt.type === "response.failed" || evt.type === "error") {
                     throw new Error(evt.response?.error?.message || evt.error?.message || "Responses API stream failed");
                   } else if (evt.type === "response.output_text.delta" && evt.delta) emitText(evt.delta);
@@ -9261,6 +9949,7 @@
                 } else {
                   if (evt.error) throw new Error(evt.error?.message || JSON.stringify(evt.error));
                   if (evt.model) turnUsage.actualModel = String(evt.model);
+                  if (evt.service_tier) setTurnServiceTier(evt.service_tier);
                   if (evt.usage) applyOpenAiUsage(evt.usage);
                   const delta = evt?.choices?.[0]?.delta || {};
                   if (delta.reasoning_content || delta.reasoning) emitThink(delta.reasoning_content || delta.reasoning);
@@ -9289,6 +9978,11 @@
                 }
                 return false;
               };
+
+              if (typeof currentExec.res?.headers?.get === "function") {
+                const hdrTier = currentExec.res.headers.get("x-gemini-service-tier") || currentExec.res.headers.get("x-amzn-bedrock-service-tier");
+                if (hdrTier) setTurnServiceTier(hdrTier);
+              }
 
               if (currentExec.isBedrockBinaryStream) {
                 const reader = currentExec.res.body.getReader();
@@ -9324,6 +10018,7 @@
                         turnUsage.cacheWriteTokens = cWrite;
                         turnUsage.inputTokens = uncached + cRead + cWrite;
                         if (u.output_tokens != null) turnUsage.outputTokens = Number(u.output_tokens);
+                        if (u.service_tier) setTurnServiceTier(u.service_tier);
                       }
                       for (const blk of (Array.isArray(obj.content) ? obj.content : [])) {
                         if (blk?.type === "thinking" && blk.thinking) {
@@ -9354,6 +10049,7 @@
                           turnUsage.inputTokens = Number(u.promptTokenCount || turnUsage.inputTokens);
                           turnUsage.cachedReadTokens = Number(u.cachedContentTokenCount || turnUsage.cachedReadTokens);
                           turnUsage.outputTokens = Number((u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)) || turnUsage.outputTokens;
+                          if (u.serviceTier || u.service_tier) setTurnServiceTier(u.serviceTier || u.service_tier);
                         }
                         const cand = g?.candidates?.[0];
                         if (cand?.finishReason) gemFinishReason = String(cand.finishReason);
@@ -9376,6 +10072,7 @@
                         throw new Error(obj.error?.message || JSON.stringify(obj.error));
                       }
                       if (obj.model) turnUsage.actualModel = String(obj.model);
+                      if (obj.service_tier) setTurnServiceTier(obj.service_tier);
                       const ru = obj.usage;
                       if (ru) {
                         turnUsage.inputTokens = Number(ru.input_tokens || turnUsage.inputTokens);
@@ -9431,6 +10128,7 @@
                     } else {
                       if (obj.error) throw new Error(obj.error?.message || JSON.stringify(obj.error));
                       if (obj.model) turnUsage.actualModel = String(obj.model);
+                      if (obj.service_tier) setTurnServiceTier(obj.service_tier);
                       if (obj.usage) applyOpenAiUsage(obj.usage);
                       const msg = obj?.choices?.[0]?.message || {};
                       if (msg.reasoning_content || msg.reasoning) emitThink(msg.reasoning_content || msg.reasoning);
@@ -9590,6 +10288,7 @@
               usageSnapshot.cacheWriteTokens += turnUsage.cacheWriteTokens;
               usageSnapshot.outputTokens += turnUsage.outputTokens;
               if (turnUsage.actualModel) usageSnapshot.actualModel = turnUsage.actualModel;
+              if (turnUsage.actualServiceTier) usageSnapshot.actualServiceTier = turnUsage.actualServiceTier;
               if (turnUsage.reportedCostUsd !== undefined) {
                 usageSnapshot.reportedCostUsd = (usageSnapshot.reportedCostUsd || 0) + turnUsage.reportedCostUsd;
               }
@@ -9797,6 +10496,11 @@
             const finalOutputTokens = usageSnapshot.outputTokens > 0 ? usageSnapshot.outputTokens : estOutFallback;
             const usageMeasured = usageSnapshot.inputTokens > 0 || usageSnapshot.outputTokens > 0;
 
+            const requestedTier = typeof normalizeServiceTierForPlatform === "function"
+              ? normalizeServiceTierForPlatform(pc.serviceTier, normPlatformForReceipt, activeEntry.format, activeEntry.endpoint)
+              : (pc.serviceTier || "auto");
+            const effectiveTier = usageSnapshot.actualServiceTier || requestedTier;
+
             const receipt = computeDiscountReceipt({
               modelId: activeEntry.modelId,
               format: activeEntry.format,
@@ -9804,6 +10508,7 @@
               cacheTtl: pc.cacheTtl || "5m",
               pc,
               pricingSchedule: activeEntry.pricingSchedule,
+              serviceTier: effectiveTier,
               inputTokens: finalInputTokens,
               cachedReadTokens: usageSnapshot.cachedReadTokens,
               cacheWriteTokens: usageSnapshot.cacheWriteTokens,
@@ -9821,7 +10526,10 @@
               modelId: activeEntry.modelId,
               actualModel: actualModelName,
               platform: normPlatformForReceipt,
-              serviceTier: pc.serviceTier || "auto",
+              format: activeEntry.format,
+              serviceTier: effectiveTier,
+              requestedServiceTier: pc.serviceTier || "auto",
+              actualServiceTier: usageSnapshot.actualServiceTier || "",
               cacheTtl: pc.cacheTtl || "5m",
               usageMeasured,
               inputTokens: finalInputTokens,
@@ -9846,6 +10554,7 @@
                 actualModel: actualModelName,
                 platform: normPlatformForReceipt,
                 format: activeEntry.format,
+                serviceTier: effectiveTier,
                 inputTokens: finalInputTokens,
                 cachedReadTokens: usageSnapshot.cachedReadTokens,
                 cacheWriteTokens: usageSnapshot.cacheWriteTokens,
@@ -9867,6 +10576,7 @@
               cachedReadTokens: usageSnapshot.cachedReadTokens,
               cacheWriteTokens: usageSnapshot.cacheWriteTokens,
               reportedCostUsd: usageSnapshot.reportedCostUsd,
+              actualServiceTier: usageSnapshot.actualServiceTier || "",
               charCount,
               autoHideMs: 8000
             });
@@ -10232,13 +10942,16 @@
     if (el.getAttribute("data-maru-theme") !== theme) el.setAttribute("data-maru-theme", theme);
   }
 
-  // 지금 열려 있는 마루 UI 전체(설정 화면 · MCP 안내 패널)에 테마를 즉시 반영 — 다시 그리지 않으므로 스크롤·입력이 그대로 유지된다.
+  // 지금 열려 있는 마루 UI 전체(설정 화면 · MCP/외부확장 안내 패널)에 테마를 즉시 반영 — 다시 그리지 않으므로 스크롤·입력이 그대로 유지된다.
   function applyUiThemeEverywhere() {
     const doc = RisuBridge.getDoc();
     if (isApi3) applyUiTheme(doc.documentElement);
     applyUiTheme(RisuBridge.getMountRoot());
     applyUiTheme(doc.getElementById("maru-mcp-guide-panel"));
     applyUiTheme(doc.getElementById("maru-mcp-guide-backdrop"));
+    if (typeof MaruCompatModule !== "undefined" && typeof MaruCompatModule.syncGuideTheme === "function") {
+      MaruCompatModule.syncGuideTheme();
+    }
   }
 
   function buildThemeSwitchHtml() {
@@ -12543,8 +13256,10 @@
       (acc, lg) => {
         const rc = lg.receipt || computeDiscountReceipt({
           modelId: lg.modelId,
+          format: lg.format,
           platform: lg.platform,
           cacheTtl: lg.cacheTtl || "5m",
+          serviceTier: lg.actualServiceTier || lg.serviceTier,
           inputTokens: lg.inputTokens,
           cachedReadTokens: lg.cachedReadTokens,
           cacheWriteTokens: lg.cacheWriteTokens,
@@ -12633,17 +13348,20 @@
                   : `<div class="maru-status-line ok">${uiIcon("check", 15, 2.2)}<span><b>해시 체인 유지</b> · 앞부분 ${lg.matchedBlocks}/${lg.totalBlocks}개 블록이 그대로 이어져 캐시가 깨지지 않았어요.</span></div>`;
 
               const totalLabel = rc.isFreeLocal ? "합계 (로컬 무료)" : rc.hasReportedCost ? "청구 합계 (API 보고값)" : rc.isSubscription ? "환산 합계 (구독)" : "청구 합계";
+              const pillTierText = lg.actualServiceTier && lg.requestedServiceTier && lg.requestedServiceTier !== "auto" && lg.actualServiceTier !== lg.requestedServiceTier
+                ? `${lg.requestedServiceTier}→${lg.actualServiceTier}`
+                : (lg.actualServiceTier || lg.serviceTier);
               const savingHtml = rc.isFreeLocal
                 ? `<div class="maru-saving neutral"><span>로컬 모델이라 요금이 없어요</span><span style="font-weight:700;">$0</span></div>`
                 : rc.netSavedUsd >= 0
                   ? `<div class="maru-saving"><span>정가 <s>${formatUsd(rc.baselineUsd)}</s> → ${formatUsd(rc.actualUsd)}</span><span style="font-weight:700;">${rc.savedPct}% 절약</span></div>`
-                  : `<div class="maru-saving neutral"><span>이번 턴은 캐시를 새로 쌓느라 정가보다 조금 더 들었어요</span><span style="font-weight:700;">+${formatUsd(Math.abs(rc.netSavedUsd))}</span></div>`;
+                  : `<div class="maru-saving neutral"><span>${rc.tierMultiplier > 1 ? "급행 특실(Priority) 적용으로 정가보다 더 들었어요" : "이번 턴은 캐시를 새로 쌓느라 정가보다 조금 더 들었어요"}</span><span style="font-weight:700;">+${formatUsd(Math.abs(rc.netSavedUsd))}</span></div>`;
 
               return `
                 <article class="maru-box">
                   <div class="maru-log-head">
                     <div style="min-width:0;">
-                      <div class="maru-log-title">${escapeHtml(lg.profileName)} <span class="maru-pill">${escapeHtml(lg.platform)} · ${escapeHtml(lg.serviceTier)}</span></div>
+                      <div class="maru-log-title">${escapeHtml(lg.profileName)} <span class="maru-pill">${escapeHtml(lg.platform)} · ${escapeHtml(pillTierText)}</span></div>
                       <div class="maru-log-time" style="margin-top:3px;">${escapeHtml(lg.time)}${lg.modelId ? ` · ${escapeHtml(lg.modelId)}` : ""}</div>
                     </div>
                     <div class="maru-log-perf"><b>${lg.tokPerSec}</b> tok/s · 캐시 적중 <b>${hitPct}%</b>${lg.usageMeasured === false ? ' <span style="color:var(--maru-accent-ink);">(추정)</span>' : ""}</div>
@@ -13243,7 +13961,6 @@
     applyUiTheme(root);
     const viewState = opts.resetView ? null : captureUiViewState(root);
 
-    const TIER_LABELS = { auto: "일반석", priority: "급행", flex: "알뜰석", standard_only: "정가석" };
     const CACHE_MODE_LABELS = { advisor: "해시 체인", system_only: "시스템만 고정", off: "끔" };
     const bypassCount = appState.entries.filter((x) => x?.platformConfig?.bypassGlobalJailbreak).length;
     const activeRowsHtml = appState.entries
@@ -13253,7 +13970,10 @@
         const tempDesc = describeTemperature(e.params.temperature).pill;
         const keyCount = getRotationCredentials(e).length;
         const keyUnit = isVertexEntry(e) ? "서비스 계정" : "키";
-        const tierLabel = TIER_LABELS[pc.serviceTier] || pc.serviceTier;
+        const cardNormPlat = normalizePlatformId(pc.platform, e.format, e.endpoint);
+        const cardTierCap = getServiceTierCapabilities(cardNormPlat, e.format, e.endpoint);
+        const cardTier = cardTierCap.tiers.includes(pc.serviceTier) ? pc.serviceTier : "auto";
+        const tierLabel = (SERVICE_TIER_META[cardTier] || SERVICE_TIER_META.auto).shortLabel;
         const cacheLabel = CACHE_MODE_LABELS[pc.cacheDefenseMode] || pc.cacheDefenseMode;
         const libraBadgeHtml = isLibraModelEntry(e)
           ? `<span class="maru-pill" style="background:var(--maru-accent-soft);color:var(--maru-accent-ink);font-weight:800;">LIBRA 전용</span>`
@@ -13273,7 +13993,7 @@
               <div class="maru-arow-title">
                 <span class="maru-arow-name">${escapeHtml(e.displayName)}</span>
                 <span class="maru-arow-model">${escapeHtml(e.modelId)}</span>
-                <span class="maru-pill">${escapeHtml(pc.platform)} · ${escapeHtml(tierLabel)}</span>
+                <span class="maru-pill">${escapeHtml(pc.platform)}${cardTierCap.supported ? " · " + escapeHtml(tierLabel) : ""}</span>
                 ${libraBadgeHtml}${specialBadgeHtml}${bypassBadgeHtml}${noReasonBadgeHtml}
               </div>
               <div class="maru-arow-meta">말투 ${escapeHtml(tempDesc)} · 캐시 방어 ${escapeHtml(cacheLabel)}${pc.cacheDefenseMode === "off" ? "" : ` (${escapeHtml(pc.cacheTtl)})`}${keyCount > 1 ? ` · ${keyUnit} ${keyCount}개 로테이션` : ""}</div>
@@ -13300,6 +14020,9 @@
     if (activeDraft) {
       const cat = MODEL_CATALOG[activeDraft.catalogKey] || MODEL_CATALOG["claude-sonnet-4-6"];
       const pc = activeDraft.platformConfig;
+      const draftNormPlat = normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint);
+      const tierCap = getServiceTierCapabilities(draftNormPlat, activeDraft.format, activeDraft.endpoint);
+      const effectiveDraftTier = tierCap.tiers.includes(pc.serviceTier) ? pc.serviceTier : "auto";
       const fallbackOpts = `<option value="">사용 안 함</option>` + appState.entries
         .filter((x) => x.id !== activeDraft.id)
         .map((x) => `<option value="${escapeHtml(x.id)}" ${pc.fallbackEntryId === x.id ? "selected" : ""}>${escapeHtml(x.displayName)}</option>`)
@@ -13325,19 +14048,17 @@
                 <div>
                   <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">연결 플랫폼</div>
                   <select class="maru-select" id="maru-platform-select">
-                    ${PLATFORM_OPTIONS.map((opt) => `<option value="${opt.id}" ${normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint) === opt.id ? "selected" : ""}>${escapeHtml(opt.label)}</option>`).join("")}
+                    ${PLATFORM_OPTIONS.map((opt) => `<option value="${opt.id}" ${draftNormPlat === opt.id ? "selected" : ""}>${escapeHtml(opt.label)}</option>`).join("")}
                   </select>
                 </div>
                 <div>
                   <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">좌석 등급 (Service Tier)</div>
-                  <select class="maru-select" id="maru-tier-select">
-                    <option value="auto" ${pc.serviceTier === "auto" ? "selected" : ""}>일반석 (기본 요금·표준 속도)</option>
-                    <option value="priority" ${pc.serviceTier === "priority" ? "selected" : ""}>급행 특실 (Priority)</option>
-                    <option value="flex" ${pc.serviceTier === "flex" ? "selected" : ""}>여유 알뜰석 (Flex)</option>
-                    <option value="standard_only" ${pc.serviceTier === "standard_only" ? "selected" : ""}>정가 안전석</option>
+                  <select class="maru-select" id="maru-tier-select" ${tierCap.supported ? "" : "disabled"}>
+                    ${tierCap.tiers.map((t) => `<option value="${t}" ${effectiveDraftTier === t ? "selected" : ""}>${escapeHtml((SERVICE_TIER_META[t] || SERVICE_TIER_META.auto).label)}</option>`).join("")}
                   </select>
                 </div>
               </div>
+              <div style="font-size:11px;color:var(--maru-muted);margin-top:5px;">${escapeHtml(tierCap.note)}</div>
 
               ${buildPlatformExtraHtml(pc)}
 
@@ -14007,7 +14728,10 @@
     if (chk("#maru-auto-cache") !== undefined) activeDraft.autoCache = chk("#maru-auto-cache");
 
     const pc = activeDraft.platformConfig;
-    if (val("#maru-tier-select") !== undefined) pc.serviceTier = val("#maru-tier-select");
+    if (val("#maru-tier-select") !== undefined) {
+      const draftNormPlat = normalizePlatformId(pc.platform, activeDraft.format, activeDraft.endpoint);
+      pc.serviceTier = normalizeServiceTierForPlatform(val("#maru-tier-select"), draftNormPlat, activeDraft.format, activeDraft.endpoint);
+    }
     if (val("#maru-key-rotation") !== undefined) pc.keyRotation = val("#maru-key-rotation");
     if (val("#maru-extra-keys") !== undefined) pc.extraApiKeys = val("#maru-extra-keys");
     if (val("#maru-cache-mode") !== undefined) pc.cacheDefenseMode = val("#maru-cache-mode");
@@ -14724,6 +15448,12 @@
       const autoCfg = resolveAutoEndpointForPlatform(nextPlat, activeDraft);
       activeDraft.endpoint = autoCfg.endpoint;
       activeDraft.format = autoCfg.format;
+      activeDraft.platformConfig.serviceTier = normalizeServiceTierForPlatform(
+        activeDraft.platformConfig.serviceTier,
+        nextPlat,
+        activeDraft.format,
+        activeDraft.endpoint
+      );
       activeDraft.flags = getRecommendedFlagsForEntry(activeDraft);
       if (!hadImage) activeDraft.flags = activeDraft.flags.filter((f) => f !== LLM_FLAGS.hasImageInput);
       const cap = getProviderCapabilities(activeDraft);

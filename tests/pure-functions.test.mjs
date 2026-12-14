@@ -22,6 +22,7 @@ const NAMES = [
   "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
   "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
   "lookupModelPricing", "computeDiscountReceipt", "formatUsd", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash",
+  "SERVICE_TIER_META", "getServiceTierCapabilities", "normalizeServiceTierForPlatform", "normalizeReportedServiceTier", "getServiceTierPricingMultiplier", "applyServiceTierToRequest",
   "diagnoseBreakCause", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "fmtTok",
   "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
   "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
@@ -4684,6 +4685,7 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
     getVertexHost: (r) => `https://${r || "global"}-aiplatform.googleapis.com`,
     isVertexEntry: (e) => e?.platformConfig?.platform === "vertex",
     isVertexAiEndpoint: (u) => /aiplatform\.googleapis\.com/i.test(String(u || "")),
+    isEncryptedSecret: () => false,
     describeMisplacedGoogleCredential: () => null,
     sanitizeUrlForLog: (u) => u,
     sanitizeHeadersForLog: (h) => h,
@@ -5176,3 +5178,616 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
   assert.equal(mockDbPlugins[2].allowedIPC.includes("maru-provider-hub"), false);
   assert.equal(mockDbPlugins[2].script.includes("[MARU Bridge IPC]"), false);
 });
+
+test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑 · 400 폴백 · 단가 배율 · 실제 응답 수집", async () => {
+  const { A } = load();
+
+  // 1) 플랫폼·포맷별 지원 매트릭스 및 정규화
+  assert.deepEqual([...A.getServiceTierCapabilities("openai", "openai").tiers], ["auto", "priority", "flex", "standard_only"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("responses", "responses").tiers], ["auto", "priority", "flex", "standard_only"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("anthropic", "anthropic").tiers], ["auto", "standard_only"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("gemini", "gemini").tiers], ["auto", "priority", "flex", "standard_only"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("gemini-express", "gemini").tiers], ["auto", "priority", "flex"]);
+  assert.deepEqual([...A.getServiceTierCapabilities("vertex", "gemini").tiers], ["auto", "priority", "flex"]);
+  assert.equal(A.getServiceTierCapabilities("vertex", "anthropic").supported, false);
+  assert.equal(A.getServiceTierCapabilities("vertex", "openai").supported, false);
+  assert.equal(A.getServiceTierCapabilities("bedrock", "anthropic").mode, "bedrock-header");
+  assert.equal(A.getServiceTierCapabilities("bedrock", "responses").mode, "openai-body");
+  assert.equal(A.getServiceTierCapabilities("openrouter", "openai").supported, false);
+  assert.equal(A.getServiceTierCapabilities("copilot", "openai").supported, false);
+  assert.equal(A.getServiceTierCapabilities("copilot", "anthropic").supported, false);
+  assert.equal(A.getServiceTierCapabilities("ollama", "ollama").supported, false);
+  assert.equal(A.getServiceTierCapabilities("deepseek", "openai").supported, false);
+  assert.equal(A.getServiceTierCapabilities("direct", "openai", "https://my-proxy.example.com/v1/chat/completions").supported, false);
+
+  assert.equal(A.normalizeServiceTierForPlatform("flex", "anthropic", "anthropic"), "auto");
+  assert.equal(A.normalizeServiceTierForPlatform("priority", "openrouter", "openai"), "auto");
+  assert.equal(A.normalizeServiceTierForPlatform("standard_only", "bedrock", "anthropic"), "auto");
+  assert.equal(A.normalizeServiceTierForPlatform("priority", "gemini-express", "gemini"), "priority");
+  assert.equal(A.normalizeReportedServiceTier("FAST"), "priority");
+
+  // 2) applyServiceTierToRequest 직접 매핑 검증
+  {
+    const h = {}; const b = {};
+    A.applyServiceTierToRequest("flex", "anthropic", "anthropic", h, b);
+    assert.equal(b.service_tier, undefined, "Anthropic은 flex를 auto로 바꿔 보내지 않음");
+    A.applyServiceTierToRequest("standard_only", "anthropic", "anthropic", h, b);
+    assert.equal(b.service_tier, "standard_only");
+  }
+  {
+    const h = {}; const b = {};
+    A.applyServiceTierToRequest("priority", "copilot", "anthropic", h, b);
+    A.applyServiceTierToRequest("standard_only", "copilot", "anthropic", h, b);
+    A.applyServiceTierToRequest("priority", "openrouter", "openai", h, b);
+    assert.equal(b.service_tier, undefined, "Copilot/OpenRouter에는 service_tier 미전송");
+  }
+
+  // 3) executeSingleTurnRequest 실제 요청 구성 + 400 폴백 + Bedrock SigV4 재서명
+  const fetchCalls = [];
+  let nextRespFn = async (_url, _init) => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    clone: () => ({ text: async () => "" }),
+    text: async () => ""
+  });
+  const detectiveLogs = [];
+  const finishHudCalls = [];
+
+  const ctx = {
+    appState: {
+      uiLanguage: "ko",
+      promptLanguage: "auto",
+      useRisuProxyFallback: false,
+      liveHudEnabled: false,
+      entries: []
+    },
+    navigator: { language: "ko-KR" },
+    RisuBridge: {
+      isAvailable: true,
+      smartFetch: async (url, init) => {
+        const body = init?.body ? JSON.parse(init.body) : {};
+        fetchCalls.push({ url, headers: { ...(init?.headers || {}) }, body });
+        return await nextRespFn(url, init, body);
+      },
+      safeReadResponseText: async (r) => (typeof r?.text === "function" ? await r.text() : ""),
+      createUtf8StreamDecoder: () => {
+        const td = new TextDecoder();
+        return { decode: (v, opts) => (v == null ? td.decode(undefined, opts) : td.decode(v, opts)) };
+      },
+      safeDecodeChunk: (dec, val, stream) => (typeof val === "string" ? val : dec.decode(val, { stream }))
+    },
+    DIRECT_LLM_PROVIDERS: {},
+    MODEL_CATALOG: {},
+    TOKENIZERS: { o200k: 2, claude: 6, llama3: 8, gemini: 10, deepseek: 13 },
+    BUILTIN_TOOLS: [],
+    mcpDiscoveryFailures: () => [],
+    discoverMcpTools: async () => [],
+    decodeBedrockEventStream: async function* () {},
+    normalizePlatformId: (p, fmt, ep) => {
+      if (p && p !== "direct") return p;
+      const e = String(ep || "").toLowerCase();
+      if (e.includes("openrouter.ai")) return "openrouter";
+      if (fmt === "anthropic") return "anthropic";
+      if (fmt === "gemini") return "gemini";
+      return "openai";
+    },
+    normalizeVertexRegion: (r) => r || "global",
+    getVertexHost: (r) => `https://${r || "global"}-aiplatform.googleapis.com`,
+    buildVertexBaseUrl: (p, r) => `https://${r || "global"}-aiplatform.googleapis.com/v1/projects/${p}/locations/${r || "global"}`,
+    getVertexAccessToken: async () => ({ token: "vt", projectId: "p1" }),
+    isVertexEntry: (e) => e?.platformConfig?.platform === "vertex",
+    isVertexAiEndpoint: (u) => /aiplatform\.googleapis\.com/i.test(String(u || "")),
+    isEncryptedSecret: () => false,
+    tryPrepareGeminiServerCache: async () => null,
+    dropGeminiServerCache: () => {},
+    buildCopilotHeaders: async () => ({
+      apiBase: "https://api.individual.githubcopilot.com",
+      headers: { Authorization: "Bearer cp-tok" }
+    }),
+    pickRotatedKeys: (e) => (e?.apiKey ? [e.apiKey] : [""]),
+    getModelCascadeTargets: () => [],
+    beginLiveDashboard: () => {},
+    updateLiveDashboardState: () => {},
+    updateLiveHud: async () => {},
+    finishLiveDashboard: (p) => finishHudCalls.push(p),
+    failLiveDashboard: () => {},
+    describeMisplacedGoogleCredential: () => null,
+    recordApiRequestLog: () => {},
+    recordDetectiveLog: (lg) => detectiveLogs.push(lg),
+    safePayloadJsonForLog: (b) => JSON.stringify(b),
+    fullPayloadJsonForLog: (b) => JSON.stringify(b),
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => s,
+    translateApiError: (st) => `err:${st}`,
+    hasPeriodicRepetition: () => false,
+    encodeThinkMarker: () => "",
+    executeClientTool: async () => "{}",
+    ReadableStream,
+    TextEncoder,
+    TextDecoder,
+    enc: new TextEncoder(),
+    URL,
+    crypto: globalThis.crypto,
+    AbortController,
+    setTimeout: (fn) => { fn(); return 0; },
+    console
+  };
+
+  const deps = [
+    "BASE_PARAMS", "BASE_PLATFORM_CONFIG",
+    "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "formatTimeAt", "detectTextLanguage", "resolvePromptLang",
+    "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
+    "SERVICE_TIER_META", "getServiceTierCapabilities", "normalizeServiceTierForPlatform", "normalizeReportedServiceTier", "getServiceTierPricingMultiplier", "applyServiceTierToRequest",
+    "lookupModelPricing", "computeDiscountReceipt",
+    "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
+    "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
+    "isKeyRotatableStatus", "isRetryableHttpStatus",
+    "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
+    "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
+    "isSpecialModelEntry", "buildSpecialModelDisplayName", "buildSpecialModelEntry",
+    "isLibraModelEntry", "buildLibraModelDisplayName", "buildLibraModelEntry",
+    "ensureEntryShape",
+    "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
+    "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
+    "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
+    "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
+    "executeSingleTurnRequest", "createProviderHandler"
+  ];
+  vm.createContext(ctx);
+  vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__st = { ${deps.join(", ")} };`, ctx);
+  const S = ctx.__st;
+
+  const baseNorm = { systemText: "Sys", messages: [{ role: "user", content: "Hi" }] };
+  const emptyCache = { cacheSystem: false, messageBreakpointIndices: new Set() };
+
+  // Google AI Studio (Gemini) -> body.serviceTier
+  fetchCalls.length = 0;
+  const gemEntry = S.ensureEntryShape({
+    id: "st-gem", displayName: "Gem", format: "gemini", modelId: "gemini-3.5-flash", apiKey: "AIza-test",
+    platformConfig: { platform: "gemini", serviceTier: "flex" }
+  });
+  await S.executeSingleTurnRequest({ entry: gemEntry, activeKey: "AIza-test", norm: baseNorm, eff: S.resolveEffectiveParams({}, gemEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).body.serviceTier, "flex");
+
+  // Vertex Express -> X-Vertex-AI-LLM-Shared-Request-Type
+  fetchCalls.length = 0;
+  const expEntry = S.ensureEntryShape({
+    id: "st-exp", displayName: "Express", format: "gemini", modelId: "gemini-3.5-flash", apiKey: "AIza-exp",
+    platformConfig: { platform: "gemini-express", serviceTier: "priority" }
+  });
+  await S.executeSingleTurnRequest({ entry: expEntry, activeKey: "AIza-exp", norm: baseNorm, eff: S.resolveEffectiveParams({}, expEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).headers["X-Vertex-AI-LLM-Shared-Request-Type"], "priority");
+
+  // Bedrock Claude -> x-amzn-bedrock-service-tier + SigV4 SignedHeaders에 포함
+  fetchCalls.length = 0;
+  const bdAnth = S.ensureEntryShape({
+    id: "st-bd-a", displayName: "Bedrock Claude", format: "anthropic", modelId: "anthropic.claude-sonnet",
+    platformConfig: { platform: "bedrock", bedrockRegion: "us-east-1", bedrockAccessKeyId: "AKIAIOSFODNN7EXAMPLE", bedrockSecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", serviceTier: "flex" }
+  });
+  await S.executeSingleTurnRequest({ entry: bdAnth, activeKey: "", norm: baseNorm, eff: S.resolveEffectiveParams({}, bdAnth), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).headers["x-amzn-bedrock-service-tier"], "flex");
+  assert.ok(fetchCalls.at(-1).headers.Authorization.includes("x-amzn-bedrock-service-tier"));
+
+  // Bedrock Mantle (Responses) -> body.service_tier + SigV4
+  fetchCalls.length = 0;
+  const bdMantle = S.ensureEntryShape({
+    id: "st-bd-m", displayName: "Bedrock Mantle", format: "responses", modelId: "openai.gpt-5.6-sol",
+    platformConfig: { platform: "bedrock", bedrockRegion: "us-east-1", bedrockAccessKeyId: "AKIAIOSFODNN7EXAMPLE", bedrockSecretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", serviceTier: "priority" }
+  });
+  await S.executeSingleTurnRequest({ entry: bdMantle, activeKey: "", norm: baseNorm, eff: S.resolveEffectiveParams({}, bdMantle), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).body.service_tier, "priority");
+  assert.match(fetchCalls.at(-1).headers.Authorization, /^AWS4-HMAC-SHA256 /);
+
+  // OpenRouter & Copilot -> service_tier 미전송
+  fetchCalls.length = 0;
+  const orEntry = S.ensureEntryShape({
+    id: "st-or", displayName: "OR", format: "openai", modelId: "openai/gpt-5", endpoint: "https://openrouter.ai/api/v1/chat/completions", apiKey: "sk-or",
+    platformConfig: { platform: "openrouter", serviceTier: "priority" }
+  });
+  await S.executeSingleTurnRequest({ entry: orEntry, activeKey: "sk-or", norm: baseNorm, eff: S.resolveEffectiveParams({}, orEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).body.service_tier, undefined);
+
+  const cpEntry = S.ensureEntryShape({
+    id: "st-cp", displayName: "CP", format: "anthropic", modelId: "claude-sonnet-4-6",
+    platformConfig: { platform: "copilot", serviceTier: "standard_only" }
+  });
+  await S.executeSingleTurnRequest({ entry: cpEntry, activeKey: "", norm: baseNorm, eff: S.resolveEffectiveParams({}, cpEntry), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(fetchCalls.at(-1).body.service_tier, undefined);
+
+  // 400 오류 시 service_tier / Bedrock 헤더 제거 후 자동 재시도 (Bedrock 재서명 포함)
+  fetchCalls.length = 0;
+  let bdAttempt = 0;
+  nextRespFn = async () => {
+    bdAttempt += 1;
+    if (bdAttempt === 1) {
+      const errTxt = JSON.stringify({ message: "Unsupported header x-amzn-bedrock-service-tier for model" });
+      return { ok: false, status: 400, headers: { get: () => null }, clone: () => ({ text: async () => errTxt }), text: async () => errTxt };
+    }
+    return { ok: true, status: 200, headers: { get: () => null }, clone: () => ({ text: async () => "" }), text: async () => "" };
+  };
+  const retryBdRes = await S.executeSingleTurnRequest({ entry: bdAnth, activeKey: "", norm: baseNorm, eff: S.resolveEffectiveParams({}, bdAnth), cachePlan: emptyCache, clientTools: [], useStreaming: false });
+  assert.equal(retryBdRes.res.ok, true);
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[0].headers["x-amzn-bedrock-service-tier"], "flex");
+  assert.equal(fetchCalls[1].headers["x-amzn-bedrock-service-tier"], undefined);
+  assert.equal(fetchCalls[1].headers.Authorization.includes("x-amzn-bedrock-service-tier"), false, "재서명 시 삭제된 헤더는 SignedHeaders에서 제외");
+
+  // 4) 할인 영수증 단가 배율 검증
+  const flexRc = S.computeDiscountReceipt({
+    modelId: "gpt-6.2-sol", format: "openai", platform: "openai", cacheTtl: "5m", serviceTier: "flex",
+    inputTokens: 1000000, cachedReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0
+  });
+  assert.equal(flexRc.tierMultiplier, 0.5);
+  assert.ok(Math.abs(flexRc.baselineUsd - 2.0) < 1e-9);
+  assert.ok(Math.abs(flexRc.actualUsd - 1.0) < 1e-9);
+  assert.ok(Math.abs(flexRc.netSavedUsd - 1.0) < 1e-9);
+
+  const oaiPriRc = S.computeDiscountReceipt({
+    modelId: "gpt-6.2-sol", format: "openai", platform: "openai", cacheTtl: "5m", serviceTier: "priority",
+    inputTokens: 1000000, cachedReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0
+  });
+  assert.equal(oaiPriRc.tierMultiplier, 2.0);
+  assert.ok(Math.abs(oaiPriRc.actualUsd - 4.0) < 1e-9);
+  assert.ok(oaiPriRc.netSavedUsd < 0);
+
+  const gemPriRc = S.computeDiscountReceipt({
+    modelId: "gemini-3.5-flash", format: "gemini", platform: "gemini", cacheTtl: "5m", serviceTier: "priority",
+    inputTokens: 1000000, cachedReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0
+  });
+  assert.equal(gemPriRc.tierMultiplier, 1.8);
+
+  const bdPriRc = S.computeDiscountReceipt({
+    modelId: "claude-sonnet-5-5", format: "anthropic", platform: "bedrock", cacheTtl: "5m", serviceTier: "priority",
+    inputTokens: 1000000, cachedReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0
+  });
+  assert.equal(bdPriRc.tierMultiplier, 1.75);
+
+  const customRc = S.computeDiscountReceipt({
+    modelId: "gpt-6.2-sol", format: "openai", platform: "openai", cacheTtl: "5m", serviceTier: "priority",
+    pc: { pricingMode: "custom", customInputPerM: 10, customOutputPerM: 20 },
+    inputTokens: 1000000, cachedReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0
+  });
+  assert.equal(customRc.tierMultiplier, 1.0);
+  assert.ok(Math.abs(customRc.actualUsd - 10.0) < 1e-9);
+
+  // 5) createProviderHandler 실제 응답 티어 수집 (다운그레이드 반영 포함)
+  const oaiHandlerEntry = S.ensureEntryShape({
+    id: "st-h-oai", displayName: "OpenAI Pri", format: "openai", modelId: "gpt-6.2-sol",
+    endpoint: "https://api.openai.com/v1/chat/completions", apiKey: "sk-1",
+    platformConfig: { platform: "openai", serviceTier: "priority", disableStreaming: true }
+  });
+  const gemHandlerEntry = S.ensureEntryShape({
+    id: "st-h-gem", displayName: "Gem Flex", format: "gemini", modelId: "gemini-3.5-flash",
+    endpoint: "https://generativelanguage.googleapis.com/v1beta/models", apiKey: "AIza-1",
+    platformConfig: { platform: "gemini", serviceTier: "priority", disableStreaming: true }
+  });
+  const anthHandlerEntry = S.ensureEntryShape({
+    id: "st-h-anth", displayName: "Anth Std", format: "anthropic", modelId: "claude-sonnet-5-5",
+    endpoint: "https://api.anthropic.com/v1/messages", apiKey: "sk-ant-1",
+    platformConfig: { platform: "anthropic", serviceTier: "standard_only", disableStreaming: true }
+  });
+  ctx.appState.entries = [oaiHandlerEntry, gemHandlerEntry, anthHandlerEntry];
+
+  // OpenAI 요청 priority -> 서버 응답 service_tier: "default" (다운그레이드)
+  nextRespFn = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    clone: () => ({ text: async () => "" }),
+    text: async () => JSON.stringify({
+      model: "gpt-6.2-sol",
+      service_tier: "default",
+      choices: [{ message: { content: "OAI_OK" } }],
+      usage: { prompt_tokens: 1000000, completion_tokens: 0 }
+    })
+  });
+  const oaiRes = await S.createProviderHandler("st-h-oai")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(oaiRes.success, true);
+  assert.equal(detectiveLogs.at(-1).requestedServiceTier, "priority");
+  assert.equal(detectiveLogs.at(-1).actualServiceTier, "default");
+  assert.equal(detectiveLogs.at(-1).serviceTier, "default");
+  assert.equal(detectiveLogs.at(-1).receipt.tierMultiplier, 1.0);
+  assert.equal(finishHudCalls.at(-1).actualServiceTier, "default");
+
+  // Gemini 요청 priority -> 서버 응답 x-gemini-service-tier / usageMetadata.serviceTier: "standard"
+  nextRespFn = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (k) => (String(k).toLowerCase() === "x-gemini-service-tier" ? "standard" : null) },
+    clone: () => ({ text: async () => "" }),
+    text: async () => JSON.stringify({
+      modelVersion: "gemini-3.5-flash",
+      candidates: [{ content: { parts: [{ text: "GEM_OK" }] }, finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 10, serviceTier: "standard" }
+    })
+  });
+  const gemRes = await S.createProviderHandler("st-h-gem")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(gemRes.success, true);
+  assert.equal(detectiveLogs.at(-1).requestedServiceTier, "priority");
+  assert.equal(detectiveLogs.at(-1).actualServiceTier, "standard");
+  assert.equal(detectiveLogs.at(-1).receipt.tierMultiplier, 1.0);
+
+  // Anthropic 비스트리밍 usage.service_tier: "standard_only"
+  nextRespFn = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    clone: () => ({ text: async () => "" }),
+    text: async () => JSON.stringify({
+      model: "claude-sonnet-5-5",
+      content: [{ type: "text", text: "ANTH_OK" }],
+      usage: { input_tokens: 100, output_tokens: 10, service_tier: "standard_only" }
+    })
+  });
+  const anthRes = await S.createProviderHandler("st-h-anth")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(anthRes.success, true);
+  assert.equal(detectiveLogs.at(-1).actualServiceTier, "standard_only");
+
+  // Responses API 스트리밍 response.service_tier & OpenAI Chat 스트리밍 service_tier 수집
+  const sseBody = (lines) => {
+    const enc = new TextEncoder();
+    let sent = false;
+    return {
+      getReader: () => ({
+        read: async () => {
+          if (sent) return { done: true, value: undefined };
+          sent = true;
+          return { done: false, value: enc.encode(lines.map((l) => `data: ${l}\n\n`).join("") + "data: [DONE]\n\n") };
+        }
+      })
+    };
+  };
+  const respStreamEntry = S.ensureEntryShape({
+    id: "st-h-resp", displayName: "Resp Pri", format: "openai", modelId: "gpt-6.2-sol",
+    endpoint: "https://api.openai.com/v1/responses", apiKey: "sk-r",
+    platformConfig: { platform: "responses", serviceTier: "priority", disableStreaming: false }
+  });
+  ctx.appState.entries.push(respStreamEntry);
+  nextRespFn = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    body: sseBody([
+      JSON.stringify({ type: "response.output_text.delta", delta: "RESP_STREAM" }),
+      JSON.stringify({ type: "response.completed", response: { id: "resp_1", model: "gpt-6.2-sol", service_tier: "priority", usage: { input_tokens: 100, output_tokens: 5 } } })
+    ])
+  });
+  const respStreamOut = await S.createProviderHandler("st-h-resp")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.ok(respStreamOut?.content?.getReader);
+  const respReader = respStreamOut.content.getReader();
+  while (!(await respReader.read()).done) {}
+  assert.equal(detectiveLogs.at(-1).actualServiceTier, "priority");
+  assert.equal(detectiveLogs.at(-1).receipt.tierMultiplier, 2.0);
+});
+
+test("외부 확장 연결 가이드 사이드 패널 렌더링·열기/닫기·복사·이름채우기·테마·언로드 정리 및 결함 격리", async () => {
+  const byId = new Map();
+  let uiThemeCalls = 0;
+  let injectStylesCalls = 0;
+  let renderUiCalls = 0;
+  let fullscreenCalls = 0;
+  const copied = [];
+  const inputMock = { value: "", focused: false, focus() { this.focused = true; } };
+
+  const makeEl = (tag) => {
+    const el = {
+      tagName: String(tag || "div").toUpperCase(),
+      _id: "",
+      _innerHTML: "",
+      _textContent: "",
+      className: "",
+      style: { cssText: "", display: "" },
+      attrs: new Map(),
+      listeners: new Map(),
+      children: [],
+      removed: false,
+      get id() { return this._id; },
+      set id(v) {
+        if (this._id) byId.delete(this._id);
+        this._id = String(v || "");
+        if (this._id) byId.set(this._id, this);
+      },
+      get innerHTML() { return this._innerHTML; },
+      set innerHTML(v) { this._innerHTML = String(v || ""); },
+      get textContent() { return this._textContent; },
+      set textContent(v) { this._textContent = String(v || ""); },
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      getAttribute(k) { return this.attrs.get(k) ?? null; },
+      appendChild(child) {
+        if (child?.id) byId.set(child.id, child);
+        this.children.push(child);
+        return child;
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      },
+      dispatch(type) {
+        for (const fn of (this.listeners.get(type) || [])) fn({ currentTarget: this });
+      },
+      remove() {
+        this.removed = true;
+        if (this._id) byId.delete(this._id);
+      },
+      querySelector(sel) {
+        if (sel === "#maru-ext-guide-close") {
+          const btn = makeEl("button");
+          this._closeBtn = btn;
+          return btn;
+        }
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === "[data-copy-ext-spec]") {
+          const b = makeEl("button");
+          b.textContent = "프로토콜 규격 복사";
+          this._copySpecBtn = b;
+          return [b];
+        }
+        if (sel === "[data-copy-ext-starter]") {
+          const b = makeEl("button");
+          b.textContent = "스타터 코드 복사";
+          this._copyStarterBtn = b;
+          return [b];
+        }
+        if (sel === "[data-copy-ext-prompt]") {
+          const b = makeEl("button");
+          b.textContent = "프롬프트 복사";
+          b.setAttribute("data-copy-ext-prompt", "usage-hud");
+          this._copyPromptBtn = b;
+          return [b];
+        }
+        if (sel === "[data-fill-ext-guide-name]") {
+          const b = makeEl("button");
+          b.setAttribute("data-fill-ext-guide-name", "usage-hud");
+          this._fillBtn = b;
+          return [b];
+        }
+        if (sel === "[data-scroll-compat-rules]") {
+          return [];
+        }
+        return [];
+      }
+    };
+    return el;
+  };
+
+  const bodyEl = makeEl("body");
+  const mockDoc = {
+    body: bodyEl,
+    documentElement: bodyEl,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => byId.get(id) || null
+  };
+  const mountRoot = {
+    querySelector: (sel) => (sel === "#maru-ext-ipc-input" ? inputMock : null)
+  };
+
+  const ctx = {
+    PLUGIN_ID: "maru-provider-hub",
+    isApi3: true,
+    uiTopTab: "detective",
+    appState: { entries: [], compatRules: [], externalIpc: { enabled: true, allowedPlugins: [], permissions: {} } },
+    findApiWith: () => null,
+    saveStateOnly: async () => {},
+    renderUi: () => { renderUiCalls += 1; },
+    injectStyles: () => { injectStylesCalls += 1; },
+    applyUiTheme: (el) => {
+      if (el) {
+        uiThemeCalls += 1;
+        el.setAttribute("data-maru-theme", "pastel");
+      }
+    },
+    copyTextSmart: async (txt) => { copied.push(txt); },
+    escapeHtml: (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+    isLibraModelEntry: () => false,
+    evalRouterCondition: () => false,
+    collectRouterScopeTexts: () => ({ all: "", system: "", user: "" }),
+    RisuBridge: {
+      getDoc: () => mockDoc,
+      getMountRoot: () => mountRoot,
+      showFullscreen: () => { fullscreenCalls += 1; }
+    },
+    setTimeout: (fn) => { fn(); return 0; },
+    console
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${["createMaruCompatModule", "MaruCompatModule"].map(grab).join("\n")}\n;globalThis.__guide = { MaruCompatModule };`,
+    ctx
+  );
+  const M = ctx.__guide.MaruCompatModule;
+
+  // 1) 레시피·규격·스타터 코드 내용 검증
+  assert.equal(M.EXTERNAL_IPC_GUIDE_RECIPES.length, 5);
+  for (const r of M.EXTERNAL_IPC_GUIDE_RECIPES) {
+    assert.ok(r.id && r.title && Array.isArray(r.tags) && r.tags.length > 0 && r.prompt);
+  }
+  for (const requiredToken of [
+    "maru-hub-ipc",
+    "//@allowed-ipc maru-provider-hub",
+    "actualModel",
+    "inputTokens",
+    "cachedTokens",
+    "requestedAt",
+    "time",
+    "models:list",
+    "usage:latest",
+    "usage:completed",
+    "aux-start",
+    "aux-end",
+    "llm:invoke"
+  ]) {
+    assert.ok(M.EXT_IPC_PROTOCOL_SPEC_TEXT.includes(requiredToken), `규격 텍스트에 ${requiredToken} 포함`);
+    assert.ok(M.EXT_IPC_STARTER_SNIPPET.includes(requiredToken), `스타터 스니펫에 ${requiredToken} 포함`);
+  }
+
+  // 2) 가이드 패널 HTML 및 메인 섹션 버튼 검증
+  const panelHtml = M.buildGuidePanelHtml();
+  for (const label of [
+    "연결 허용",
+    "양방향 강제 패치",
+    "본체 헤더 재적용",
+    "무IPC 강제 호환 규칙",
+    "실시간 모델 · 토큰 · 캐시 · 요청 시각 HUD 확장",
+    "마루 모델 직접 호출 보조 플러그인",
+    "기존 외부 플러그인에 마루 IPC 붙이기"
+  ]) {
+    assert.ok(panelHtml.includes(label), `패널 HTML에 ${label} 포함`);
+  }
+  const mainHtml = M.renderMainSectionsHtml();
+  assert.ok(mainHtml.includes('id="maru-open-ext-ipc-guide-btn"'));
+  assert.ok(mainHtml.includes("외부 확장 가이드"));
+  assert.ok(mainHtml.includes('id="maru-open-ext-ipc-guide-inline"'));
+
+  // 3) 열기 -> 테마 동기화 -> 복사/이름 채우기 -> 닫기 -> 언로드 정리
+  M.openGuidePanel();
+  assert.equal(M.getInternalState().extIpcGuidePanelOpen, true);
+  assert.equal(fullscreenCalls, 1);
+  assert.equal(injectStylesCalls, 1);
+  const panelEl = byId.get("maru-ext-ipc-guide-panel");
+  const backdropEl = byId.get("maru-ext-ipc-guide-backdrop");
+  assert.ok(panelEl && backdropEl);
+  assert.equal(panelEl.style.display, "flex");
+  assert.equal(backdropEl.style.display, "block");
+  assert.equal(panelEl.getAttribute("data-maru-theme"), "pastel");
+  assert.ok(panelEl.innerHTML.includes("외부 확장 연결 가이드"));
+
+  const beforeThemeCalls = uiThemeCalls;
+  M.syncGuideTheme();
+  assert.equal(uiThemeCalls, beforeThemeCalls + 2, "패널 + 백드롭 테마 동기화");
+
+  await panelEl._copySpecBtn.dispatch("click");
+  await panelEl._copyStarterBtn.dispatch("click");
+  await panelEl._copyPromptBtn.dispatch("click");
+  assert.equal(copied.length, 3);
+  assert.equal(copied[0], M.EXT_IPC_PROTOCOL_SPEC_TEXT);
+  assert.equal(copied[1], M.EXT_IPC_STARTER_SNIPPET);
+  assert.equal(copied[2], M.EXTERNAL_IPC_GUIDE_RECIPES[0].prompt);
+
+  panelEl._fillBtn.dispatch("click");
+  assert.equal(M.getInternalState().extIpcGuidePanelOpen, false);
+  assert.equal(ctx.uiTopTab, "profiles");
+  assert.equal(renderUiCalls, 1);
+  assert.equal(inputMock.value, "maru_usage_hud");
+  assert.equal(inputMock.focused, true);
+  assert.equal(M.getInternalState().externalIpcUiState.inputDraft, "maru_usage_hud");
+  assert.equal(panelEl.style.display, "none");
+  assert.equal(backdropEl.style.display, "none");
+
+  M.openGuidePanel();
+  assert.equal(M.getInternalState().extIpcGuidePanelOpen, true);
+  await M.stop();
+  assert.equal(M.getInternalState().extIpcGuidePanelOpen, false);
+  assert.equal(panelEl.removed, true);
+  assert.equal(backdropEl.removed, true);
+
+  // 4) 결함 격리: getDoc 예외가 발생해도 절대 throw 하지 않음
+  ctx.RisuBridge.getDoc = () => { throw new Error("DOM_BROKEN"); };
+  assert.doesNotThrow(() => M.openGuidePanel());
+  assert.doesNotThrow(() => M.closeGuidePanel());
+  assert.doesNotThrow(() => M.syncGuideTheme());
+});
+
