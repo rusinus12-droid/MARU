@@ -4591,6 +4591,13 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
       versionOfPlugin: "1.2.0",
       allowedIPC: ["maru-provider-hub"],
       script: "//@name my_custom_ext\n//@allowed-ipc maru-provider-hub\n"
+    },
+    {
+      name: "third_party_plain",
+      displayName: "Third Party Plain",
+      versionOfPlugin: "0.9.0",
+      allowedIPC: [],
+      script: "//@name third_party_plain\r\n//@version 0.9.0\r\nconsole.log('plain');\r\n"
     }
   ];
 
@@ -5132,4 +5139,40 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
   // 4) UI 렌더러도 비정상 상태에서 절대 throw 하지 않음
   assert.ok(typeof M.renderMainSectionsHtml() === "string");
   assert.ok(typeof M.renderDraftProtocolBoxHtml(null) === "string");
+
+  // F) 양방향 강제 패치 (외부 플러그인 상단에도 //@allowed-ipc maru-provider-hub 자동 주입/복원/회수)
+  const peerPatchedCrlf = M.patchPeerScriptIpc("//@name x\r\n//@version 1.0.0\r\n", true);
+  assert.ok(peerPatchedCrlf.includes("//@version 1.0.0\r\n// [MARU Bridge IPC]\r\n//@allowed-ipc maru-provider-hub\r\n"));
+  assert.equal(M.patchPeerScriptIpc("//@name x\n//@allowed-ipc maru-provider-hub\n", true).includes("[MARU Bridge IPC]"), false, "이미 선언돼 있으면 중복 삽입 안 함");
+  assert.equal(M.patchPeerScriptIpc(peerPatchedCrlf, false).includes("[MARU Bridge IPC]"), false, "회수 시 주입 블록 제거");
+
+  // 마루를 선언하지 않은 third_party_plain 은 installedOthers 에 잡힘
+  const preRefresh = await M.refreshState();
+  assert.ok(preRefresh.installedOthers.some((o) => o.pluginName === "third_party_plain"));
+
+  // forcePatchPeerPlugin -> 마루 본체 + third_party_plain 양쪽 동시 패치
+  const forceRes = await M.forcePatchPeerPlugin("third_party_plain");
+  assert.equal(forceRes.ok, true);
+  assert.deepEqual([...(forceRes.patchedPeers || [])], ["third_party_plain"]);
+  assert.ok(mockDbPlugins[0].allowedIPC.includes("third_party_plain"));
+  assert.ok(mockDbPlugins[2].allowedIPC.includes("maru-provider-hub"));
+  assert.ok(mockDbPlugins[2].script.includes("// [MARU Bridge IPC]\r\n//@allowed-ipc maru-provider-hub"));
+  assert.ok(M.renderMainSectionsHtml().includes("양방향 패치됨"));
+
+  // 상대 플러그인 업데이트로 헤더가 초기화된 경우 peerDrift 감지 및 syncHeader 복원
+  mockDbPlugins[2].allowedIPC = [];
+  mockDbPlugins[2].script = "//@name third_party_plain\r\n//@version 0.9.1\r\n";
+  const peerDriftRes = await M.refreshState();
+  assert.deepEqual([...(peerDriftRes.peerDrift || [])], ["third_party_plain"]);
+  assert.ok(M.renderMainSectionsHtml().includes("외부 플러그인 누락: third_party_plain"));
+  const peerRestoreRes = await M.syncHeader();
+  assert.equal(peerRestoreRes.ok, true);
+  assert.ok(mockDbPlugins[2].allowedIPC.includes("maru-provider-hub"));
+
+  // revokePlugin 시 양방향 패치됐던 상대 플러그인 헤더도 깨끗이 회수
+  const revokeRes = await M.revokePlugin("third_party_plain");
+  assert.equal(revokeRes.ok, true);
+  assert.equal(mockDbPlugins[0].allowedIPC.includes("third_party_plain"), false);
+  assert.equal(mockDbPlugins[2].allowedIPC.includes("maru-provider-hub"), false);
+  assert.equal(mockDbPlugins[2].script.includes("[MARU Bridge IPC]"), false);
 });

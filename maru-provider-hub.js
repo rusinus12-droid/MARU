@@ -173,6 +173,7 @@
     externalIpc: {
       enabled: true,
       allowedPlugins: [],
+      bidirectionalPlugins: [],
       permissions: {},
       defaultAuxTargetEntryId: ""
     },
@@ -3049,6 +3050,7 @@
     const MARU_HUB_CHANNEL = "maru-hub-ipc";
     const MARU_EXT_PLUGIN_NAME_RE = /^[A-Za-z0-9._-]{2,80}$/;
     const MARU_CUSTOM_IPC_BLOCK_RE = /\r?\n?\/\/ \[MARU Custom IPC\]\r?\n\/\/@allowed-ipc[^\r\n]*/g;
+    const MARU_PEER_IPC_BLOCK_RE = /\r?\n?\/\/ \[MARU Bridge IPC\]\r?\n\/\/@allowed-ipc[^\r\n]*/g;
     const MARU_EXTERNAL_INFLIGHT_TTL_MS = 180000;
     const externalAuxInFlightMap = new Map();
     const maruHubPeers = new Map();
@@ -3060,7 +3062,9 @@
     };
     const externalIpcUiState = {
       candidates: [],
+      installedOthers: [],
       drift: null,
+      peerDrift: [],
       statusText: "",
       statusTone: "info",
       manualLine: "",
@@ -3129,6 +3133,8 @@
       return safeRun("normalizeExternalIpcConfig", () => {
         const r = raw && typeof raw === "object" ? raw : {};
         const allowedPlugins = normalizeCustomIpcAllow(r.allowedPlugins || []);
+        const allowedSet = new Set(allowedPlugins);
+        const bidirectionalPlugins = normalizeCustomIpcAllow(r.bidirectionalPlugins || []).filter((n) => allowedSet.has(n));
         const rawPerms = r.permissions && typeof r.permissions === "object" ? r.permissions : {};
         const permissions = {};
         for (const name of allowedPlugins) {
@@ -3140,10 +3146,11 @@
         return {
           enabled: r.enabled !== false,
           allowedPlugins,
+          bidirectionalPlugins,
           permissions,
           defaultAuxTargetEntryId: String(r.defaultAuxTargetEntryId || "").trim()
         };
-      }, { enabled: true, allowedPlugins: [], permissions: {}, defaultAuxTargetEntryId: "" });
+      }, { enabled: true, allowedPlugins: [], bidirectionalPlugins: [], permissions: {}, defaultAuxTargetEntryId: "" });
     }
 
     function parsePluginHeader(script = "") {
@@ -3188,6 +3195,30 @@
       return lines.join(eol);
     }
 
+    function patchPeerScriptIpc(script, includeMaru = true) {
+      const selfId = typeof PLUGIN_ID === "string" ? PLUGIN_ID : "maru-provider-hub";
+      const stripped = String(script || "").replace(MARU_PEER_IPC_BLOCK_RE, "");
+      if (!includeMaru) return stripped;
+      const existingIpc = parsePluginHeader(stripped).allowedIPC;
+      if (existingIpc.includes(selfId)) return stripped;
+      const eol = stripped.includes("\r\n") ? "\r\n" : "\n";
+      const lines = stripped.split(/\r?\n/);
+      let allowedIdx = -1;
+      let verIdx = -1;
+      let nameIdx = -1;
+      for (let i = 0; i < Math.min(lines.length, 40); i += 1) {
+        const tr = lines[i].trim();
+        if (tr.startsWith("//@allowed-ipc")) allowedIdx = i;
+        else if (tr.startsWith("//@version")) verIdx = i;
+        else if (tr.startsWith("//@name")) nameIdx = i;
+      }
+      const insertAfter = allowedIdx >= 0 ? allowedIdx : verIdx >= 0 ? verIdx : nameIdx;
+      const peerBlock = ["// [MARU Bridge IPC]", `//@allowed-ipc ${selfId}`];
+      if (insertAfter >= 0) lines.splice(insertAfter + 1, 0, ...peerBlock);
+      else lines.unshift(...peerBlock);
+      return lines.join(eol);
+    }
+
     function computeSyncStatus(coreRec, customNames = []) {
       const custom = normalizeCustomIpcAllow(customNames);
       if (!custom.length) return { needed: false, missing: [], allowed: [] };
@@ -3214,20 +3245,59 @@
 
     async function syncHeader(options = {}) {
       const selfId = typeof PLUGIN_ID === "string" ? PLUGIN_ID : "maru-provider-hub";
-      const custom = normalizeCustomIpcAllow(appState?.externalIpc?.allowedPlugins || []);
+      const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+      const custom = cfg.allowedPlugins;
       const manualLine = custom.length ? `//@allowed-ipc ${custom.join(" ")}` : "";
       const existing = await readInstalledPlugins();
       if (!existing) return { ok: false, reason: "db_unreadable", allowed: custom, manualLine };
       const coreIdx = existing.findIndex((p) => p.name === selfId);
       if (coreIdx < 0) return { ok: false, reason: "core_not_in_db", allowed: custom, manualLine };
 
-      const nextScript = patchScriptIpc(existing[coreIdx].script || "", custom);
-      const nextHeader = parsePluginHeader(nextScript);
-      const nextPlugins = existing.map((p, idx) => (idx === coreIdx ? {
-        ...p,
-        script: nextScript,
-        allowedIPC: nextHeader.allowedIPC
-      } : { ...p }));
+      const targetPeers = Array.isArray(options?.patchPeers)
+        ? normalizeCustomIpcAllow(options.patchPeers)
+        : options?.includePeers !== false
+          ? cfg.bidirectionalPlugins
+          : [];
+      const targetPeerSet = new Set(targetPeers);
+      const unpatchPeerSet = new Set(
+        Array.isArray(options?.unpatchPeers) ? normalizeCustomIpcAllow(options.unpatchPeers) : []
+      );
+      const patchedPeers = [];
+      const seenPeers = new Set();
+
+      const nextPlugins = existing.map((p, idx) => {
+        if (idx === coreIdx) {
+          const nextScript = patchScriptIpc(p.script || "", custom);
+          const nextHeader = parsePluginHeader(nextScript);
+          return {
+            ...p,
+            script: nextScript,
+            allowedIPC: nextHeader.allowedIPC
+          };
+        }
+        if (targetPeerSet.has(p.name)) {
+          seenPeers.add(p.name);
+          const nextScript = patchPeerScriptIpc(p.script || "", true);
+          const nextHeader = parsePluginHeader(nextScript);
+          patchedPeers.push(p.name);
+          return {
+            ...p,
+            script: nextScript,
+            allowedIPC: nextHeader.allowedIPC
+          };
+        }
+        if (unpatchPeerSet.has(p.name)) {
+          const nextScript = patchPeerScriptIpc(p.script || "", false);
+          const nextHeader = parsePluginHeader(nextScript);
+          return {
+            ...p,
+            script: nextScript,
+            allowedIPC: nextHeader.allowedIPC
+          };
+        }
+        return { ...p };
+      });
+      const missingPeers = targetPeers.filter((n) => !seenPeers.has(n));
 
       const permApi = findApiWith(["requestPluginPermission"]);
       let granted = true;
@@ -3240,12 +3310,12 @@
       }
       const writeApi = findApiWith(["setDatabase"]);
       if (!granted || typeof writeApi?.setDatabase !== "function") {
-        return { ok: false, reason: "db_write_denied", allowed: custom, manualLine };
+        return { ok: false, reason: "db_write_denied", allowed: custom, manualLine, patchedPeers, missingPeers };
       }
       try {
         await writeApi.setDatabase({ plugins: nextPlugins });
       } catch (err) {
-        return { ok: false, reason: String(err?.message || err), allowed: custom, manualLine };
+        return { ok: false, reason: String(err?.message || err), allowed: custom, manualLine, patchedPeers, missingPeers };
       }
       if (options?.reload !== false) {
         const loadApi = findApiWith(["loadPlugins"]);
@@ -3254,7 +3324,8 @@
         }
       }
       externalIpcUiState.drift = null;
-      return { ok: true, allowed: custom, reloading: options?.reload !== false };
+      externalIpcUiState.peerDrift = [];
+      return { ok: true, allowed: custom, patchedPeers, missingPeers, reloading: options?.reload !== false };
     }
 
     async function refreshState() {
@@ -3263,17 +3334,21 @@
         const selfId = typeof PLUGIN_ID === "string" ? PLUGIN_ID : "maru-provider-hub";
         const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
         const plugins = await readInstalledPlugins();
+        const bidirectionalSet = new Set(cfg.bidirectionalPlugins);
         if (!plugins) {
           externalIpcUiState.drift = null;
+          externalIpcUiState.peerDrift = [];
+          externalIpcUiState.installedOthers = [];
           externalIpcUiState.candidates = cfg.allowedPlugins.map((name) => ({
             pluginName: name,
             displayName: name,
             version: "",
             allowed: true,
             connected: maruHubPeers.has(name),
-            targetsMaru: false
+            targetsMaru: false,
+            bidirectional: bidirectionalSet.has(name)
           }));
-          return { drift: null, candidates: externalIpcUiState.candidates };
+          return { drift: null, peerDrift: [], candidates: externalIpcUiState.candidates, installedOthers: [] };
         }
         const builtin = new Set([selfId, ...MARU_BUILTIN_IPC_PLUGINS]);
         const allowedSet = new Set(cfg.allowedPlugins);
@@ -3287,12 +3362,25 @@
             : []
         );
         const candidates = [];
+        const installedOthers = [];
+        const peerDrift = [];
         const seen = new Set();
         for (const p of plugins) {
           if (!p?.name || builtin.has(p.name)) continue;
           const h = p.script ? parsePluginHeader(p.script) : { allowedIPC: Array.isArray(p.allowedIPC) ? p.allowedIPC : [] };
-          const targetsMaru = (h.allowedIPC || []).includes(selfId) || (Array.isArray(p.allowedIPC) && p.allowedIPC.includes(selfId));
-          if (!targetsMaru && !allowedSet.has(p.name) && !maruHubPeers.has(p.name)) continue;
+          const peerIpc = Array.isArray(p.allowedIPC) && p.allowedIPC.length ? p.allowedIPC : (h.allowedIPC || []);
+          const targetsMaru = peerIpc.includes(selfId) || (h.allowedIPC || []).includes(selfId);
+          if (bidirectionalSet.has(p.name) && !targetsMaru) {
+            peerDrift.push(p.name);
+          }
+          if (!targetsMaru && !allowedSet.has(p.name) && !maruHubPeers.has(p.name)) {
+            installedOthers.push({
+              pluginName: p.name,
+              displayName: String(p.displayName || h.displayName || p.name),
+              version: String(p.versionOfPlugin || h.version || "")
+            });
+            continue;
+          }
           seen.add(p.name);
           candidates.push({
             pluginName: p.name,
@@ -3300,7 +3388,8 @@
             version: String(p.versionOfPlugin || h.version || ""),
             allowed: allowedSet.has(p.name) || coreAllowed.has(p.name),
             connected: maruHubPeers.has(p.name),
-            targetsMaru
+            targetsMaru,
+            bidirectional: bidirectionalSet.has(p.name)
           });
         }
         for (const name of cfg.allowedPlugins) {
@@ -3311,11 +3400,15 @@
             version: "",
             allowed: true,
             connected: maruHubPeers.has(name),
-            targetsMaru: false
+            targetsMaru: false,
+            bidirectional: bidirectionalSet.has(name),
+            missingInDb: true
           });
         }
         externalIpcUiState.candidates = candidates;
-        return { drift: externalIpcUiState.drift, candidates };
+        externalIpcUiState.installedOthers = installedOthers;
+        externalIpcUiState.peerDrift = peerDrift;
+        return { drift: externalIpcUiState.drift, peerDrift, candidates, installedOthers };
       } finally {
         externalIpcUiState.loading = false;
       }
@@ -3335,27 +3428,52 @@
       }
       const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
       const nextAllowed = normalizeCustomIpcAllow([...cfg.allowedPlugins, name]);
+      const nextBidirectional = options?.bidirectional === true
+        ? normalizeCustomIpcAllow([...cfg.bidirectionalPlugins, name])
+        : cfg.bidirectionalPlugins;
       const nextPerms = { ...cfg.permissions, [name]: normalizePerm(cfg.permissions[name]) };
-      appState.externalIpc = { ...cfg, allowedPlugins: nextAllowed, permissions: nextPerms };
+      appState.externalIpc = {
+        ...cfg,
+        allowedPlugins: nextAllowed,
+        bidirectionalPlugins: nextBidirectional,
+        permissions: nextPerms
+      };
       await saveStateOnly();
-      const syncRes = await syncHeader(options);
+      const syncRes = await syncHeader({
+        ...options,
+        ...(options?.bidirectional === true ? { patchPeers: nextBidirectional } : {})
+      });
       await refreshState();
       return syncRes;
+    }
+
+    async function forcePatchPeerPlugin(pluginName, options = {}) {
+      return allowPlugin(pluginName, { ...options, bidirectional: true });
     }
 
     async function revokePlugin(pluginName, options = {}) {
       const name = String(pluginName || "").trim();
       const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+      const wasBidirectional = cfg.bidirectionalPlugins.includes(name);
       const nextAllowed = cfg.allowedPlugins.filter((n) => n !== name);
+      const nextBidirectional = cfg.bidirectionalPlugins.filter((n) => n !== name);
       const nextPerms = { ...cfg.permissions };
       delete nextPerms[name];
-      appState.externalIpc = { ...cfg, allowedPlugins: nextAllowed, permissions: nextPerms };
+      appState.externalIpc = {
+        ...cfg,
+        allowedPlugins: nextAllowed,
+        bidirectionalPlugins: nextBidirectional,
+        permissions: nextPerms
+      };
       maruHubPeers.delete(name);
       for (const [k, rec] of externalAuxInFlightMap.entries()) {
         if (rec?.sender === name) externalAuxInFlightMap.delete(k);
       }
       await saveStateOnly();
-      const syncRes = await syncHeader(options);
+      const syncRes = await syncHeader({
+        ...options,
+        ...(wasBidirectional ? { unpatchPeers: [name] } : {})
+      });
       await refreshState();
       return syncRes;
     }
@@ -4132,17 +4250,22 @@
       const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
       const activeEntries = (appState.entries || []).filter((x) => x && x.enabled !== false);
       const candidates = Array.isArray(externalIpcUiState.candidates) ? externalIpcUiState.candidates : [];
+      const installedOthers = Array.isArray(externalIpcUiState.installedOthers) ? externalIpcUiState.installedOthers : [];
       const drift = externalIpcUiState.drift;
+      const peerDrift = Array.isArray(externalIpcUiState.peerDrift) ? externalIpcUiState.peerDrift : [];
       const statusToneStyle = externalIpcUiState.statusTone === "bad"
         ? "background:var(--maru-danger-soft);color:var(--maru-danger);border:1px solid var(--maru-danger);"
         : externalIpcUiState.statusTone === "ok"
           ? "background:var(--maru-ok-soft);color:var(--maru-ok-ink);border:1px solid var(--maru-ok-line);"
           : "background:var(--maru-surface);color:var(--maru-ink-2);border:1px solid var(--maru-line);";
 
-      const driftBannerHtml = drift?.needed
+      const driftParts = [];
+      if (drift?.needed && drift.missing?.length) driftParts.push(`마루 본체 누락: ${drift.missing.join(", ")}`);
+      if (peerDrift.length) driftParts.push(`외부 플러그인 누락: ${peerDrift.join(", ")}`);
+      const driftBannerHtml = driftParts.length
         ? `<div style="margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--maru-danger-soft);border:1px solid var(--maru-danger);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <div style="font-size:11.5px;color:var(--maru-danger);"><b>마루 본체 업데이트 후 외부 IPC 허용 목록이 초기화되었습니다.</b><br>누락된 플러그인: <code>${escapeHtml(drift.missing.join(", "))}</code></div>
-            <button type="button" class="maru-btn" id="maru-ext-ipc-drift-sync" style="min-height:30px;padding:4px 10px;font-size:11.5px;">본체 헤더 지금 복원</button>
+            <div style="font-size:11.5px;color:var(--maru-danger);"><b>플러그인 업데이트 후 IPC 허용 헤더가 초기화되었습니다.</b><br><code>${escapeHtml(driftParts.join(" · "))}</code></div>
+            <button type="button" class="maru-btn" id="maru-ext-ipc-drift-sync" style="min-height:30px;padding:4px 10px;font-size:11.5px;">헤더 지금 복원</button>
           </div>`
         : "";
 
@@ -4160,6 +4283,13 @@
                   : c.allowed
                     ? `<span style="font-size:10.5px;font-weight:800;padding:1px 7px;border-radius:999px;background:var(--maru-info-soft);color:var(--maru-info);">허용됨 · 대기</span>`
                     : `<span style="font-size:10.5px;font-weight:800;padding:1px 7px;border-radius:999px;background:var(--maru-danger-soft);color:var(--maru-danger);">차단됨</span>`;
+                const peerHeaderBadgeHtml = c.targetsMaru
+                  ? (c.bidirectional
+                    ? `<span style="font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;background:var(--maru-soft);color:var(--maru-ink-2);margin-left:4px;">양방향 패치됨</span>`
+                    : "")
+                  : (!c.missingInDb
+                    ? `<span style="font-size:10.5px;font-weight:700;padding:1px 7px;border-radius:999px;background:var(--maru-danger-soft);color:var(--maru-danger);margin-left:4px;">상대 헤더 미선언</span>`
+                    : "");
                 const permControls = c.allowed
                   ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:7px;padding-top:7px;border-top:1px dashed var(--maru-line);font-size:11.5px;">
                       <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-ext-ipc-perm="readModels" data-ext-plugin="${escapeHtml(pName)}" ${perm.readModels ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>모델·사용량 읽기</span></label>
@@ -4176,9 +4306,12 @@
                     <div style="font-size:12px;">
                       <b>${escapeHtml(c.displayName || pName)}</b>
                       <code style="font-size:11px;color:var(--maru-muted);margin-left:4px;">${escapeHtml(pName)}${c.version ? ` v${escapeHtml(c.version)}` : ""}</code>
-                      ${badgeHtml}
+                      ${badgeHtml}${peerHeaderBadgeHtml}
                     </div>
-                    <div>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      ${!c.targetsMaru && !c.missingInDb
+                        ? `<button type="button" class="maru-btn-soft" data-ext-ipc-force-peer="${escapeHtml(pName)}" style="min-height:26px;padding:3px 9px;font-size:11.2px;border-color:var(--maru-accent);color:var(--maru-accent-ink);">상대 헤더 강제 패치</button>`
+                        : ""}
                       ${c.allowed
                         ? `<button type="button" class="maru-btn-danger" data-ext-ipc-revoke="${escapeHtml(pName)}" style="min-height:26px;padding:3px 9px;font-size:11.2px;">해제</button>`
                         : `<button type="button" class="maru-btn" data-ext-ipc-allow="${escapeHtml(pName)}" style="min-height:26px;padding:3px 9px;font-size:11.2px;">연결 허용</button>`}
@@ -4188,6 +4321,15 @@
                 </div>`;
               }).join("")}
             </div>
+          </div>`
+        : "";
+
+      const installedPickHtml = installedOthers.length
+        ? `<div style="margin-top:8px;">
+            <select class="maru-select" id="maru-ext-ipc-installed-pick" style="font-size:11.5px;">
+              <option value="">설치된 RisuAI 플러그인에서 빠른 선택 (${installedOthers.length}개)…</option>
+              ${installedOthers.map((o) => `<option value="${escapeHtml(o.pluginName)}">${escapeHtml(o.displayName)} (${escapeHtml(o.pluginName)}${o.version ? ` v${escapeHtml(o.version)}` : ""})</option>`).join("")}
+            </select>
           </div>`
         : "";
 
@@ -4209,11 +4351,13 @@
               <button type="button" class="maru-btn-soft" id="maru-ext-ipc-reapply" style="min-height:28px;padding:3px 9px;font-size:11.2px;">본체 헤더 재적용</button>
             </div>
           </div>
-          <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">외부 플러그인의 <code>//@name</code>을 추가하면 마루의 <code>//@allowed-ipc</code> 헤더를 자동 갱신하고 <code>maru-hub-ipc</code> 채널로 모델 정보·실제 모델명·입력/캐시 토큰·요청 시각을 공유할 수 있습니다.</div>
+          <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">외부 플러그인의 <code>//@name</code>을 추가하면 마루의 <code>//@allowed-ipc</code> 헤더를 자동 갱신하고, <b>양방향 강제 패치</b>는 상대 플러그인 상단에도 <code>//@allowed-ipc maru-provider-hub</code>를 함께 삽입합니다. (※ 실제 통신에는 상대 플러그인 내부의 IPC 송수신 코드가 필요합니다.)</div>
           ${driftBannerHtml}
+          ${installedPickHtml}
           <div style="display:flex;gap:8px;align-items:center;margin-top:9px;flex-wrap:wrap;">
             <input class="maru-input" id="maru-ext-ipc-input" value="${escapeHtml(externalIpcUiState.inputDraft || "")}" placeholder="외부 플러그인 //@name 입력 (예: my_custom_ext)" style="flex:1 1 220px;min-width:0;" autocomplete="off" spellcheck="false" />
             <button type="button" class="maru-btn" id="maru-ext-ipc-add" style="min-height:34px;padding:6px 14px;font-size:12px;">연결 허용</button>
+            <button type="button" class="maru-btn-soft" id="maru-ext-ipc-force-add" style="min-height:34px;padding:6px 12px;font-size:12px;border-color:var(--maru-accent);color:var(--maru-accent-ink);font-weight:700;">양방향 강제 패치</button>
           </div>
           ${externalIpcUiState.statusText ? `<div style="margin-top:7px;padding:7px 10px;border-radius:8px;font-size:11.4px;${statusToneStyle}">${escapeHtml(externalIpcUiState.statusText)}${externalIpcUiState.manualLine ? `<br><code style="user-select:all;">${escapeHtml(externalIpcUiState.manualLine)}</code>` : ""}</div>` : ""}
           <div style="margin-top:8px;">
@@ -4357,6 +4501,13 @@
     function bindMainEvents(root) {
       safeRun("bindMainEvents", () => {
         if (!root) return;
+        root.querySelector("#maru-ext-ipc-installed-pick")?.addEventListener("change", (e) => {
+          const picked = String(e.currentTarget.value || "").trim();
+          if (!picked) return;
+          externalIpcUiState.inputDraft = picked;
+          const inp = root.querySelector("#maru-ext-ipc-input");
+          if (inp) inp.value = picked;
+        });
         root.querySelector("#maru-ext-ipc-input")?.addEventListener("input", (e) => {
           externalIpcUiState.inputDraft = String(e.currentTarget.value || "");
         });
@@ -4384,11 +4535,17 @@
             if (res?.ok) {
               externalIpcUiState.statusTone = "ok";
               externalIpcUiState.manualLine = "";
+              const peerNote = Array.isArray(res.patchedPeers) && res.patchedPeers.length
+                ? ` · 상대 헤더 패치: ${res.patchedPeers.join(", ")}`
+                : "";
+              const missingNote = Array.isArray(res.missingPeers) && res.missingPeers.length
+                ? ` (DB 미발견: ${res.missingPeers.join(", ")})`
+                : "";
               externalIpcUiState.statusText = res.alreadyBuiltin
                 ? "기본 내장 IPC 플러그인입니다."
                 : res.reloading
-                  ? `본체 //@allowed-ipc 갱신 완료 (${(res.allowed || []).length}건) · 플러그인을 다시 불러옵니다.`
-                  : `본체 //@allowed-ipc 갱신 완료 (${(res.allowed || []).length}건)`;
+                  ? `IPC 헤더 갱신 완료 (${(res.allowed || []).length}건${peerNote})${missingNote} · 플러그인을 다시 불러옵니다.`
+                  : `IPC 헤더 갱신 완료 (${(res.allowed || []).length}건${peerNote})${missingNote}`;
             } else {
               externalIpcUiState.statusTone = "bad";
               externalIpcUiState.manualLine = String(res?.manualLine || "");
@@ -4412,6 +4569,14 @@
             return res;
           });
         });
+        root.querySelector("#maru-ext-ipc-force-add")?.addEventListener("click", async () => {
+          const inputVal = String(root.querySelector("#maru-ext-ipc-input")?.value || externalIpcUiState.inputDraft || "").trim();
+          await runSyncAction(async () => {
+            const res = await forcePatchPeerPlugin(inputVal);
+            externalIpcUiState.inputDraft = "";
+            return res;
+          });
+        });
         root.querySelector("#maru-ext-ipc-reapply")?.addEventListener("click", () => void runSyncAction(() => syncHeader()));
         root.querySelector("#maru-ext-ipc-drift-sync")?.addEventListener("click", () => void runSyncAction(() => syncHeader()));
 
@@ -4419,6 +4584,12 @@
           btn.addEventListener("click", () => {
             const name = btn.getAttribute("data-ext-ipc-allow") || "";
             void runSyncAction(() => allowPlugin(name));
+          });
+        });
+        root.querySelectorAll("[data-ext-ipc-force-peer]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const name = btn.getAttribute("data-ext-ipc-force-peer") || "";
+            void runSyncAction(() => forcePatchPeerPlugin(name));
           });
         });
         root.querySelectorAll("[data-ext-ipc-revoke]").forEach((btn) => {
@@ -4534,17 +4705,20 @@
       MARU_HUB_CHANNEL,
       MARU_EXT_PLUGIN_NAME_RE,
       MARU_CUSTOM_IPC_BLOCK_RE,
+      MARU_PEER_IPC_BLOCK_RE,
       MARU_EXTERNAL_INFLIGHT_TTL_MS,
       normalizeCustomIpcAllow,
       normalizePerm,
       normalizeExternalIpcConfig,
       parsePluginHeader,
       patchScriptIpc,
+      patchPeerScriptIpc,
       computeSyncStatus,
       readInstalledPlugins,
       syncHeader,
       refreshState,
       allowPlugin,
+      forcePatchPeerPlugin,
       revokePlugin,
       buildUsageRecord,
       recordAndBroadcastUsage,
