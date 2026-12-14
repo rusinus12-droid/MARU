@@ -3,6 +3,7 @@
 //@version 0.3.1
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
+//@allowed-ipc libra_world_manager
 
 // Copyright (c) 2026 rusinus12-droid · LIBRA 라이선스 1.0
 // 원작자의 명시적 허가 없는 리버스 엔지니어링 · 분석 · 개조 · 재배포를 금지합니다.
@@ -72,8 +73,11 @@
     copilotProfile: "vscode-latest", // "vscode-latest" | "opencode"
     copilotGithubToken: "",
     specialModel: false, // 특수 모델 지정 (전역 탈옥 미적용 · 추론 해제 전용 별도 모델)
+    libraDedicated: false, // LIBRA 전용 특수 모델 (비스트리밍 · 저온도 · 단문 출력 · 도구/탈옥/추론 해제)
     bypassGlobalJailbreak: false, // 전역 탈옥 1~3단계 및 전역 요청 포장·난독화 미적용
-    disableReasoning: false // 추론(Thinking/Reasoning) 강제 해제 및 사고 태그 차단
+    disableReasoning: false, // 추론(Thinking/Reasoning) 강제 해제 및 사고 태그 차단
+    customHeadersJson: "", // 특수 프로토콜용 커스텀 HTTP 헤더 (JSON 또는 Header: Value)
+    customBodyJson: "" // 특수 프로토콜용 요청 바디 JSON 깊은 병합 패치
   };
 
   // 라우터: 조건에 따라 다른 모델(entry)로 위임. provider-manager의 routers 개념을 MARU entry에 이식.
@@ -161,6 +165,18 @@
     liveHudPinEnabled: false,
     parameterPriority: "maru",
     mcpServers: [],
+    libraBridge: {
+      enabled: true,
+      targetEntryId: "",
+      autoPickDedicated: true
+    },
+    externalIpc: {
+      enabled: true,
+      allowedPlugins: [],
+      permissions: {},
+      defaultAuxTargetEntryId: ""
+    },
+    compatRules: [],
     globalPackaging: {
       enabled: false, // 전역 패키징/난독화 강제 적용 (모델 개별 설정보다 우선)
       promptPackaging: "off", // "off" | "xml" | "markdown" | "base64"
@@ -707,6 +723,13 @@
 
   function formatNowTime() {
     return new Date().toLocaleTimeString(tUi("locale"), { hour12: false });
+  }
+
+  function formatTimeAt(ms) {
+    const t = Number(ms);
+    const d = Number.isFinite(t) && t > 0 ? new Date(t) : new Date();
+    const loc = typeof tUi === "function" ? tUi("locale") : "ko-KR";
+    return d.toLocaleTimeString(loc, { hour12: false });
   }
 
   function detectTextLanguage(sampleText) {
@@ -1727,6 +1750,28 @@
       if (typeof unloadApi?.onUnload !== "function") return;
       unloadApi.onUnload(async () => {
         disposed = true;
+        try {
+          if (typeof postLibraBridgeMessage === "function" && libraBridgeState?.linked) {
+            postLibraBridgeMessage({ type: "maru-bye" });
+          }
+          if (typeof libraInFlightMap !== "undefined" && libraInFlightMap?.clear) libraInFlightMap.clear();
+          if (typeof libraBridgeState !== "undefined" && libraBridgeState) libraBridgeState.linked = false;
+          if (typeof maruHubPeers !== "undefined" && maruHubPeers?.size && typeof postMaruHubMessage === "function") {
+            for (const peerName of maruHubPeers.keys()) {
+              void postMaruHubMessage(peerName, { type: "maru-hub-bye", version: "0.3.1" });
+            }
+            maruHubPeers.clear();
+          }
+          if (typeof externalAuxInFlightMap !== "undefined" && externalAuxInFlightMap?.clear) externalAuxInFlightMap.clear();
+          if (typeof maruHubState !== "undefined" && maruHubState) maruHubState.listenerBound = false;
+          const chApi = findApiWith(["removePluginChannelListener"]);
+          if (typeof chApi?.removePluginChannelListener === "function") {
+            await chApi.removePluginChannelListener(MARU_LIBRA_CHANNEL);
+            if (typeof MARU_HUB_CHANNEL !== "undefined") {
+              await chApi.removePluginChannelListener(MARU_HUB_CHANNEL);
+            }
+          }
+        } catch {}
         if (uiRetryTimer) clearTimeout(uiRetryTimer);
         if (modelListDedupeTimer) clearTimeout(modelListDedupeTimer);
         if (settingObserver) settingObserver.disconnect();
@@ -2832,6 +2877,1111 @@
     return payload;
   }
 
+  // ── LIBRA ↔ MARU 공식 IPC 브리지 (방식 A: 무오탐 정식 연동) ──
+  const MARU_LIBRA_CHANNEL = "maru-libra-bridge";
+  const LIBRA_CORE_PLUGIN_ID = "libra_world_manager";
+  const LIBRA_INFLIGHT_TTL_MS = 180000;
+  const libraInFlightMap = new Map();
+  const libraBridgeState = {
+    linked: false,
+    coreVersion: "",
+    lastDetectedAt: 0,
+    detectedCount: 0,
+    listenerBound: false
+  };
+
+  function normalizeLibraPromptKey(text, fromEnd = false) {
+    const s = String(text ?? "").replace(/\s+/g, " ").trim();
+    return fromEnd ? s.slice(-160) : s.slice(0, 160);
+  }
+
+  function extractLibraMsgText(msg) {
+    const content = msg?.content ?? msg?.text ?? msg?.data ?? "";
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      return content
+        .map((p) => (typeof p === "string" ? p : String(p?.text ?? p?.content ?? p?.value ?? "")))
+        .join("\n");
+    }
+    return String(content || "");
+  }
+
+  function pruneExpiredLibraInFlight(now = Date.now()) {
+    for (const [k, rec] of libraInFlightMap.entries()) {
+      if (!rec || Number(rec.expiresAt || 0) <= now) libraInFlightMap.delete(k);
+    }
+  }
+
+  function postLibraBridgeMessage(msg = {}) {
+    try {
+      const api = findApiWith(["postPluginChannelMessage"]);
+      if (typeof api?.postPluginChannelMessage !== "function") return false;
+      return api.postPluginChannelMessage(LIBRA_CORE_PLUGIN_ID, MARU_LIBRA_CHANNEL, {
+        p: MARU_LIBRA_CHANNEL,
+        v: 1,
+        ...msg
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  function handleLibraBridgeMessage(msg, meta = {}) {
+    if (!msg || typeof msg !== "object" || msg.p !== MARU_LIBRA_CHANNEL) return false;
+    if (meta?.sender && meta.sender !== LIBRA_CORE_PLUGIN_ID) return false;
+    const now = Date.now();
+    if (msg.type === "libra-hello") {
+      libraBridgeState.linked = true;
+      libraBridgeState.coreVersion = String(msg.version || "");
+      if (!msg.ack) void postLibraBridgeMessage({ type: "maru-hello", version: "0.3.1", ack: true });
+      return true;
+    }
+    if (msg.type === "libra-bye") {
+      libraBridgeState.linked = false;
+      libraInFlightMap.clear();
+      return true;
+    }
+    if (msg.type === "aux-start" && msg.id) {
+      pruneExpiredLibraInFlight(now);
+      const id = String(msg.id);
+      libraInFlightMap.set(id, {
+        id,
+        userKey: normalizeLibraPromptKey(msg.userKey, true),
+        sysKey: normalizeLibraPromptKey(msg.sysKey, false),
+        task: String(msg.task || ""),
+        label: String(msg.label || ""),
+        mode: String(msg.mode || ""),
+        maxTokens: Number(msg.maxTokens || 0) || 0,
+        temp: Number.isFinite(Number(msg.temp)) ? Number(msg.temp) : null,
+        at: Number(msg.at || now) || now,
+        expiresAt: now + LIBRA_INFLIGHT_TTL_MS
+      });
+      void postLibraBridgeMessage({ type: "aux-ack", id });
+      return true;
+    }
+    if (msg.type === "aux-end" && msg.id) {
+      libraInFlightMap.delete(String(msg.id));
+      return true;
+    }
+    return false;
+  }
+
+  function detectLibraAuxRequest(arg, now = Date.now()) {
+    pruneExpiredLibraInFlight(now);
+    if (libraInFlightMap.size === 0) return null;
+    const list = Array.isArray(arg?.prompt_chat) ? arg.prompt_chat : [];
+    if (list.length === 0) return null;
+    const tailTexts = list
+      .slice(-4)
+      .map((m) => normalizeLibraPromptKey(extractLibraMsgText(m), false))
+      .filter(Boolean);
+    const tailEndTexts = list
+      .slice(-4)
+      .map((m) => normalizeLibraPromptKey(extractLibraMsgText(m), true))
+      .filter(Boolean);
+    const allTexts = list
+      .map((m) => String(extractLibraMsgText(m) || "").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    const sysMessages = list
+      .filter((m) => m?.role === "system")
+      .map((m) => String(extractLibraMsgText(m) || "").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+
+    for (const rec of libraInFlightMap.values()) {
+      if (arg?.mode === "model" && rec.mode && rec.mode !== "model") continue;
+      const userMatched = rec.userKey
+        ? (tailEndTexts.some((t) => t.endsWith(rec.userKey) || t.includes(rec.userKey)) || allTexts.some((t) => t.includes(rec.userKey)))
+        : false;
+      const sysMatched = rec.sysKey
+        ? (tailTexts.some((t) => t.startsWith(rec.sysKey) || t.includes(rec.sysKey)) || allTexts.some((t) => t.includes(rec.sysKey)))
+        : false;
+      let matched = false;
+      if (rec.userKey && rec.sysKey) {
+        matched = sysMessages.length > 0 ? (userMatched && sysMatched) : userMatched;
+      } else if (rec.userKey) {
+        matched = userMatched;
+      } else if (rec.sysKey) {
+        matched = sysMatched;
+      }
+      if (matched) {
+        libraBridgeState.lastDetectedAt = now;
+        libraBridgeState.detectedCount += 1;
+        return {
+          id: rec.id,
+          task: rec.task,
+          label: rec.label,
+          mode: rec.mode,
+          maxTokens: rec.maxTokens,
+          temp: rec.temp
+        };
+      }
+    }
+    return null;
+  }
+
+  function resolveLibraRoutingTarget(currentEntry, libraMeta, state = appState) {
+    if (!libraMeta || state?.libraBridge?.enabled === false) return null;
+    const entries = Array.isArray(state?.entries) ? state.entries : [];
+    const explicitId = String(state?.libraBridge?.targetEntryId || "").trim();
+    if (explicitId) {
+      const explicit = entries.find((e) => e && e.id === explicitId && e.enabled !== false);
+      if (explicit) return explicit.id;
+    }
+    if (state?.libraBridge?.autoPickDedicated !== false) {
+      const dedicated = entries.find((e) => e && e.enabled !== false && isLibraModelEntry(e));
+      if (dedicated) return dedicated.id;
+    }
+    return null;
+  }
+
+  async function startLibraBridge() {
+    if (libraBridgeState.listenerBound) return true;
+    const api = findApiWith(["addPluginChannelListener"]);
+    if (typeof api?.addPluginChannelListener !== "function") return false;
+    try {
+      await api.addPluginChannelListener(MARU_LIBRA_CHANNEL, (msg, meta) => {
+        handleLibraBridgeMessage(msg, meta);
+      });
+      libraBridgeState.listenerBound = true;
+      void postLibraBridgeMessage({ type: "maru-hello", version: "0.3.1" });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ── 범용 외부 IPC 허브 (1단계: LIBRA V4식 동적 //@allowed-ipc 패치 + maru-hub-ipc) ──
+  const MARU_BUILTIN_IPC_PLUGINS = Object.freeze(["libra_world_manager"]);
+  const MARU_HUB_CHANNEL = "maru-hub-ipc";
+  const MARU_EXT_PLUGIN_NAME_RE = /^[A-Za-z0-9._-]{2,80}$/;
+  const MARU_CUSTOM_IPC_BLOCK_RE = /\r?\n?\/\/ \[MARU Custom IPC\]\r?\n\/\/@allowed-ipc[^\r\n]*/g;
+  const MARU_EXTERNAL_INFLIGHT_TTL_MS = 180000;
+  const externalAuxInFlightMap = new Map();
+  const maruHubPeers = new Map();
+  const maruHubState = {
+    listenerBound: false,
+    lastBroadcastAt: 0,
+    invokedCount: 0,
+    auxDetectedCount: 0
+  };
+  const externalIpcUiState = {
+    candidates: [],
+    drift: null,
+    statusText: "",
+    statusTone: "info",
+    manualLine: "",
+    inputDraft: "",
+    loading: false
+  };
+  let maruLastUsage = null;
+  const maruLastUsageByEntry = new Map();
+  const maruUsageHistory = [];
+
+  function normalizeMaruCustomIpcAllow(raw) {
+    const list = Array.isArray(raw)
+      ? raw
+      : typeof raw === "string"
+        ? raw.split(/[\s,]+/)
+        : [];
+    const builtin = new Set([PLUGIN_ID, ...MARU_BUILTIN_IPC_PLUGINS]);
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+      const name = String(item || "").trim();
+      if (!name || builtin.has(name) || !MARU_EXT_PLUGIN_NAME_RE.test(name) || seen.has(name)) continue;
+      seen.add(name);
+      out.push(name);
+    }
+    return out;
+  }
+
+  function normalizeExternalIpcPerm(raw = {}) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    return {
+      readModels: r.readModels !== false,
+      auxRouting: r.auxRouting !== false,
+      invokeLlm: Boolean(r.invokeLlm),
+      targetEntryId: String(r.targetEntryId || "").trim()
+    };
+  }
+
+  function normalizeExternalIpcConfig(raw = {}) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const allowedPlugins = normalizeMaruCustomIpcAllow(r.allowedPlugins || []);
+    const rawPerms = r.permissions && typeof r.permissions === "object" ? r.permissions : {};
+    const permissions = {};
+    for (const name of allowedPlugins) {
+      permissions[name] = normalizeExternalIpcPerm(rawPerms[name]);
+    }
+    for (const b of MARU_BUILTIN_IPC_PLUGINS) {
+      if (rawPerms[b]) permissions[b] = normalizeExternalIpcPerm(rawPerms[b]);
+    }
+    return {
+      enabled: r.enabled !== false,
+      allowedPlugins,
+      permissions,
+      defaultAuxTargetEntryId: String(r.defaultAuxTargetEntryId || "").trim()
+    };
+  }
+
+  function parseRisuPluginHeader(script = "") {
+    const out = { name: "", displayName: "", api: "", version: "", updateURL: "", allowedIPC: [] };
+    const head = String(script || "").slice(0, 65536);
+    for (const rawLine of head.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith("//@")) continue;
+      const m = line.slice(3).match(/^(\S+)(?:\s+([\s\S]*))?$/);
+      if (!m) continue;
+      const directive = m[1].toLowerCase();
+      const rest = String(m[2] || "").trim();
+      if (directive === "name" && !out.name) out.name = rest;
+      else if (directive === "display-name" && !out.displayName) out.displayName = rest;
+      else if (directive === "api" && !out.api) out.api = rest;
+      else if (directive === "version" && !out.version) out.version = rest;
+      else if (directive === "update-url" && !out.updateURL) out.updateURL = rest;
+      else if (directive === "allowed-ipc") {
+        for (const n of rest.split(/[\s,]+/).filter(Boolean)) {
+          if (!out.allowedIPC.includes(n)) out.allowedIPC.push(n);
+        }
+      }
+    }
+    return out;
+  }
+
+  function patchMaruScriptIpc(script, customNames = []) {
+    const cleanNames = normalizeMaruCustomIpcAllow(customNames);
+    const stripped = String(script || "").replace(MARU_CUSTOM_IPC_BLOCK_RE, "");
+    if (!cleanNames.length) return stripped;
+    const eol = stripped.includes("\r\n") ? "\r\n" : "\n";
+    const lines = stripped.split(/\r?\n/);
+    let insertAfter = -1;
+    for (let i = 0; i < Math.min(lines.length, 40); i += 1) {
+      const tr = lines[i].trim();
+      if (tr.startsWith("//@allowed-ipc")) insertAfter = i;
+      else if (insertAfter < 0 && tr.startsWith("//@version")) insertAfter = i;
+    }
+    const customBlock = ["// [MARU Custom IPC]", `//@allowed-ipc ${cleanNames.join(" ")}`];
+    if (insertAfter >= 0) lines.splice(insertAfter + 1, 0, ...customBlock);
+    else lines.unshift(...customBlock);
+    return lines.join(eol);
+  }
+
+  function computeExternalIpcSyncStatus(coreRec, customNames = []) {
+    const custom = normalizeMaruCustomIpcAllow(customNames);
+    if (!custom.length) return { needed: false, missing: [], allowed: [] };
+    if (!coreRec) return { needed: false, missing: [], allowed: custom, coreMissing: true };
+    const headerIpc = parseRisuPluginHeader(coreRec.script || "").allowedIPC;
+    const coreAllowed = new Set(
+      Array.isArray(coreRec.allowedIPC) && coreRec.allowedIPC.length ? coreRec.allowedIPC : headerIpc
+    );
+    const missing = custom.filter((n) => !coreAllowed.has(n));
+    return { needed: missing.length > 0, missing, allowed: custom };
+  }
+
+  async function readInstalledRisuPlugins() {
+    try {
+      const api = findApiWith(["getDatabase"]);
+      if (typeof api?.getDatabase !== "function") return null;
+      const db = await api.getDatabase(["plugins"]);
+      const list = Array.isArray(db?.plugins) ? db.plugins : [];
+      return list.filter((p) => p && p.name);
+    } catch {
+      return null;
+    }
+  }
+
+  async function syncMaruIpcHeader(options = {}) {
+    const custom = normalizeMaruCustomIpcAllow(appState?.externalIpc?.allowedPlugins || []);
+    const manualLine = custom.length ? `//@allowed-ipc ${custom.join(" ")}` : "";
+    const existing = await readInstalledRisuPlugins();
+    if (!existing) return { ok: false, reason: "db_unreadable", allowed: custom, manualLine };
+    const coreIdx = existing.findIndex((p) => p.name === PLUGIN_ID);
+    if (coreIdx < 0) return { ok: false, reason: "core_not_in_db", allowed: custom, manualLine };
+
+    const nextScript = patchMaruScriptIpc(existing[coreIdx].script || "", custom);
+    const nextHeader = parseRisuPluginHeader(nextScript);
+    const nextPlugins = existing.map((p, idx) => (idx === coreIdx ? {
+      ...p,
+      script: nextScript,
+      allowedIPC: nextHeader.allowedIPC
+    } : { ...p }));
+
+    const permApi = findApiWith(["requestPluginPermission"]);
+    let granted = true;
+    try {
+      if (typeof permApi?.requestPluginPermission === "function") {
+        granted = await permApi.requestPluginPermission("dbWrite");
+      }
+    } catch {
+      granted = false;
+    }
+    const writeApi = findApiWith(["setDatabase"]);
+    if (!granted || typeof writeApi?.setDatabase !== "function") {
+      return { ok: false, reason: "db_write_denied", allowed: custom, manualLine };
+    }
+    try {
+      await writeApi.setDatabase({ plugins: nextPlugins });
+    } catch (err) {
+      return { ok: false, reason: String(err?.message || err), allowed: custom, manualLine };
+    }
+    if (options?.reload !== false) {
+      const loadApi = findApiWith(["loadPlugins"]);
+      if (typeof loadApi?.loadPlugins === "function") {
+        setTimeout(() => { try { void loadApi.loadPlugins(); } catch {} }, Number(options?.reloadDelayMs ?? 600));
+      }
+    }
+    externalIpcUiState.drift = null;
+    return { ok: true, allowed: custom, reloading: options?.reload !== false };
+  }
+
+  async function refreshExternalIpcState() {
+    externalIpcUiState.loading = true;
+    try {
+      const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+      const plugins = await readInstalledRisuPlugins();
+      if (!plugins) {
+        externalIpcUiState.drift = null;
+        externalIpcUiState.candidates = cfg.allowedPlugins.map((name) => ({
+          pluginName: name,
+          displayName: name,
+          version: "",
+          allowed: true,
+          connected: maruHubPeers.has(name),
+          targetsMaru: false
+        }));
+        return { drift: null, candidates: externalIpcUiState.candidates };
+      }
+      const builtin = new Set([PLUGIN_ID, ...MARU_BUILTIN_IPC_PLUGINS]);
+      const allowedSet = new Set(cfg.allowedPlugins);
+      const coreRec = plugins.find((p) => p.name === PLUGIN_ID);
+      const drift = computeExternalIpcSyncStatus(coreRec, cfg.allowedPlugins);
+      externalIpcUiState.drift = drift.needed ? drift : null;
+
+      const coreAllowed = new Set(
+        coreRec
+          ? (Array.isArray(coreRec.allowedIPC) && coreRec.allowedIPC.length ? coreRec.allowedIPC : parseRisuPluginHeader(coreRec.script || "").allowedIPC)
+          : []
+      );
+      const candidates = [];
+      const seen = new Set();
+      for (const p of plugins) {
+        if (!p?.name || builtin.has(p.name)) continue;
+        const h = p.script ? parseRisuPluginHeader(p.script) : { allowedIPC: Array.isArray(p.allowedIPC) ? p.allowedIPC : [] };
+        const targetsMaru = (h.allowedIPC || []).includes(PLUGIN_ID) || (Array.isArray(p.allowedIPC) && p.allowedIPC.includes(PLUGIN_ID));
+        if (!targetsMaru && !allowedSet.has(p.name) && !maruHubPeers.has(p.name)) continue;
+        seen.add(p.name);
+        candidates.push({
+          pluginName: p.name,
+          displayName: String(p.displayName || h.displayName || p.name),
+          version: String(p.versionOfPlugin || h.version || ""),
+          allowed: allowedSet.has(p.name) || coreAllowed.has(p.name),
+          connected: maruHubPeers.has(p.name),
+          targetsMaru
+        });
+      }
+      for (const name of cfg.allowedPlugins) {
+        if (seen.has(name)) continue;
+        candidates.push({
+          pluginName: name,
+          displayName: name,
+          version: "",
+          allowed: true,
+          connected: maruHubPeers.has(name),
+          targetsMaru: false
+        });
+      }
+      externalIpcUiState.candidates = candidates;
+      return { drift: externalIpcUiState.drift, candidates };
+    } finally {
+      externalIpcUiState.loading = false;
+    }
+  }
+
+  async function allowExternalIpcPlugin(pluginName, options = {}) {
+    const name = String(pluginName || "").trim();
+    if (!name || !MARU_EXT_PLUGIN_NAME_RE.test(name)) {
+      throw new Error("올바른 플러그인 //@name 을 입력하세요 (영문/숫자/./_/-).");
+    }
+    if (name === PLUGIN_ID) {
+      throw new Error("마루 본체 이름은 추가할 필요가 없습니다.");
+    }
+    if (MARU_BUILTIN_IPC_PLUGINS.includes(name)) {
+      return { ok: true, alreadyBuiltin: true, allowed: [...(appState?.externalIpc?.allowedPlugins || [])] };
+    }
+    const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+    const nextAllowed = normalizeMaruCustomIpcAllow([...cfg.allowedPlugins, name]);
+    const nextPerms = { ...cfg.permissions, [name]: normalizeExternalIpcPerm(cfg.permissions[name]) };
+    appState.externalIpc = { ...cfg, allowedPlugins: nextAllowed, permissions: nextPerms };
+    await saveStateOnly();
+    const syncRes = await syncMaruIpcHeader(options);
+    await refreshExternalIpcState();
+    return syncRes;
+  }
+
+  async function revokeExternalIpcPlugin(pluginName, options = {}) {
+    const name = String(pluginName || "").trim();
+    const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+    const nextAllowed = cfg.allowedPlugins.filter((n) => n !== name);
+    const nextPerms = { ...cfg.permissions };
+    delete nextPerms[name];
+    appState.externalIpc = { ...cfg, allowedPlugins: nextAllowed, permissions: nextPerms };
+    maruHubPeers.delete(name);
+    for (const [k, rec] of externalAuxInFlightMap.entries()) {
+      if (rec?.sender === name) externalAuxInFlightMap.delete(k);
+    }
+    await saveStateOnly();
+    const syncRes = await syncMaruIpcHeader(options);
+    await refreshExternalIpcState();
+    return syncRes;
+  }
+
+  function buildPublicUsageRecord(raw = {}) {
+    const ts = Number(raw?.requestedAt ?? raw?.timestamp);
+    const requestedAt = Number.isFinite(ts) && ts > 0 ? Math.trunc(ts) : Date.now();
+    const isoTime = typeof raw?.isoTime === "string" && raw.isoTime ? raw.isoTime : new Date(requestedAt).toISOString();
+    const time = typeof raw?.time === "string" && raw.time ? raw.time : formatTimeAt(requestedAt);
+    const inputTokens = Math.max(0, Math.trunc(Number(raw?.inputTokens) || 0));
+    const cachedReadTokens = Math.max(0, Math.trunc(Number(raw?.cachedReadTokens ?? raw?.cachedTokens) || 0));
+    const cacheWriteTokens = Math.max(0, Math.trunc(Number(raw?.cacheWriteTokens) || 0));
+    const outputTokens = Math.max(0, Math.trunc(Number(raw?.outputTokens) || 0));
+    const modelId = String(raw?.modelId || "").trim();
+    const actualModel = String(raw?.actualModel || modelId || "").trim();
+    return {
+      entryId: String(raw?.entryId || ""),
+      displayName: String(raw?.displayName || ""),
+      providerLabel: String(raw?.providerLabel || ""),
+      modelId,
+      actualModel,
+      platform: String(raw?.platform || ""),
+      format: String(raw?.format || ""),
+      inputTokens,
+      cachedTokens: cachedReadTokens,
+      cachedReadTokens,
+      cacheWriteTokens,
+      outputTokens,
+      usageMeasured: Boolean(raw?.usageMeasured),
+      cacheStatus: String(raw?.cacheStatus || ""),
+      durationSec: Number(raw?.durationSec) || 0,
+      tokPerSec: Number(raw?.tokPerSec) || 0,
+      requestedAt,
+      timestamp: requestedAt,
+      isoTime,
+      time
+    };
+  }
+
+  function recordAndBroadcastMaruUsage(rawUsage) {
+    const rec = buildPublicUsageRecord(rawUsage);
+    maruLastUsage = rec;
+    if (rec.entryId) maruLastUsageByEntry.set(rec.entryId, rec);
+    maruUsageHistory.unshift(rec);
+    if (maruUsageHistory.length > 50) maruUsageHistory.length = 50;
+    if (appState?.externalIpc?.enabled !== false && maruHubPeers.size > 0) {
+      for (const peerName of maruHubPeers.keys()) {
+        if (!isExternalIpcSenderAllowed(peerName)) continue;
+        const perms = getExternalIpcPeerPerms(peerName);
+        if (!perms.readModels) continue;
+        void postMaruHubMessage(peerName, { type: "usage:completed", usage: rec });
+      }
+    }
+    return rec;
+  }
+
+  function isExternalIpcSenderAllowed(sender) {
+    const name = String(sender || "").trim();
+    if (!name || appState?.externalIpc?.enabled === false) return false;
+    if (MARU_BUILTIN_IPC_PLUGINS.includes(name)) return true;
+    const allowed = Array.isArray(appState?.externalIpc?.allowedPlugins) ? appState.externalIpc.allowedPlugins : [];
+    return allowed.includes(name);
+  }
+
+  function getExternalIpcPeerPerms(sender) {
+    return normalizeExternalIpcPerm(appState?.externalIpc?.permissions?.[String(sender || "").trim()]);
+  }
+
+  function getProviderLabelForEntry(entry) {
+    if (!entry) return "";
+    if (typeof providerLabelOwners !== "undefined" && providerLabelOwners instanceof Map) {
+      for (const [label, ownerId] of providerLabelOwners.entries()) {
+        if (ownerId === entry.id) return label;
+      }
+    }
+    return `[마루] ${entry.displayName || entry.modelId || entry.id}`;
+  }
+
+  function buildPublicModelSnapshot(rawEntry) {
+    const entry = ensureEntryShape({ ...(rawEntry || {}) });
+    const pc = entry.platformConfig || {};
+    const flags = computeEffectiveFlags(entry);
+    const lastUsage = maruLastUsageByEntry.get(entry.id) || null;
+    return {
+      id: entry.id,
+      displayName: String(entry.displayName || entry.modelId || entry.id),
+      providerLabel: getProviderLabelForEntry(entry),
+      enabled: entry.enabled !== false,
+      modelId: String(entry.modelId || ""),
+      actualModel: String(lastUsage?.actualModel || entry.modelId || ""),
+      catalogKey: String(entry.catalogKey || ""),
+      format: String(entry.format || "openai"),
+      platform: normalizePlatformId(pc.platform, entry.format, entry.endpoint),
+      maxContext: Number(entry.params?.maxContext || 32768),
+      maxTokens: Number(entry.params?.maxTokens || 4096),
+      temperature: Number(entry.params?.temperature ?? 0.95),
+      flags,
+      capabilities: {
+        streaming: !pc.disableStreaming,
+        vision: flags.includes(LLM_FLAGS.hasImageInput),
+        tools: Boolean(pc.enableBuiltinTools || pc.enableMcpTools !== false),
+        reasoning: !pc.disableReasoning
+      },
+      isSpecialModel: isSpecialModelEntry(entry),
+      isLibraDedicated: isLibraModelEntry(entry),
+      disableStreaming: Boolean(pc.disableStreaming),
+      lastUsage
+    };
+  }
+
+  function buildPublicModelCatalog(entries = appState?.entries) {
+    return (Array.isArray(entries) ? entries : []).filter(Boolean).map((e) => buildPublicModelSnapshot(e));
+  }
+
+  function postMaruHubMessage(targetPlugin, msg = {}) {
+    try {
+      const api = findApiWith(["postPluginChannelMessage"]);
+      if (typeof api?.postPluginChannelMessage !== "function") return false;
+      return api.postPluginChannelMessage(String(targetPlugin || ""), MARU_HUB_CHANNEL, {
+        p: MARU_HUB_CHANNEL,
+        v: 1,
+        ...msg
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  function broadcastMaruModelsChanged() {
+    if (appState?.externalIpc?.enabled === false) return 0;
+    const models = buildPublicModelCatalog(appState?.entries);
+    let sent = 0;
+    for (const peerName of maruHubPeers.keys()) {
+      if (!isExternalIpcSenderAllowed(peerName)) continue;
+      const perms = getExternalIpcPeerPerms(peerName);
+      if (!perms.readModels) continue;
+      if (postMaruHubMessage(peerName, { type: "models:changed", models, lastUsage: maruLastUsage, at: Date.now() })) sent++;
+    }
+    if (sent > 0) maruHubState.lastBroadcastAt = Date.now();
+    return sent;
+  }
+
+  function pruneExpiredExternalAuxInFlight(now = Date.now()) {
+    for (const [k, rec] of externalAuxInFlightMap.entries()) {
+      if (!rec || Number(rec.expiresAt || 0) <= now) externalAuxInFlightMap.delete(k);
+    }
+  }
+
+  function detectExternalAuxRequest(arg, now = Date.now()) {
+    if (appState?.externalIpc?.enabled === false) return null;
+    pruneExpiredExternalAuxInFlight(now);
+    if (externalAuxInFlightMap.size === 0) return null;
+    const list = Array.isArray(arg?.prompt_chat) ? arg.prompt_chat : [];
+    if (list.length === 0) return null;
+    const tailTexts = list
+      .slice(-4)
+      .map((m) => normalizeLibraPromptKey(extractLibraMsgText(m), false))
+      .filter(Boolean);
+    const tailEndTexts = list
+      .slice(-4)
+      .map((m) => normalizeLibraPromptKey(extractLibraMsgText(m), true))
+      .filter(Boolean);
+    const allTexts = list
+      .map((m) => String(extractLibraMsgText(m) || "").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    const sysMessages = list
+      .filter((m) => m?.role === "system")
+      .map((m) => String(extractLibraMsgText(m) || "").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+
+    for (const rec of externalAuxInFlightMap.values()) {
+      if (arg?.mode === "model" && rec.mode && rec.mode !== "model") continue;
+      const userMatched = rec.userKey
+        ? (tailEndTexts.some((t) => t.endsWith(rec.userKey) || t.includes(rec.userKey)) || allTexts.some((t) => t.includes(rec.userKey)))
+        : false;
+      const sysMatched = rec.sysKey
+        ? (tailTexts.some((t) => t.startsWith(rec.sysKey) || t.includes(rec.sysKey)) || allTexts.some((t) => t.includes(rec.sysKey)))
+        : false;
+      let matched = false;
+      if (rec.userKey && rec.sysKey) {
+        matched = sysMessages.length > 0 ? (userMatched && sysMatched) : userMatched;
+      } else if (rec.userKey) {
+        matched = userMatched;
+      } else if (rec.sysKey) {
+        matched = sysMatched;
+      }
+      if (matched) {
+        maruHubState.auxDetectedCount += 1;
+        return {
+          id: rec.id,
+          sender: rec.sender,
+          task: rec.task,
+          label: rec.label,
+          mode: rec.mode,
+          targetEntryId: rec.targetEntryId,
+          forceCompat: rec.forceCompat !== false,
+          maxTokens: rec.maxTokens,
+          temp: rec.temp
+        };
+      }
+    }
+    return null;
+  }
+
+  function resolveExternalAuxRoutingTarget(currentEntry, extMeta, state = appState) {
+    if (!extMeta || state?.externalIpc?.enabled === false) return null;
+    const entries = Array.isArray(state?.entries) ? state.entries : [];
+    const pickActive = (id) => {
+      const clean = String(id || "").trim();
+      if (!clean) return null;
+      const hit = entries.find((e) => e && e.id === clean && e.enabled !== false);
+      return hit ? hit.id : null;
+    };
+    const peerPerms = normalizeExternalIpcPerm(state?.externalIpc?.permissions?.[extMeta.sender]);
+    return (
+      pickActive(extMeta.targetEntryId) ||
+      pickActive(peerPerms.targetEntryId) ||
+      pickActive(state?.externalIpc?.defaultAuxTargetEntryId) ||
+      null
+    );
+  }
+
+  function buildPromptChatFromInvokeMsg(msg = {}) {
+    if (Array.isArray(msg.prompt_chat) && msg.prompt_chat.length > 0) return msg.prompt_chat;
+    if (Array.isArray(msg.messages) && msg.messages.length > 0) return msg.messages;
+    const out = [];
+    if (msg.systemPrompt || msg.system) {
+      out.push({ role: "system", content: String(msg.systemPrompt || msg.system) });
+    }
+    if (msg.userContent != null || msg.prompt != null) {
+      out.push({ role: "user", content: String(msg.userContent ?? msg.prompt ?? "") });
+    }
+    return out;
+  }
+
+  function handleMaruHubMessage(msg, meta = {}) {
+    if (!msg || typeof msg !== "object" || msg.p !== MARU_HUB_CHANNEL) return false;
+    const sender = String(meta?.sender || msg.from || "").trim();
+    if (!sender || !isExternalIpcSenderAllowed(sender)) return false;
+    const now = Date.now();
+    const perms = getExternalIpcPeerPerms(sender);
+    const reqId = msg.reqId != null ? String(msg.reqId) : (msg.id != null ? String(msg.id) : "");
+
+    maruHubPeers.set(sender, {
+      name: sender,
+      version: String(msg.version || maruHubPeers.get(sender)?.version || ""),
+      lastSeenAt: now
+    });
+
+    if (msg.type === "hello" || msg.type === "ping") {
+      if (!msg.ack) {
+        void postMaruHubMessage(sender, {
+          type: "maru-hub-hello",
+          version: "0.3.1",
+          ack: true,
+          reqId,
+          permissions: perms,
+          capabilities: [
+            "models:list",
+            "models:get",
+            "models:changed",
+            "usage:latest",
+            "usage:history",
+            "usage:completed",
+            "aux-start",
+            "aux-end",
+            "llm:invoke"
+          ]
+        });
+      }
+      return true;
+    }
+
+    if (msg.type === "bye") {
+      maruHubPeers.delete(sender);
+      for (const [k, rec] of externalAuxInFlightMap.entries()) {
+        if (rec?.sender === sender) externalAuxInFlightMap.delete(k);
+      }
+      return true;
+    }
+
+    if (msg.type === "models:list") {
+      if (!perms.readModels) {
+        void postMaruHubMessage(sender, { type: "models:list:res", reqId, ok: false, code: "PERMISSION_DENIED", error: "모델 목록 읽기 권한이 꺼져 있습니다." });
+        return true;
+      }
+      let models = buildPublicModelCatalog(appState?.entries);
+      if (msg.onlyEnabled) models = models.filter((m) => m.enabled);
+      void postMaruHubMessage(sender, { type: "models:list:res", reqId, ok: true, models, lastUsage: maruLastUsage });
+      return true;
+    }
+
+    if (msg.type === "models:get") {
+      if (!perms.readModels) {
+        void postMaruHubMessage(sender, { type: "models:get:res", reqId, ok: false, code: "PERMISSION_DENIED", error: "모델 정보 읽기 권한이 꺼져 있습니다." });
+        return true;
+      }
+      const catalog = buildPublicModelCatalog(appState?.entries);
+      const qId = String(msg.entryId || msg.id || "").trim();
+      const qModel = String(msg.modelId || "").trim();
+      const qLabel = String(msg.providerLabel || "").trim();
+      const found = catalog.find((m) =>
+        (qId && m.id === qId) ||
+        (qLabel && m.providerLabel === qLabel) ||
+        (qModel && m.modelId === qModel)
+      ) || null;
+      void postMaruHubMessage(sender, { type: "models:get:res", reqId, ok: Boolean(found), model: found });
+      return true;
+    }
+
+    if (msg.type === "usage:latest") {
+      if (!perms.readModels) {
+        void postMaruHubMessage(sender, { type: "usage:latest:res", reqId, ok: false, code: "PERMISSION_DENIED", error: "사용량/모델 정보 읽기 권한이 꺼져 있습니다." });
+        return true;
+      }
+      const qEntryId = String(msg.entryId || "").trim();
+      const usage = qEntryId ? (maruLastUsageByEntry.get(qEntryId) || null) : maruLastUsage;
+      void postMaruHubMessage(sender, { type: "usage:latest:res", reqId, ok: true, usage });
+      return true;
+    }
+
+    if (msg.type === "usage:history") {
+      if (!perms.readModels) {
+        void postMaruHubMessage(sender, { type: "usage:history:res", reqId, ok: false, code: "PERMISSION_DENIED", error: "사용량/모델 정보 읽기 권한이 꺼져 있습니다." });
+        return true;
+      }
+      const limit = Math.max(1, Math.min(50, Number(msg.limit) || 20));
+      const qEntryId = String(msg.entryId || "").trim();
+      const items = (qEntryId ? maruUsageHistory.filter((u) => u.entryId === qEntryId) : maruUsageHistory).slice(0, limit);
+      void postMaruHubMessage(sender, { type: "usage:history:res", reqId, ok: true, items });
+      return true;
+    }
+
+    if (msg.type === "aux-start" && msg.id) {
+      if (!perms.auxRouting) {
+        void postMaruHubMessage(sender, { type: "aux-ack", id: String(msg.id), reqId, ok: false, code: "PERMISSION_DENIED" });
+        return true;
+      }
+      pruneExpiredExternalAuxInFlight(now);
+      const rawId = String(msg.id);
+      const mapKey = `${sender}:${rawId}`;
+      externalAuxInFlightMap.set(mapKey, {
+        id: rawId,
+        sender,
+        userKey: normalizeLibraPromptKey(msg.userKey, true),
+        sysKey: normalizeLibraPromptKey(msg.sysKey, false),
+        task: String(msg.task || ""),
+        label: String(msg.label || ""),
+        mode: String(msg.mode || ""),
+        targetEntryId: String(msg.targetEntryId || ""),
+        forceCompat: msg.forceCompat !== false,
+        maxTokens: Number(msg.maxTokens || 0) || 0,
+        temp: Number.isFinite(Number(msg.temp)) ? Number(msg.temp) : null,
+        at: Number(msg.at || now) || now,
+        expiresAt: now + MARU_EXTERNAL_INFLIGHT_TTL_MS
+      });
+      void postMaruHubMessage(sender, { type: "aux-ack", id: rawId, reqId, ok: true });
+      return true;
+    }
+
+    if (msg.type === "aux-end" && msg.id) {
+      externalAuxInFlightMap.delete(`${sender}:${String(msg.id)}`);
+      return true;
+    }
+
+    if (msg.type === "llm:invoke") {
+      if (!perms.invokeLlm) {
+        void postMaruHubMessage(sender, { type: "llm:invoke:res", reqId, ok: false, code: "PERMISSION_DENIED", error: "직접 LLM 호출 권한이 꺼져 있습니다." });
+        return true;
+      }
+      const entries = Array.isArray(appState?.entries) ? appState.entries : [];
+      const wantedId = String(msg.entryId || perms.targetEntryId || appState?.externalIpc?.defaultAuxTargetEntryId || "").trim();
+      const target = entries.find((e) => e && e.id === wantedId && e.enabled !== false) || entries.find((e) => e && e.enabled !== false) || null;
+      if (!target) {
+        void postMaruHubMessage(sender, { type: "llm:invoke:res", reqId, ok: false, code: "MODEL_NOT_FOUND", error: "실행할 활성 모델이 없습니다." });
+        return true;
+      }
+      const promptChat = buildPromptChatFromInvokeMsg(msg);
+      if (promptChat.length === 0) {
+        void postMaruHubMessage(sender, { type: "llm:invoke:res", reqId, ok: false, code: "BAD_REQUEST", error: "prompt_chat 또는 userContent가 비어 있습니다." });
+        return true;
+      }
+      maruHubState.invokedCount += 1;
+      let invokedUsage = null;
+      const invokeArg = {
+        mode: String(msg.mode || "otherAx"),
+        prompt_chat: promptChat,
+        useStreaming: false,
+        streaming: false,
+        stream: false,
+        max_tokens: Number(msg.maxTokens || 0) > 0 ? Number(msg.maxTokens) : undefined,
+        temperature: Number.isFinite(Number(msg.temperature)) ? Number(msg.temperature) : undefined,
+        __maruExternalIpcMeta: {
+          id: reqId || `invoke-${now}`,
+          sender,
+          task: String(msg.task || "ipc-invoke"),
+          label: String(msg.label || sender),
+          mode: String(msg.mode || "otherAx"),
+          targetEntryId: target.id,
+          forceCompat: msg.forceCompat !== false
+        },
+        __maruUsageSink: (u) => { invokedUsage = u; }
+      };
+      void Promise.resolve().then(async () => {
+        try {
+          const out = await createProviderHandler(target.id)(invokeArg);
+          let content = "";
+          if (typeof out?.content === "string") content = out.content;
+          else if (out?.content && typeof out.content.getReader === "function") {
+            const reader = out.content.getReader();
+            const dec = RisuBridge.createUtf8StreamDecoder();
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              content += typeof value === "string" ? value : dec.decode(value, { stream: true });
+            }
+            content += dec.decode(null, { stream: false });
+          }
+          const u = invokedUsage || maruLastUsageByEntry.get(target.id) || null;
+          void postMaruHubMessage(sender, {
+            type: "llm:invoke:res",
+            reqId,
+            ok: Boolean(out?.success),
+            content,
+            entryId: target.id,
+            modelId: target.modelId,
+            actualModel: u?.actualModel || target.modelId,
+            inputTokens: u?.inputTokens ?? 0,
+            cachedTokens: u?.cachedTokens ?? u?.cachedReadTokens ?? 0,
+            cachedReadTokens: u?.cachedReadTokens ?? 0,
+            cacheWriteTokens: u?.cacheWriteTokens ?? 0,
+            outputTokens: u?.outputTokens ?? 0,
+            requestedAt: u?.requestedAt ?? now,
+            timestamp: u?.timestamp ?? now,
+            isoTime: u?.isoTime ?? new Date(now).toISOString(),
+            time: u?.time ?? formatTimeAt(now),
+            usage: u,
+            error: out?.success ? "" : String(content || "LLM 호출 실패")
+          });
+        } catch (err) {
+          void postMaruHubMessage(sender, {
+            type: "llm:invoke:res",
+            reqId,
+            ok: false,
+            entryId: target.id,
+            modelId: target.modelId,
+            actualModel: target.modelId,
+            requestedAt: now,
+            timestamp: now,
+            isoTime: new Date(now).toISOString(),
+            time: formatTimeAt(now),
+            error: String(err?.message || err)
+          });
+        }
+      });
+      return true;
+    }
+
+    return false;
+  }
+
+  async function startMaruHubIpc() {
+    if (maruHubState.listenerBound) return true;
+    const api = findApiWith(["addPluginChannelListener"]);
+    if (typeof api?.addPluginChannelListener !== "function") return false;
+    try {
+      await api.addPluginChannelListener(MARU_HUB_CHANNEL, (msg, meta) => {
+        handleMaruHubMessage(msg, meta);
+      });
+      maruHubState.listenerBound = true;
+      const targets = new Set([
+        ...MARU_BUILTIN_IPC_PLUGINS,
+        ...normalizeMaruCustomIpcAllow(appState?.externalIpc?.allowedPlugins || [])
+      ]);
+      for (const name of targets) {
+        void postMaruHubMessage(name, { type: "maru-hub-hello", version: "0.3.1" });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ── 무IPC 프롬프트 패턴 강제 호환 규칙 (2단계) & 커스텀 HTTP 프로토콜 오버라이드 ──
+  function makeCompatRuleId() {
+    return `cr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  function normalizeCompatRules(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const r of raw) {
+      if (!r || typeof r !== "object") continue;
+      const scope = r.scope === "system" || r.scope === "user" ? r.scope : "all";
+      out.push({
+        id: typeof r.id === "string" && r.id ? r.id : makeCompatRuleId(),
+        name: String(r.name || ""),
+        enabled: r.enabled !== false,
+        scope,
+        pattern: String(r.pattern || ""),
+        caseInsensitive: r.caseInsensitive !== false,
+        negate: Boolean(r.negate),
+        targetEntryId: String(r.targetEntryId || "").trim(),
+        forceNonStream: r.forceNonStream !== false,
+        bypassJailbreak: r.bypassJailbreak !== false,
+        disableTools: r.disableTools !== false,
+        disableReasoning: Boolean(r.disableReasoning)
+      });
+    }
+    return out;
+  }
+
+  function matchCompatRule(arg, rules = appState?.compatRules) {
+    const list = Array.isArray(rules) ? rules : [];
+    if (list.length === 0) return null;
+    const scopeTexts = collectRouterScopeTexts(arg?.prompt_chat);
+    for (const rule of list) {
+      if (!rule || rule.enabled === false) continue;
+      const pattern = typeof rule.pattern === "string" ? rule.pattern : "";
+      if (!pattern) continue;
+      const matched = evalRouterCondition(
+        {
+          type: "contains",
+          scope: rule.scope === "system" || rule.scope === "user" ? rule.scope : "all",
+          pattern,
+          caseInsensitive: rule.caseInsensitive !== false,
+          negate: Boolean(rule.negate)
+        },
+        scopeTexts
+      );
+      if (matched) return rule;
+    }
+    return null;
+  }
+
+  function parseCustomHttpHeaders(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return { headers: {}, error: "" };
+    const out = {};
+    if (text.startsWith("{")) {
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (err) {
+        return { headers: {}, error: `커스텀 헤더 JSON 오류: ${err?.message || err}` };
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return { headers: {}, error: "커스텀 헤더 JSON은 { \"Header\": \"Value\" } 객체여야 합니다." };
+      }
+      for (const [k, v] of Object.entries(parsed)) {
+        const name = String(k || "").trim();
+        if (!name || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) {
+          return { headers: {}, error: `유효하지 않은 헤더 이름: ${name || "(빈 값)"}` };
+        }
+        if (v == null) continue;
+        out[name] = String(v).replace(/[\r\n]+/g, " ");
+      }
+      return { headers: out, error: "" };
+    }
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#") || line.startsWith("//")) continue;
+      const sepIdx = line.indexOf(":");
+      if (sepIdx <= 0) {
+        return { headers: {}, error: `헤더 형식이 올바르지 않습니다 (Header: Value): ${line}` };
+      }
+      const name = line.slice(0, sepIdx).trim();
+      const val = line.slice(sepIdx + 1).trim();
+      if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) {
+        return { headers: {}, error: `유효하지 않은 헤더 이름: ${name}` };
+      }
+      out[name] = val.replace(/[\r\n]+/g, " ");
+    }
+    return { headers: out, error: "" };
+  }
+
+  function parseCustomBodyPatch(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return { patch: null, error: "" };
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (err) {
+      return { patch: null, error: `커스텀 바디 JSON 오류: ${err?.message || err}` };
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { patch: null, error: "커스텀 바디는 JSON 객체({ ... })여야 합니다." };
+    }
+    return { patch: parsed, error: "" };
+  }
+
+  function isPlainJsonObject(val) {
+    if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+    const proto = Object.getPrototypeOf(val);
+    return proto === null || proto === Object.prototype || Object.getPrototypeOf(proto) === null;
+  }
+
+  function deepMergePlainObjects(target, patch) {
+    const base = isPlainJsonObject(target) ? { ...target } : {};
+    if (!isPlainJsonObject(patch)) return base;
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+      if (isPlainJsonObject(v) && isPlainJsonObject(base[k])) {
+        base[k] = deepMergePlainObjects(base[k], v);
+      } else if (Array.isArray(v)) {
+        base[k] = JSON.parse(JSON.stringify(v));
+      } else if (isPlainJsonObject(v)) {
+        base[k] = deepMergePlainObjects({}, v);
+      } else {
+        base[k] = v;
+      }
+    }
+    return base;
+  }
+
+  function applyCustomProtocolOverrides(headers, bodyObj, pc = {}) {
+    let nextHeaders = { ...(headers || {}) };
+    let nextBody = bodyObj && typeof bodyObj === "object" ? bodyObj : {};
+    let modifiedHeaders = false;
+    let modifiedBody = false;
+
+    const parsedHdr = parseCustomHttpHeaders(pc?.customHeadersJson);
+    if (parsedHdr.error) {
+      if (typeof console !== "undefined" && console.warn) console.warn("[MARU] customHeadersJson ignored:", parsedHdr.error);
+    } else {
+      const entries = Object.entries(parsedHdr.headers);
+      if (entries.length > 0) {
+        for (const [hdrName, hdrVal] of entries) {
+          const lower = hdrName.toLowerCase();
+          for (const existingKey of Object.keys(nextHeaders)) {
+            if (existingKey.toLowerCase() === lower && existingKey !== hdrName) {
+              delete nextHeaders[existingKey];
+            }
+          }
+          nextHeaders[hdrName] = hdrVal;
+          modifiedHeaders = true;
+        }
+      }
+    }
+
+    const parsedBody = parseCustomBodyPatch(pc?.customBodyJson);
+    if (parsedBody.error) {
+      if (typeof console !== "undefined" && console.warn) console.warn("[MARU] customBodyJson ignored:", parsedBody.error);
+    } else if (parsedBody.patch) {
+      nextBody = deepMergePlainObjects(nextBody, parsedBody.patch);
+      modifiedBody = true;
+    }
+
+    return { headers: nextHeaders, bodyObj: nextBody, modifiedHeaders, modifiedBody };
+  }
+
   // ── scheduled pricing 필터 ──
   // validFrom/validUntil/utcHours로 가격 레코드의 유효성을 판정.
   function isPricingValid(entry, now) {
@@ -3013,7 +4163,8 @@
         isEncryptedSecret(pc.vertexExtraServiceAccountsJson) ||
         isEncryptedSecret(pc.bedrockSecretAccessKey) ||
         isEncryptedSecret(pc.copilotGithubToken) ||
-        isEncryptedSecret(pc.extraApiKeys)
+        isEncryptedSecret(pc.extraApiKeys) ||
+        isEncryptedSecret(pc.customHeadersJson)
       );
     });
   }
@@ -3029,6 +4180,7 @@
         e.platformConfig.bedrockSecretAccessKey = await encryptSecretWithPassphrase(e.platformConfig.bedrockSecretAccessKey, passphrase);
         e.platformConfig.copilotGithubToken = await encryptSecretWithPassphrase(e.platformConfig.copilotGithubToken, passphrase);
         e.platformConfig.extraApiKeys = await encryptSecretWithPassphrase(e.platformConfig.extraApiKeys, passphrase);
+        e.platformConfig.customHeadersJson = await encryptSecretWithPassphrase(e.platformConfig.customHeadersJson, passphrase);
       }
     }
     for (const s of copy.mcpServers || []) {
@@ -3048,6 +4200,7 @@
         e.platformConfig.bedrockSecretAccessKey = await decryptSecretWithPassphrase(e.platformConfig.bedrockSecretAccessKey, passphrase);
         e.platformConfig.copilotGithubToken = await decryptSecretWithPassphrase(e.platformConfig.copilotGithubToken, passphrase);
         e.platformConfig.extraApiKeys = await decryptSecretWithPassphrase(e.platformConfig.extraApiKeys, passphrase);
+        e.platformConfig.customHeadersJson = await decryptSecretWithPassphrase(e.platformConfig.customHeadersJson, passphrase);
       }
     }
     for (const s of appState.mcpServers || []) {
@@ -3073,6 +4226,7 @@
           if (e.platformConfig.bedrockSessionToken) e.platformConfig.bedrockSessionToken = "";
           if (e.platformConfig.copilotGithubToken) e.platformConfig.copilotGithubToken = "";
           if (e.platformConfig.extraApiKeys) e.platformConfig.extraApiKeys = "";
+          if (e.platformConfig.customHeadersJson) e.platformConfig.customHeadersJson = "";
         }
       }
       for (const s of copy.mcpServers || []) {
@@ -5255,6 +6409,89 @@
     });
   }
 
+  function isLibraModelEntry(entry) {
+    return Boolean(entry?.platformConfig?.libraDedicated);
+  }
+
+  function buildLibraModelDisplayName(baseName, existingEntries = []) {
+    const clean = String(baseName || "").trim() || "LIBRA 전용 모델";
+    const stem = clean
+      .replace(/\s*\((?:LIBRA\s*전용|특수)(?:\s+\d+)?\)\s*$/i, "")
+      .trim() || clean;
+    const used = new Set(
+      (Array.isArray(existingEntries) ? existingEntries : [])
+        .map((x) => String(x?.displayName || "").trim())
+        .filter(Boolean)
+    );
+    if (!used.has(clean) && /\(\s*LIBRA\s*전용(?:\s+\d+)?\s*\)|LIBRA\s*전용/i.test(clean)) return clean;
+    for (let n = 1; n < 1000; n++) {
+      const cand = n === 1 ? `${stem} (LIBRA 전용)` : `${stem} (LIBRA 전용 ${n})`;
+      if (!used.has(cand)) return cand;
+    }
+    return `${stem} (LIBRA 전용 ${Date.now().toString(36)})`;
+  }
+
+  function buildLibraModelEntry(sourceEntry, opts = {}) {
+    const src = sourceEntry && typeof sourceEntry === "object" ? sourceEntry : {};
+    const existingEntries = Array.isArray(opts.existingEntries) ? opts.existingEntries : [];
+    const customName = typeof opts.customName === "string" ? opts.customName.trim() : "";
+    const usedNames = new Set(existingEntries.map((x) => String(x?.displayName || "").trim()).filter(Boolean));
+    const displayName = customName && !usedNames.has(customName) && /LIBRA\s*전용/i.test(customName)
+      ? customName
+      : buildLibraModelDisplayName(customName || src.displayName || src.modelId || "LIBRA 전용 모델", existingEntries);
+    const baseSpecial = buildSpecialModelEntry(src, { ...opts, existingEntries, customName: displayName });
+    const nextEntry = ensureEntryShape({
+      ...baseSpecial,
+      displayName,
+      params: {
+        ...baseSpecial.params,
+        temperature: 0.25,
+        topP: 0.9,
+        minP: 0.0,
+        topK: 0,
+        topA: 0.0,
+        presencePenalty: 0.0,
+        frequencyPenalty: 0.0,
+        repetitionPenalty: 1.0,
+        maxTokens: 2048,
+        thinking: "off",
+        thinkingBudget: 0,
+        thinkingLevel: "minimal",
+        reasoningEffort: "none",
+        reasoningTag: "none",
+        stopSequences: ""
+      },
+      platformConfig: {
+        ...baseSpecial.platformConfig,
+        specialModel: true,
+        libraDedicated: true,
+        bypassGlobalJailbreak: true,
+        disableReasoning: true,
+        disableStreaming: true,
+        promptPackaging: "off",
+        enableBuiltinTools: false,
+        enableMcpTools: false,
+        enableWebSearch: false
+      }
+    });
+    if (typeof computeEffectiveFlags === "function") {
+      nextEntry.flags = computeEffectiveFlags(nextEntry);
+    } else if (Array.isArray(nextEntry.flags)) {
+      nextEntry.flags = nextEntry.flags.filter((f) => f !== 8);
+    }
+    return nextEntry;
+  }
+
+  function autoLinkLibraTargetIfEmpty(entry) {
+    if (!entry?.id || !appState?.libraBridge) return;
+    const curId = String(appState.libraBridge.targetEntryId || "").trim();
+    const hasCur = curId && Array.isArray(appState.entries) && appState.entries.some((x) => x && x.id === curId && x.enabled !== false);
+    if (!hasCur) {
+      appState.libraBridge.targetEntryId = entry.id;
+      if (appState.libraBridge.enabled === undefined) appState.libraBridge.enabled = true;
+    }
+  }
+
   function dedupeEntriesById(entries) {
     if (!Array.isArray(entries)) return [];
     const seen = new Set();
@@ -5305,9 +6542,12 @@
   function ensureEntryShape(entry) {
     entry.params = { ...BASE_PARAMS, ...(entry.params || {}) };
     entry.platformConfig = { ...BASE_PLATFORM_CONFIG, ...(entry.platformConfig || {}) };
-    entry.platformConfig.specialModel = Boolean(entry.platformConfig.specialModel);
+    entry.platformConfig.libraDedicated = Boolean(entry.platformConfig.libraDedicated);
+    entry.platformConfig.specialModel = Boolean(entry.platformConfig.specialModel || entry.platformConfig.libraDedicated);
     entry.platformConfig.bypassGlobalJailbreak = Boolean(entry.platformConfig.bypassGlobalJailbreak);
     entry.platformConfig.disableReasoning = Boolean(entry.platformConfig.disableReasoning);
+    entry.platformConfig.customHeadersJson = String(entry.platformConfig.customHeadersJson || "");
+    entry.platformConfig.customBodyJson = String(entry.platformConfig.customBodyJson || "");
     // Google Gemini (AIS / Vertex / Express) 최신 모델: 옛 thinkingBudget 저장값을 thinkingLevel로 자동 이행
     {
       const plat = entry.platformConfig.platform;
@@ -5403,6 +6643,13 @@
     delete appState.promptBlockRules; // 구 설정에 남아 있을 수 있는 블록 조립 필드 정리
     delete appState.routers; // 구 설정에 남아 있을 수 있는 자동 배역 분배기 필드 제거
     appState.globalPackaging = { ...DEFAULT_STATE.globalPackaging, ...(appState.globalPackaging || {}) };
+    appState.libraBridge = {
+      enabled: appState.libraBridge?.enabled !== false,
+      targetEntryId: String(appState.libraBridge?.targetEntryId || ""),
+      autoPickDedicated: appState.libraBridge?.autoPickDedicated !== false
+    };
+    appState.externalIpc = normalizeExternalIpcConfig(appState.externalIpc);
+    appState.compatRules = normalizeCompatRules(appState.compatRules);
     // 마이그레이션: 구 필드 → 3단계 전역 탈옥 구조
     const gpLegacy = appState.globalPackaging;
     // 구 continuityMode/continuationEnabled → jailbreakEnabled + stage2/stage3
@@ -5474,6 +6721,7 @@
   async function saveStateAndRegister() {
     await saveStateOnly();
     await registerAllProviders();
+    if (typeof broadcastMaruModelsChanged === "function") void broadcastMaruModelsChanged();
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -5764,9 +7012,11 @@
     cachePlan,
     clientTools,
     signal,
-    isAgentTurn = false
+    isAgentTurn = false,
+    useStreaming = true
   }) {
     const pc = { ...BASE_PLATFORM_CONFIG, ...(entry.platformConfig || {}) };
+    const wantStream = useStreaming !== false && !pc.disableStreaming;
     const disableReasoning = Boolean(eff.disableReasoning || pc.disableReasoning);
     const platform = entry.format === "ollama" ? "ollama" : pc.platform || "direct";
     const effFormat =
@@ -5880,9 +7130,9 @@
       if (pc.cacheTtl === "1h") betaFlags.push("extended-cache-ttl-2025-04-11");
       if (platform === "vertex") {
         const { token, projectId } = await getVertexAccessToken(pc, activeKey, signal);
-        url = `${buildVertexBaseUrl(projectId, pc.vertexRegion)}/publishers/anthropic/models/${encodeURIComponent(entry.modelId.trim())}:streamRawPredict`;
+        url = `${buildVertexBaseUrl(projectId, pc.vertexRegion)}/publishers/anthropic/models/${encodeURIComponent(entry.modelId.trim())}:${wantStream ? "streamRawPredict" : "rawPredict"}`;
         bodyObj.anthropic_version = "vertex-2023-10-16";
-        bodyObj.stream = true;
+        bodyObj.stream = wantStream;
         headers.Authorization = `Bearer ${token}`;
         if (betaFlags.length > 0) headers["anthropic-beta"] = betaFlags.join(",");
       } else if (platform === "bedrock") {
@@ -5897,7 +7147,7 @@
         url = `${cp.apiBase}/v1/messages`;
         headers = { ...cp.headers, "anthropic-version": "2023-06-01" };
         bodyObj.model = entry.modelId.trim();
-        bodyObj.stream = true;
+        bodyObj.stream = wantStream;
       } else {
         url = url || "https://api.anthropic.com/v1/messages";
         headers["x-api-key"] = activeKey;
@@ -5905,7 +7155,7 @@
         headers["anthropic-dangerous-direct-browser-access"] = "true";
         if (betaFlags.length > 0) headers["anthropic-beta"] = betaFlags.join(",");
         bodyObj.model = entry.modelId.trim();
-        bodyObj.stream = true;
+        bodyObj.stream = wantStream;
       }
       applyServiceTierToRequest(pc.serviceTier, platform, effFormat, headers, bodyObj);
       if (isBedrockBinaryStream) {
@@ -6021,16 +7271,16 @@
           gemTools,
           { token, projectId, region: pc.vertexRegion, baseUrl: vertexBase }
         );
-        url = `${vertexBase}/publishers/google/models/${encodeURIComponent(modelPath)}:streamGenerateContent?alt=sse`;
+        url = `${vertexBase}/publishers/google/models/${encodeURIComponent(modelPath)}:${wantStream ? "streamGenerateContent?alt=sse" : "generateContent"}`;
         headers.Authorization = `Bearer ${token}`;
       } else if (platform === "gemini-express") {
-        url = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelPath)}:streamGenerateContent?alt=sse`;
+        url = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(modelPath)}:${wantStream ? "streamGenerateContent?alt=sse" : "generateContent"}`;
         headers["x-goog-api-key"] = activeKey;
       } else {
         const baseRoot = (url || "https://generativelanguage.googleapis.com/v1beta/models").replace(/\/+$/, "");
         headers["x-goog-api-key"] = activeKey;
         serverCacheHit = await tryPrepareGeminiServerCache(entry, baseRoot, activeKey, modelPath, norm.systemText, contents, signal, gemTools);
-        url = `${baseRoot}/${modelPath}:streamGenerateContent?alt=sse`;
+        url = `${baseRoot}/${modelPath}:${wantStream ? "streamGenerateContent?alt=sse" : "generateContent"}`;
       }
 
       bodyObj = {
@@ -6110,9 +7360,9 @@
         model: entry.modelId.trim(),
         input: inputItems,
         max_output_tokens: eff.maxTokens,
-        stream: true,
-        store: Boolean(pc.resumableStream && isDirectResponses),
-        background: Boolean(pc.resumableStream && isDirectResponses && clientTools.length === 0)
+        stream: wantStream,
+        store: Boolean(wantStream && pc.resumableStream && isDirectResponses),
+        background: Boolean(wantStream && pc.resumableStream && isDirectResponses && clientTools.length === 0)
       };
       if (norm.systemText) bodyObj.instructions = norm.systemText;
       const respEffort = disableReasoning
@@ -6186,7 +7436,7 @@
       bodyObj = {
         model: entry.modelId.trim(),
         messages: oMessages,
-        stream: true,
+        stream: wantStream,
         // false도 명시해야 qwen·deepseek 계열 추론 모델이 기본값으로 생각을 켜지 않는다.
         think: Boolean(ollamaThinkOn),
         options: {
@@ -6303,8 +7553,8 @@
       bodyObj = {
         model: entry.modelId.trim(),
         messages: oaiMessages,
-        stream: true,
-        ...(wantStreamUsage ? { stream_options: { include_usage: true } } : {})
+        stream: wantStream,
+        ...(wantStream && wantStreamUsage ? { stream_options: { include_usage: true } } : {})
       };
       if (eff.seed !== undefined) bodyObj.seed = eff.seed;
       if (eff.stops.length > 0 && !isStrictOSeries) bodyObj.stop = eff.stops;
@@ -6336,8 +7586,13 @@
         if (!disableReasoning && platform === "copilot" && eff.reasoningEffort && eff.reasoningEffort !== "none" && /claude|gemini/i.test(entry.modelId)) {
           bodyObj.reasoning_effort = eff.reasoningEffort;
         }
-        if (!disableReasoning && platform === "ollama-cloud" && eff.reasoningEffort && eff.reasoningEffort !== "none") {
-          bodyObj.reasoning_effort = eff.reasoningEffort;
+        if (platform === "ollama-cloud") {
+          if (disableReasoning) {
+            bodyObj.think = false;
+            bodyObj.reasoning_effort = "none";
+          } else if (eff.reasoningEffort && eff.reasoningEffort !== "none") {
+            bodyObj.reasoning_effort = eff.reasoningEffort;
+          }
         }
         if (platform === "deepseek") {
           if (disableReasoning) {
@@ -6420,6 +7675,19 @@
       }
     }
 
+    // 커스텀 HTTP 헤더 & 요청 바디 JSON 병합 (2단계)
+    if (typeof applyCustomProtocolOverrides === "function") {
+      const customApplied = applyCustomProtocolOverrides(headers, bodyObj, pc);
+      headers = customApplied.headers;
+      bodyObj = customApplied.bodyObj;
+      if (platform === "bedrock" && (customApplied.modifiedHeaders || customApplied.modifiedBody)) {
+        const unsignedHeaders = Object.fromEntries(
+          Object.entries(headers).filter(([k]) => !/^(authorization|x-amz-date|x-amz-security-token|x-amz-content-sha256)$/i.test(k))
+        );
+        headers = await signBedrockRequest(pc, activeKey, "POST", url, unsignedHeaders, JSON.stringify(bodyObj));
+      }
+    }
+
     // Vertex AI 요청은 반드시 aiplatform.googleapis.com으로만 — Google AI Studio(generativelanguage) 등 다른 주소로 새지 않게 마지막으로 확인
     if (platform === "vertex" && !isVertexAiEndpoint(url)) {
       throw new Error(`Vertex AI 요청 주소가 Vertex(aiplatform.googleapis.com)가 아니에요: ${sanitizeUrlForLog(url)} — 모델 형식(Claude · Gemini · OpenAI 호환)을 확인해 주세요.`);
@@ -6497,7 +7765,8 @@
             shouldRetry400 = true;
           }
         }
-        if (disableReasoning && effFormat !== "anthropic" && effFormat !== "gemini" && effFormat !== "ollama" && /thinking|reasoning/i.test(probeErr)) {
+        if (disableReasoning && effFormat !== "anthropic" && effFormat !== "gemini" && effFormat !== "ollama" && /think|thinking|reasoning/i.test(probeErr)) {
+          if (bodyObj.think !== undefined) { delete bodyObj.think; shouldRetry400 = true; }
           if (bodyObj.thinking !== undefined) { delete bodyObj.thinking; shouldRetry400 = true; }
           if (bodyObj.reasoning !== undefined) { delete bodyObj.reasoning; shouldRetry400 = true; }
           if (bodyObj.reasoning_effort !== undefined) { delete bodyObj.reasoning_effort; shouldRetry400 = true; }
@@ -6573,23 +7842,64 @@
       fullErrorText
     });
 
-    return { res, url, headers, effFormat, isBedrockBinaryStream, allowBackgroundResume: Boolean(bodyObj.background) };
+    return { res, url, headers, effFormat, isBedrockBinaryStream, isNonStream: !wantStream && !isBedrockBinaryStream, allowBackgroundResume: Boolean(bodyObj.background), requestSentAt: reqStartedAt };
   }
 
   function createProviderHandler(entryId, visitedIds = null, relayQueue = null) {
     const visited = visitedIds instanceof Set ? new Set(visitedIds) : new Set();
     visited.add(entryId);
     return async (arg, abortSignal) => {
+      const handlerStartedAt = Date.now();
       const entry = ensureEntryShape(appState.entries.find((x) => x.id === entryId) || appState.entries[0]);
       if (!entry) return { success: false, content: "모델 설정을 찾을 수 없습니다." };
       const pc = entry.platformConfig;
       const platform = entry.format === "ollama" ? "ollama" : pc.platform || "direct";
 
+      // LIBRA ↔ MARU 공식 연동 감지 (방식 A: 무오탐 IPC in-flight 매칭)
+      const libraMeta = arg?.__maruLibraMeta || (typeof detectLibraAuxRequest === "function" ? detectLibraAuxRequest(arg) : null);
+      const isLibraAuxRequest = Boolean(libraMeta);
+      // 범용 외부 IPC 보조 요청 감지 (maru-hub-ipc)
+      const extAuxMeta = !isLibraAuxRequest
+        ? (arg?.__maruExternalIpcMeta || (typeof detectExternalAuxRequest === "function" ? detectExternalAuxRequest(arg) : null))
+        : null;
+      const isExternalAuxRequest = Boolean(extAuxMeta);
+      // 무IPC 프롬프트 패턴 강제 호환 규칙 감지 (2단계)
+      const compatRule = (!isLibraAuxRequest && !isExternalAuxRequest)
+        ? (arg?.__maruCompatRule || (typeof matchCompatRule === "function" ? matchCompatRule(arg, appState?.compatRules) : null))
+        : null;
+
       // hooks 엔진: 요청 전(pre) 훅 실행
       if (entry.hooks && Array.isArray(entry.hooks.pre) && entry.hooks.pre.length > 0) {
-        const hookPayload = { entryId, entry, arg, promptChat: arg?.prompt_chat, platform, pc };
+        const hookPayload = { entryId, entry, arg, promptChat: arg?.prompt_chat, platform, pc, isLibraRequest: isLibraAuxRequest, libraMeta: libraMeta || null, isExternalIpcRequest: isExternalAuxRequest, externalIpcMeta: extAuxMeta || null, compatRule: compatRule || null };
         const result = await runHooks(entry.hooks.pre, "pre", hookPayload, abortSignal);
         if (result && result.modifiedArg) arg = result.modifiedArg;
+      }
+
+      // LIBRA 요청 자동 라우팅: 감지된 LIBRA 요청을 LIBRA 전용 프로필로 위임
+      if (isLibraAuxRequest && appState?.libraBridge?.enabled !== false && typeof resolveLibraRoutingTarget === "function") {
+        const libraTargetId = resolveLibraRoutingTarget(entry, libraMeta, appState);
+        if (libraTargetId && libraTargetId !== entry.id && !visited.has(libraTargetId)) {
+          const routedArg = { ...arg, __maruLibraMeta: libraMeta };
+          return await createProviderHandler(libraTargetId, visited, relayQueue)(routedArg, abortSignal);
+        }
+      }
+
+      // 외부 IPC 보조 요청 자동 라우팅 (maru-hub-ipc)
+      if (isExternalAuxRequest && appState?.externalIpc?.enabled !== false && typeof resolveExternalAuxRoutingTarget === "function") {
+        const extTargetId = resolveExternalAuxRoutingTarget(entry, extAuxMeta, appState);
+        if (extTargetId && extTargetId !== entry.id && !visited.has(extTargetId)) {
+          const routedArg = { ...arg, __maruExternalIpcMeta: extAuxMeta };
+          return await createProviderHandler(extTargetId, visited, relayQueue)(routedArg, abortSignal);
+        }
+      }
+
+      // 무IPC 강제 호환 규칙 대상 모델 라우팅
+      if (compatRule && compatRule.targetEntryId && compatRule.targetEntryId !== entry.id && !visited.has(compatRule.targetEntryId)) {
+        const compatTarget = (appState?.entries || []).find((x) => x && x.id === compatRule.targetEntryId && x.enabled !== false);
+        if (compatTarget) {
+          const routedArg = { ...arg, __maruCompatRule: compatRule };
+          return await createProviderHandler(compatTarget.id, visited, relayQueue)(routedArg, abortSignal);
+        }
       }
 
       // 라우터: 조건 평가 → 대상 entry로 위임 (무한 위임 방지: visited에 대상 추가)
@@ -6603,6 +7913,27 @@
           return await createProviderHandler(targetId, visited, relayQueue)(arg, abortSignal);
         }
       }
+
+      let pcForCall = pc;
+      if ((isLibraAuxRequest && appState?.libraBridge?.enabled !== false) || (isExternalAuxRequest && appState?.externalIpc?.enabled !== false && extAuxMeta?.forceCompat !== false)) {
+        pcForCall = {
+          ...pcForCall,
+          bypassGlobalJailbreak: true,
+          promptPackaging: "off",
+          enableBuiltinTools: false,
+          enableMcpTools: false,
+          enableWebSearch: false
+        };
+      }
+      if (compatRule) {
+        pcForCall = {
+          ...pcForCall,
+          ...(compatRule.bypassJailbreak ? { bypassGlobalJailbreak: true, promptPackaging: "off" } : {}),
+          ...(compatRule.disableTools ? { enableBuiltinTools: false, enableMcpTools: false, enableWebSearch: false } : {}),
+          ...(compatRule.disableReasoning ? { disableReasoning: true } : {})
+        };
+      }
+      const entryForCall = pcForCall === pc ? entry : { ...entry, platformConfig: pcForCall };
 
       // 키 목록 준비 (다중 키 로테이션 지원)
       let candidateKeys = pickRotatedKeys(entry);
@@ -6625,7 +7956,7 @@
         candidateKeys = [""];
       }
 
-      if (isEncryptedSecret(entry.apiKey) || isEncryptedSecret(pc.vertexServiceAccountJson) || isEncryptedSecret(pc.vertexExtraServiceAccountsJson) || isEncryptedSecret(pc.bedrockSecretAccessKey) || isEncryptedSecret(pc.copilotGithubToken)) {
+      if (isEncryptedSecret(entry.apiKey) || isEncryptedSecret(pc.vertexServiceAccountJson) || isEncryptedSecret(pc.vertexExtraServiceAccountsJson) || isEncryptedSecret(pc.bedrockSecretAccessKey) || isEncryptedSecret(pc.copilotGithubToken) || isEncryptedSecret(pc.customHeadersJson)) {
         return {
           success: false,
           content: `[마루 프로바이더 허브] 🔒 보안 금고가 잠겨 있어요! '${DISPLAY_NAME}' → '2. 캐시 탐정 & 운영 도구' 탭에서 금고 암호를 입력해 잠금을 풀어 주세요.`
@@ -6636,16 +7967,16 @@
       if (misplacedCred?.blocking) {
         return { success: false, content: `🔑 [${entry.displayName}] ${misplacedCred.text}` };
       }
-      const eff = resolveEffectiveParams(arg, entry);
-      const entrySupportsPrefill = canUseAssistantPrefill(entry, eff);
-      const rawNorm = normalizePromptChat(arg.prompt_chat, entry, eff);
-      const packagedNorm = applyPromptPackaging(rawNorm, pc, { supportsPrefill: entrySupportsPrefill });
-      const norm = applyLicenseHeader(packagedNorm, pc);
+      const eff = resolveEffectiveParams(arg, entryForCall);
+      const entrySupportsPrefill = canUseAssistantPrefill(entryForCall, eff);
+      const rawNorm = normalizePromptChat(arg.prompt_chat, entryForCall, eff);
+      const packagedNorm = applyPromptPackaging(rawNorm, pcForCall, { supportsPrefill: entrySupportsPrefill });
+      const norm = applyLicenseHeader(packagedNorm, pcForCall);
       const cachePlan = computeCacheBreakpoints(
         entry.id,
         norm.systemText,
         norm.messages,
-        entry.autoCache ? pc.cacheDefenseMode || "advisor" : "off"
+        entry.autoCache ? pcForCall.cacheDefenseMode || "advisor" : "off"
       );
 
       const localAbort = new AbortController();
@@ -6655,8 +7986,8 @@
       }
 
       // 클라이언트 도구 준비 (내장 소품 + 외부 MCP)
-      const mcpTools = pc.enableMcpTools !== false ? await discoverMcpTools(localAbort.signal) : [];
-      const clientTools = [...(pc.enableBuiltinTools ? BUILTIN_TOOLS : []), ...mcpTools];
+      const mcpTools = pcForCall.enableMcpTools !== false ? await discoverMcpTools(localAbort.signal) : [];
+      const clientTools = [...(pcForCall.enableBuiltinTools ? BUILTIN_TOOLS : []), ...mcpTools];
 
       // 1단계: 현재 모델 첫 요청 + 실패 시 재시도(키 회전 활성화 & 추가 키 존재 시 추가 키로 순차 회전 재시도)
       const maxRetries = Math.max(0, Math.min(3, Number(pc.relayRetryCount ?? 1)));
@@ -6664,21 +7995,32 @@
       const followRateLimitHeaders = pc.followRateLimitHeaders !== false;
       const rotationEnabled = (pc.keyRotation || "on-error") !== "off" && candidateKeys.length > 1;
       let chosenExec = null;
-      let activeEntry = entry;
+      let activeEntry = entryForCall;
       let lastStatus = 0;
       let lastErrBody = "";
       let lastResponseHeaders = null;
       let lastResponseJson = null;
 
+      const isPlainCompat =
+        Boolean(pcForCall.disableStreaming) ||
+        Boolean(isLibraAuxRequest) ||
+        Boolean(isExternalAuxRequest && appState?.externalIpc?.enabled !== false && extAuxMeta?.forceCompat !== false) ||
+        Boolean(compatRule?.forceNonStream) ||
+        arg?.useStreaming === false ||
+        arg?.streaming === false ||
+        arg?.stream === false ||
+        (typeof arg?.mode === "string" && arg.mode !== "model");
+
       const tryWithKey = async (keyToUse) => {
         const execRes = await executeSingleTurnRequest({
-          entry,
+          entry: entryForCall,
           activeKey: keyToUse,
           norm,
           eff,
           cachePlan,
           clientTools,
-          signal: localAbort.signal
+          signal: localAbort.signal,
+          useStreaming: !isPlainCompat
         });
         if (execRes.res.ok) return { ok: true, execRes };
         const st = execRes.res.status;
@@ -6687,14 +8029,6 @@
       };
 
       const estInputTokens = estimateNormPromptTokens(norm);
-      const isPlainCompat =
-        Boolean(pc.disableStreaming) ||
-        arg?.useStreaming === false ||
-        arg?.streaming === false ||
-        arg?.stream === false ||
-        (typeof arg?.mode === "string" && arg.mode !== "model") ||
-        (Array.isArray(arg?.prompt_chat) &&
-          arg.prompt_chat.some((m) => typeof m?.content === "string" && /\bLIBRA\b|World Manager|LibraLink/i.test(m.content)));
       beginLiveDashboard({
         profileName: entry.displayName,
         platform: normalizePlatformId(platform, entry.format, entry.endpoint),
@@ -6794,9 +8128,9 @@
           );
           try {
             const cascadeEff = { ...eff };
-            const cascadeEntry = { ...entry, modelId: cascade.modelId, endpoint: cascade.endpoint || entry.endpoint };
+            const cascadeEntry = { ...entryForCall, modelId: cascade.modelId, endpoint: cascade.endpoint || entryForCall.endpoint };
             const cascadeBaseNorm = entrySupportsPrefill && !canUseAssistantPrefill(cascadeEntry, cascadeEff)
-              ? applyLicenseHeader(applyPromptPackaging(rawNorm, pc, { supportsPrefill: false }), pc)
+              ? applyLicenseHeader(applyPromptPackaging(rawNorm, pcForCall, { supportsPrefill: false }), pcForCall)
               : norm;
             const cascadeNorm = { ...cascadeBaseNorm, modelOverride: cascade.modelId };
             const cascadeRes = await executeSingleTurnRequest({
@@ -6806,7 +8140,8 @@
               eff: cascadeEff,
               cachePlan,
               clientTools,
-              signal: localAbort.signal
+              signal: localAbort.signal,
+              useStreaming: !isPlainCompat
             });
             if (cascadeRes.res.ok) {
               chosenExec = { ...cascadeRes, activeKey: candidateKeys[0] };
@@ -6867,7 +8202,8 @@
         cachedReadTokens: 0,
         cacheWriteTokens: 0,
         outputTokens: 0,
-        reportedCostUsd: undefined
+        reportedCostUsd: undefined,
+        actualModel: ""
       };
       let estOutWeight = 0; // 청크별 누적 추정치 (전체 문자열 재스캔 방지)
       const normPlatformForReceipt = normalizePlatformId(platform, activeEntry.format, activeEntry.endpoint);
@@ -6891,7 +8227,8 @@
                 cachedReadTokens: 0,
                 cacheWriteTokens: 0,
                 outputTokens: 0,
-                reportedCostUsd: undefined
+                reportedCostUsd: undefined,
+                actualModel: ""
               };
               let openedThought = false;
               let accText = "";
@@ -6974,19 +8311,22 @@
                   if (turnUsage.outputTokens === 0 && evt.metrics.outputTokenCount != null) {
                     turnUsage.outputTokens = Number(evt.metrics.outputTokenCount || 0);
                   }
-                } else if (evt.type === "message_start" && evt.message?.usage) {
-                  const u = evt.message.usage;
-                  const cRead = Number(u.cache_read_input_tokens || 0);
-                  const cWrite = Number(
-                    u.cache_creation_input_tokens ||
-                    ((u.cache_creation?.ephemeral_5m_input_tokens || 0) + (u.cache_creation?.ephemeral_1h_input_tokens || 0)) ||
-                    0
-                  );
-                  const uncached = Number(u.input_tokens || 0);
-                  turnUsage.cachedReadTokens = cRead;
-                  turnUsage.cacheWriteTokens = cWrite;
-                  turnUsage.inputTokens = uncached + cRead + cWrite;
-                  if (u.output_tokens) turnUsage.outputTokens = Number(u.output_tokens);
+                } else if (evt.type === "message_start") {
+                  if (evt.message?.model) turnUsage.actualModel = String(evt.message.model);
+                  if (evt.message?.usage) {
+                    const u = evt.message.usage;
+                    const cRead = Number(u.cache_read_input_tokens || 0);
+                    const cWrite = Number(
+                      u.cache_creation_input_tokens ||
+                      ((u.cache_creation?.ephemeral_5m_input_tokens || 0) + (u.cache_creation?.ephemeral_1h_input_tokens || 0)) ||
+                      0
+                    );
+                    const uncached = Number(u.input_tokens || 0);
+                    turnUsage.cachedReadTokens = cRead;
+                    turnUsage.cacheWriteTokens = cWrite;
+                    turnUsage.inputTokens = uncached + cRead + cWrite;
+                    if (u.output_tokens) turnUsage.outputTokens = Number(u.output_tokens);
+                  }
                 } else if (evt.type === "content_block_start" && evt.content_block?.type === "tool_use") {
                   toolArgBuffers.set(evt.index, {
                     id: evt.content_block.id,
@@ -7020,10 +8360,333 @@
               };
 
               let gemFinishReason = "";
+              const applyOpenAiUsage = (u) => {
+                if (!u || typeof u !== "object") return;
+                const dsHit = Number(u.prompt_cache_hit_tokens || 0);
+                const dsMiss = Number(u.prompt_cache_miss_tokens || 0);
+                const detCached = Number(
+                  u.prompt_tokens_details?.cached_tokens ??
+                  u.input_tokens_details?.cached_tokens ??
+                  u.cache_read_input_tokens ??
+                  dsHit ??
+                  0
+                );
+                const detWrite = Number(
+                  u.prompt_tokens_details?.cache_write_tokens ??
+                  u.cache_creation_input_tokens ??
+                  0
+                );
+                const rawPromptTok = Number(u.prompt_tokens ?? u.input_tokens ?? (dsHit + dsMiss) ?? 0);
+                const totalPromptTok =
+                  u.cache_read_input_tokens != null && rawPromptTok < detCached
+                    ? rawPromptTok + detCached + detWrite
+                    : rawPromptTok;
+                if (totalPromptTok > 0) turnUsage.inputTokens = totalPromptTok;
+                if (detCached > 0) turnUsage.cachedReadTokens = detCached;
+                if (detWrite > 0) turnUsage.cacheWriteTokens = detWrite;
+                if (u.completion_tokens != null || u.output_tokens != null) {
+                  turnUsage.outputTokens = Number(u.completion_tokens ?? u.output_tokens ?? turnUsage.outputTokens);
+                }
+                if (typeof u.cost === "number" && Number.isFinite(u.cost)) {
+                  turnUsage.reportedCostUsd = u.cost;
+                }
+              };
+              const processStreamLine = (rawLine) => {
+                const line = String(rawLine || "").trim();
+                if (!line) return false;
+                if (currentExec.effFormat === "ollama") {
+                  let obj;
+                  try { obj = JSON.parse(line); } catch { return false; }
+                  if (obj?.error) throw new Error(typeof obj.error === "string" ? obj.error : JSON.stringify(obj.error));
+                  if (obj?.model) turnUsage.actualModel = String(obj.model);
+                  if (obj?.message?.thinking) emitThink(obj.message.thinking);
+                  if (obj?.message?.content) emitText(obj.message.content);
+                  if (Array.isArray(obj?.message?.tool_calls)) {
+                    for (const tc of obj.message.tool_calls) {
+                      if (!tc?.function?.name) continue;
+                      pendingToolCalls.push({
+                        id: `ollama_${Date.now()}_${pendingToolCalls.length}`,
+                        name: tc.function.name,
+                        arguments: typeof tc.function.arguments === "string"
+                          ? tc.function.arguments
+                          : JSON.stringify(tc.function.arguments || {})
+                      });
+                    }
+                  }
+                  if (obj?.done) {
+                    terminalReached = true;
+                    turnUsage.inputTokens = Number(obj.prompt_eval_count || turnUsage.inputTokens);
+                    turnUsage.outputTokens = Number(obj.eval_count || turnUsage.outputTokens);
+                  }
+                  return false;
+                }
+                if (!line.startsWith("data:")) return false;
+                const dataStr = line.slice(5).trim();
+                if (!dataStr || dataStr === "[DONE]") {
+                  terminalReached = true;
+                  return false;
+                }
+                let evt;
+                try { evt = JSON.parse(dataStr); } catch { return false; }
+                if (typeof evt.sequence_number === "number") lastSeq = evt.sequence_number;
+                if (evt.response?.id) responseId = evt.response.id;
+                if (currentExec.effFormat === "anthropic") {
+                  handleAnthropicEvent(evt);
+                } else if (currentExec.effFormat === "gemini") {
+                  if (evt.error) throw new Error(evt.error?.message || JSON.stringify(evt.error));
+                  if (evt.modelVersion) turnUsage.actualModel = String(evt.modelVersion);
+                  const u = evt.usageMetadata;
+                  if (u) {
+                    turnUsage.inputTokens = Number(u.promptTokenCount || turnUsage.inputTokens);
+                    turnUsage.cachedReadTokens = Number(u.cachedContentTokenCount || turnUsage.cachedReadTokens);
+                    turnUsage.outputTokens = Number((u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)) || turnUsage.outputTokens;
+                  }
+                  const cand = evt?.candidates?.[0];
+                  if (cand?.finishReason) gemFinishReason = String(cand.finishReason);
+                  const parts = cand?.content?.parts || [];
+                  for (const part of parts) {
+                    if (part.thoughtSignature) gemSig = part.thoughtSignature;
+                    if (part.functionCall) {
+                      pendingToolCalls.push({
+                        id: `gem_${Date.now()}_${pendingToolCalls.length}`,
+                        name: part.functionCall.name,
+                        arguments: JSON.stringify(part.functionCall.args || {}),
+                        thoughtSignature: part.thoughtSignature || ""
+                      });
+                    } else if (part.thought && part.text) emitThink(part.text);
+                    else if (part.text) emitText(part.text);
+                  }
+                } else if (currentExec.effFormat === "responses") {
+                  if (evt.response?.model) turnUsage.actualModel = String(evt.response.model);
+                  if (evt.type === "response.failed" || evt.type === "error") {
+                    throw new Error(evt.response?.error?.message || evt.error?.message || "Responses API stream failed");
+                  } else if (evt.type === "response.output_text.delta" && evt.delta) emitText(evt.delta);
+                  else if (
+                    (evt.type === "response.reasoning_summary_text.delta" ||
+                      evt.type === "response.reasoning_text.delta") &&
+                    evt.delta
+                  ) {
+                    emitThink(evt.delta);
+                  } else if (evt.type === "response.output_item.done" && evt.item) {
+                    if (evt.item.type === "function_call") {
+                      pendingToolCalls.push({
+                        id: evt.item.call_id,
+                        name: evt.item.name,
+                        arguments: evt.item.arguments || "{}"
+                      });
+                    } else if (evt.item.type === "reasoning" && evt.item.encrypted_content) {
+                      respEncList.push({ p: "responses", id: evt.item.id, enc: evt.item.encrypted_content });
+                    }
+                  } else if (evt.type === "response.completed" || evt.type === "response.incomplete") {
+                    terminalReached = true;
+                    const ru = evt.response?.usage;
+                    if (ru) {
+                      turnUsage.inputTokens = Number(ru.input_tokens || turnUsage.inputTokens);
+                      turnUsage.cachedReadTokens = Number(ru.input_tokens_details?.cached_tokens || turnUsage.cachedReadTokens);
+                      turnUsage.outputTokens = Number(ru.output_tokens || turnUsage.outputTokens);
+                    }
+                  }
+                } else {
+                  if (evt.error) throw new Error(evt.error?.message || JSON.stringify(evt.error));
+                  if (evt.model) turnUsage.actualModel = String(evt.model);
+                  if (evt.usage) applyOpenAiUsage(evt.usage);
+                  const delta = evt?.choices?.[0]?.delta || {};
+                  if (delta.reasoning_content || delta.reasoning) emitThink(delta.reasoning_content || delta.reasoning);
+                  if (delta.content) emitText(delta.content);
+                  if (Array.isArray(delta.tool_calls)) {
+                    for (const tc of delta.tool_calls) {
+                      const idx = tc.index ?? 0;
+                      const cur = toolArgBuffers.get(idx) || { id: tc.id || `call_${idx}`, name: "", arguments: "" };
+                      if (tc.id) cur.id = tc.id;
+                      if (tc.function?.name) cur.name += tc.function.name;
+                      if (tc.function?.arguments) cur.arguments += tc.function.arguments;
+                      toolArgBuffers.set(idx, cur);
+                    }
+                  }
+                  if (evt?.choices?.[0]?.finish_reason === "tool_calls") {
+                    for (const tb of toolArgBuffers.values()) pendingToolCalls.push(tb);
+                    toolArgBuffers.clear();
+                  }
+                }
+                if (entry.repGuard && hasPeriodicRepetition(accText.slice(-360))) {
+                  closeThought();
+                  controller.enqueue(replyTpl.repStopped);
+                  localAbort.abort();
+                  terminalReached = true;
+                  return true;
+                }
+                return false;
+              };
+
               if (currentExec.isBedrockBinaryStream) {
                 const reader = currentExec.res.body.getReader();
                 for await (const evt of decodeBedrockEventStream(reader)) {
                   handleAnthropicEvent(evt);
+                }
+              } else if (currentExec.isNonStream) {
+                const rawBodyText = await RisuBridge.safeReadResponseText(currentExec.res);
+                const trimmedBody = String(rawBodyText || "").trim();
+                if (/^data:/m.test(trimmedBody)) {
+                  for (const line of trimmedBody.split(/\r?\n/)) {
+                    if (processStreamLine(line)) break;
+                  }
+                } else if (trimmedBody) {
+                  let obj = null;
+                  try { obj = JSON.parse(trimmedBody); } catch {}
+                  if (obj && typeof obj === "object") {
+                    if (currentExec.effFormat === "anthropic") {
+                      if (obj.type === "error" || obj.error) {
+                        throw new Error(obj.error?.message || JSON.stringify(obj.error || obj));
+                      }
+                      if (obj.model) turnUsage.actualModel = String(obj.model);
+                      if (obj.usage) {
+                        const u = obj.usage;
+                        const cRead = Number(u.cache_read_input_tokens || 0);
+                        const cWrite = Number(
+                          u.cache_creation_input_tokens ||
+                          ((u.cache_creation?.ephemeral_5m_input_tokens || 0) + (u.cache_creation?.ephemeral_1h_input_tokens || 0)) ||
+                          0
+                        );
+                        const uncached = Number(u.input_tokens || 0);
+                        turnUsage.cachedReadTokens = cRead;
+                        turnUsage.cacheWriteTokens = cWrite;
+                        turnUsage.inputTokens = uncached + cRead + cWrite;
+                        if (u.output_tokens != null) turnUsage.outputTokens = Number(u.output_tokens);
+                      }
+                      for (const blk of (Array.isArray(obj.content) ? obj.content : [])) {
+                        if (blk?.type === "thinking" && blk.thinking) {
+                          anthThink += blk.thinking;
+                          if (blk.signature) anthSig += blk.signature;
+                          emitThink(blk.thinking);
+                        } else if (blk?.type === "redacted_thinking" && blk.data) {
+                          anthRedacted.push({ p: "anthropic_redacted", d: blk.data });
+                        } else if (blk?.type === "text" && blk.text) {
+                          emitText(blk.text);
+                        } else if (blk?.type === "tool_use") {
+                          pendingToolCalls.push({
+                            id: blk.id,
+                            name: blk.name,
+                            arguments: JSON.stringify(blk.input || {})
+                          });
+                        }
+                      }
+                      terminalReached = true;
+                    } else if (currentExec.effFormat === "gemini") {
+                      const gemItems = Array.isArray(obj) ? obj : [obj];
+                      for (const g of gemItems) {
+                        if (!g || typeof g !== "object") continue;
+                        if (g.error) throw new Error(g.error?.message || JSON.stringify(g.error));
+                        if (g.modelVersion) turnUsage.actualModel = String(g.modelVersion);
+                        const u = g.usageMetadata;
+                        if (u) {
+                          turnUsage.inputTokens = Number(u.promptTokenCount || turnUsage.inputTokens);
+                          turnUsage.cachedReadTokens = Number(u.cachedContentTokenCount || turnUsage.cachedReadTokens);
+                          turnUsage.outputTokens = Number((u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)) || turnUsage.outputTokens;
+                        }
+                        const cand = g?.candidates?.[0];
+                        if (cand?.finishReason) gemFinishReason = String(cand.finishReason);
+                        for (const part of (cand?.content?.parts || [])) {
+                          if (part.thoughtSignature) gemSig = part.thoughtSignature;
+                          if (part.functionCall) {
+                            pendingToolCalls.push({
+                              id: `gem_${Date.now()}_${pendingToolCalls.length}`,
+                              name: part.functionCall.name,
+                              arguments: JSON.stringify(part.functionCall.args || {}),
+                              thoughtSignature: part.thoughtSignature || ""
+                            });
+                          } else if (part.thought && part.text) emitThink(part.text);
+                          else if (part.text) emitText(part.text);
+                        }
+                      }
+                      terminalReached = true;
+                    } else if (currentExec.effFormat === "responses") {
+                      if (obj.type === "error" || obj.error) {
+                        throw new Error(obj.error?.message || JSON.stringify(obj.error));
+                      }
+                      if (obj.model) turnUsage.actualModel = String(obj.model);
+                      const ru = obj.usage;
+                      if (ru) {
+                        turnUsage.inputTokens = Number(ru.input_tokens || turnUsage.inputTokens);
+                        turnUsage.cachedReadTokens = Number(ru.input_tokens_details?.cached_tokens || turnUsage.cachedReadTokens);
+                        turnUsage.outputTokens = Number(ru.output_tokens || turnUsage.outputTokens);
+                      }
+                      let sawItemText = false;
+                      for (const item of (Array.isArray(obj.output) ? obj.output : [])) {
+                        if (item?.type === "function_call") {
+                          pendingToolCalls.push({
+                            id: item.call_id || item.id,
+                            name: item.name,
+                            arguments: item.arguments || "{}"
+                          });
+                        } else if (item?.type === "reasoning") {
+                          if (item.encrypted_content) respEncList.push({ p: "responses", id: item.id, enc: item.encrypted_content });
+                          for (const s of (Array.isArray(item.summary) ? item.summary : [])) {
+                            if (s?.text) emitThink(s.text);
+                          }
+                        } else if (item?.type === "message" && Array.isArray(item.content)) {
+                          for (const c of item.content) {
+                            if (c?.type === "output_text" && c.text) {
+                              emitText(c.text);
+                              sawItemText = true;
+                            }
+                          }
+                        }
+                      }
+                      if (!sawItemText && typeof obj.output_text === "string" && obj.output_text) {
+                        emitText(obj.output_text);
+                      }
+                      terminalReached = true;
+                    } else if (currentExec.effFormat === "ollama") {
+                      if (obj.error) throw new Error(typeof obj.error === "string" ? obj.error : JSON.stringify(obj.error));
+                      if (obj.model) turnUsage.actualModel = String(obj.model);
+                      if (obj?.message?.thinking) emitThink(obj.message.thinking);
+                      if (obj?.message?.content) emitText(obj.message.content);
+                      if (Array.isArray(obj?.message?.tool_calls)) {
+                        for (const tc of obj.message.tool_calls) {
+                          if (!tc?.function?.name) continue;
+                          pendingToolCalls.push({
+                            id: `ollama_${Date.now()}_${pendingToolCalls.length}`,
+                            name: tc.function.name,
+                            arguments: typeof tc.function.arguments === "string"
+                              ? tc.function.arguments
+                              : JSON.stringify(tc.function.arguments || {})
+                          });
+                        }
+                      }
+                      if (obj.prompt_eval_count != null) turnUsage.inputTokens = Number(obj.prompt_eval_count || 0);
+                      if (obj.eval_count != null) turnUsage.outputTokens = Number(obj.eval_count || 0);
+                      terminalReached = true;
+                    } else {
+                      if (obj.error) throw new Error(obj.error?.message || JSON.stringify(obj.error));
+                      if (obj.model) turnUsage.actualModel = String(obj.model);
+                      if (obj.usage) applyOpenAiUsage(obj.usage);
+                      const msg = obj?.choices?.[0]?.message || {};
+                      if (msg.reasoning_content || msg.reasoning) emitThink(msg.reasoning_content || msg.reasoning);
+                      if (typeof msg.content === "string" && msg.content) emitText(msg.content);
+                      else if (Array.isArray(msg.content)) {
+                        for (const p of msg.content) {
+                          if (p?.type === "thinking" && p.thinking) emitThink(p.thinking);
+                          else if (typeof p?.text === "string" && p.text) emitText(p.text);
+                        }
+                      }
+                      if (Array.isArray(msg.tool_calls)) {
+                        for (const tc of msg.tool_calls) {
+                          if (!tc?.function?.name) continue;
+                          pendingToolCalls.push({
+                            id: tc.id || `call_${pendingToolCalls.length}`,
+                            name: tc.function.name,
+                            arguments: typeof tc.function.arguments === "string"
+                              ? tc.function.arguments
+                              : JSON.stringify(tc.function.arguments || "{}")
+                          });
+                        }
+                      }
+                      terminalReached = true;
+                    }
+                  } else {
+                    emitText(trimmedBody);
+                    terminalReached = true;
+                  }
                 }
               } else {
                 const dec = RisuBridge.createUtf8StreamDecoder();
@@ -7110,160 +8773,7 @@
                       buf = done ? "" : (lines.pop() ?? "");
 
                       for (const rawLine of lines) {
-                        const line = rawLine.trim();
-                        if (!line) continue;
-
-                        if (currentExec.effFormat === "ollama") {
-                          let obj;
-                          try { obj = JSON.parse(line); } catch { continue; }
-                          if (obj?.error) throw new Error(typeof obj.error === "string" ? obj.error : JSON.stringify(obj.error));
-                          if (obj?.message?.thinking) emitThink(obj.message.thinking);
-                          if (obj?.message?.content) emitText(obj.message.content);
-                          if (Array.isArray(obj?.message?.tool_calls)) {
-                            for (const tc of obj.message.tool_calls) {
-                              if (!tc?.function?.name) continue;
-                              pendingToolCalls.push({
-                                id: `ollama_${Date.now()}_${pendingToolCalls.length}`,
-                                name: tc.function.name,
-                                arguments: typeof tc.function.arguments === "string"
-                                  ? tc.function.arguments
-                                  : JSON.stringify(tc.function.arguments || {})
-                              });
-                            }
-                          }
-                          if (obj?.done) {
-                            terminalReached = true;
-                            turnUsage.inputTokens = Number(obj.prompt_eval_count || turnUsage.inputTokens);
-                            turnUsage.outputTokens = Number(obj.eval_count || turnUsage.outputTokens);
-                          }
-                          continue;
-                        }
-
-                        if (!line.startsWith("data:")) continue;
-                        const dataStr = line.slice(5).trim();
-                        if (!dataStr || dataStr === "[DONE]") {
-                          terminalReached = true;
-                          continue;
-                        }
-                        let evt;
-                        try { evt = JSON.parse(dataStr); } catch { continue; }
-
-                        if (typeof evt.sequence_number === "number") lastSeq = evt.sequence_number;
-                        if (evt.response?.id) responseId = evt.response.id;
-
-                        if (currentExec.effFormat === "anthropic") {
-                          handleAnthropicEvent(evt);
-                        } else if (currentExec.effFormat === "gemini") {
-                          if (evt.error) throw new Error(evt.error?.message || JSON.stringify(evt.error));
-                          const u = evt.usageMetadata;
-                          if (u) {
-                            turnUsage.inputTokens = Number(u.promptTokenCount || turnUsage.inputTokens);
-                            turnUsage.cachedReadTokens = Number(u.cachedContentTokenCount || turnUsage.cachedReadTokens);
-                            turnUsage.outputTokens = Number((u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)) || turnUsage.outputTokens;
-                          }
-                          const cand = evt?.candidates?.[0];
-                          if (cand?.finishReason) gemFinishReason = String(cand.finishReason);
-                          const parts = cand?.content?.parts || [];
-                          for (const part of parts) {
-                            if (part.thoughtSignature) gemSig = part.thoughtSignature;
-                            if (part.functionCall) {
-                              pendingToolCalls.push({
-                                id: `gem_${Date.now()}_${pendingToolCalls.length}`,
-                                name: part.functionCall.name,
-                                arguments: JSON.stringify(part.functionCall.args || {}),
-                                thoughtSignature: part.thoughtSignature || ""
-                              });
-                            } else if (part.thought && part.text) emitThink(part.text);
-                            else if (part.text) emitText(part.text);
-                          }
-                        } else if (currentExec.effFormat === "responses") {
-                          if (evt.type === "response.failed" || evt.type === "error") {
-                            throw new Error(evt.response?.error?.message || evt.error?.message || "Responses API stream failed");
-                          } else if (evt.type === "response.output_text.delta" && evt.delta) emitText(evt.delta);
-                          else if (
-                            (evt.type === "response.reasoning_summary_text.delta" ||
-                              evt.type === "response.reasoning_text.delta") &&
-                            evt.delta
-                          ) {
-                            emitThink(evt.delta);
-                          } else if (evt.type === "response.output_item.done" && evt.item) {
-                            if (evt.item.type === "function_call") {
-                              pendingToolCalls.push({
-                                id: evt.item.call_id,
-                                name: evt.item.name,
-                                arguments: evt.item.arguments || "{}"
-                              });
-                            } else if (evt.item.type === "reasoning" && evt.item.encrypted_content) {
-                              respEncList.push({ p: "responses", id: evt.item.id, enc: evt.item.encrypted_content });
-                            }
-                          } else if (evt.type === "response.completed" || evt.type === "response.incomplete") {
-                            terminalReached = true;
-                            const ru = evt.response?.usage;
-                            if (ru) {
-                              turnUsage.inputTokens = Number(ru.input_tokens || turnUsage.inputTokens);
-                              turnUsage.cachedReadTokens = Number(ru.input_tokens_details?.cached_tokens || turnUsage.cachedReadTokens);
-                              turnUsage.outputTokens = Number(ru.output_tokens || turnUsage.outputTokens);
-                            }
-                          }
-                        } else {
-                          if (evt.error) throw new Error(evt.error?.message || JSON.stringify(evt.error));
-                          if (evt.usage) {
-                            const u = evt.usage;
-                            const dsHit = Number(u.prompt_cache_hit_tokens || 0);
-                            const dsMiss = Number(u.prompt_cache_miss_tokens || 0);
-                            const detCached = Number(
-                              u.prompt_tokens_details?.cached_tokens ??
-                              u.input_tokens_details?.cached_tokens ??
-                              u.cache_read_input_tokens ??
-                              dsHit ??
-                              0
-                            );
-                            const detWrite = Number(
-                              u.prompt_tokens_details?.cache_write_tokens ??
-                              u.cache_creation_input_tokens ??
-                              0
-                            );
-                            const rawPromptTok = Number(u.prompt_tokens ?? u.input_tokens ?? (dsHit + dsMiss) ?? 0);
-                            const totalPromptTok =
-                              u.cache_read_input_tokens != null && rawPromptTok < detCached
-                                ? rawPromptTok + detCached + detWrite
-                                : rawPromptTok;
-                            if (totalPromptTok > 0) turnUsage.inputTokens = totalPromptTok;
-                            if (detCached > 0) turnUsage.cachedReadTokens = detCached;
-                            if (detWrite > 0) turnUsage.cacheWriteTokens = detWrite;
-                            if (u.completion_tokens != null || u.output_tokens != null) {
-                              turnUsage.outputTokens = Number(u.completion_tokens ?? u.output_tokens ?? turnUsage.outputTokens);
-                            }
-                            if (typeof u.cost === "number" && Number.isFinite(u.cost)) {
-                              turnUsage.reportedCostUsd = u.cost;
-                            }
-                          }
-                          const delta = evt?.choices?.[0]?.delta || {};
-                          if (delta.reasoning_content || delta.reasoning) emitThink(delta.reasoning_content || delta.reasoning);
-                          if (delta.content) emitText(delta.content);
-                          if (Array.isArray(delta.tool_calls)) {
-                            for (const tc of delta.tool_calls) {
-                              const idx = tc.index ?? 0;
-                              const cur = toolArgBuffers.get(idx) || { id: tc.id || `call_${idx}`, name: "", arguments: "" };
-                              if (tc.id) cur.id = tc.id;
-                              if (tc.function?.name) cur.name += tc.function.name;
-                              if (tc.function?.arguments) cur.arguments += tc.function.arguments;
-                              toolArgBuffers.set(idx, cur);
-                            }
-                          }
-                          if (evt?.choices?.[0]?.finish_reason === "tool_calls") {
-                            for (const tb of toolArgBuffers.values()) pendingToolCalls.push(tb);
-                            toolArgBuffers.clear();
-                          }
-                        }
-
-                        if (entry.repGuard && hasPeriodicRepetition(accText.slice(-360))) {
-                          closeThought();
-                          controller.enqueue(replyTpl.repStopped);
-                          localAbort.abort();
-                          terminalReached = true;
-                          break;
-                        }
+                        if (processStreamLine(rawLine)) break;
                       }
                       if (done) {
                         if (!terminalReached && activeReader) {
@@ -7307,6 +8817,7 @@
               usageSnapshot.cachedReadTokens += turnUsage.cachedReadTokens;
               usageSnapshot.cacheWriteTokens += turnUsage.cacheWriteTokens;
               usageSnapshot.outputTokens += turnUsage.outputTokens;
+              if (turnUsage.actualModel) usageSnapshot.actualModel = turnUsage.actualModel;
               if (turnUsage.reportedCostUsd !== undefined) {
                 usageSnapshot.reportedCostUsd = (usageSnapshot.reportedCostUsd || 0) + turnUsage.reportedCostUsd;
               }
@@ -7362,7 +8873,8 @@
                   cachePlan: loopCachePlan,
                   clientTools,
                   signal: localAbort.signal,
-                  isAgentTurn: true
+                  isAgentTurn: true,
+                  useStreaming: !isPlainCompat
                 });
                 if (!currentExec.res.ok) break;
                 continue;
@@ -7372,11 +8884,11 @@
               // jailbreakRetryMethods에 지정된 방법 순서대로 단계 강등하며 재시도.
               // jailbreakStage3Recovery는 3단계 마스터 스위치이고, 실제 재시도 여부는
               // jailbreakStage3AutoRetry(별도 옵션)가 결정한다 — 꺼두면 거절 응답을 그대로 반환.
-              const bypassGlobalJb = Boolean(pc && pc.bypassGlobalJailbreak);
+              const bypassGlobalJb = Boolean(pcForCall && pcForCall.bypassGlobalJailbreak);
               const gpRef = bypassGlobalJb ? null : appState.globalPackaging;
               const jailbreakActive = !bypassGlobalJb && ((gpRef && gpRef.enabled)
                 ? (gpRef.jailbreakEnabled !== false) && (gpRef.jailbreakStage3Recovery !== false)
-                : Boolean(pc.jailbreakEnabled && pc.jailbreakStage3Recovery !== false));
+                : Boolean(pcForCall.jailbreakEnabled && pcForCall.jailbreakStage3Recovery !== false));
               const stage3AutoRetryOn = gpRef
                 ? gpRef.jailbreakStage3AutoRetry !== false
                 : Boolean(pc.jailbreakStage3AutoRetry !== false);
@@ -7487,7 +8999,8 @@
                   cachePlan: loopCachePlan,
                   clientTools: recoveryClientTools,
                   signal: localAbort.signal,
-                  isAgentTurn: true
+                  isAgentTurn: true,
+                  useStreaming: !isPlainCompat
                 });
                 if (!currentExec.res.ok) break;
                 continue;
@@ -7526,10 +9039,15 @@
               reportedCostUsd: usageSnapshot.reportedCostUsd
             });
 
+            const requestSentAt = Number(chosenExec?.requestSentAt || handlerStartedAt || startedAt);
+            const sentTimeStr = typeof formatTimeAt === "function" ? formatTimeAt(requestSentAt) : formatNowTime();
+            const actualModelName = String(usageSnapshot.actualModel || activeEntry.modelId || "").trim();
+
             recordDetectiveLog({
-              time: formatNowTime(),
+              time: sentTimeStr,
               profileName: entry.displayName,
               modelId: activeEntry.modelId,
+              actualModel: actualModelName,
               platform: normPlatformForReceipt,
               serviceTier: pc.serviceTier || "auto",
               cacheTtl: pc.cacheTtl || "5m",
@@ -7546,6 +9064,33 @@
               breakInfo: cachePlan.breakInfo,
               receipt
             });
+
+            if (typeof recordAndBroadcastMaruUsage === "function") {
+              const usageRecord = recordAndBroadcastMaruUsage({
+                entryId: activeEntry.id,
+                displayName: activeEntry.displayName,
+                providerLabel: typeof getProviderLabelForEntry === "function" ? getProviderLabelForEntry(activeEntry) : `[마루] ${activeEntry.displayName || activeEntry.modelId}`,
+                modelId: activeEntry.modelId,
+                actualModel: actualModelName,
+                platform: normPlatformForReceipt,
+                format: activeEntry.format,
+                inputTokens: finalInputTokens,
+                cachedReadTokens: usageSnapshot.cachedReadTokens,
+                cacheWriteTokens: usageSnapshot.cacheWriteTokens,
+                outputTokens: finalOutputTokens,
+                usageMeasured,
+                cacheStatus: cachePlan.cacheStatus,
+                durationSec: Number(durationSec.toFixed(1)),
+                tokPerSec: Number((finalOutputTokens / durationSec).toFixed(1)),
+                requestedAt: requestSentAt,
+                timestamp: requestSentAt,
+                isoTime: new Date(requestSentAt).toISOString(),
+                time: sentTimeStr
+              });
+              if (typeof arg?.__maruUsageSink === "function") {
+                try { arg.__maruUsageSink(usageRecord); } catch {}
+              }
+            }
 
             finishLiveDashboard({
               inputTokens: finalInputTokens,
@@ -7564,16 +9109,7 @@
         }
       });
 
-      const shouldReturnPlainString =
-        Boolean(pc.disableStreaming) ||
-        arg?.useStreaming === false ||
-        arg?.streaming === false ||
-        arg?.stream === false ||
-        (typeof arg?.mode === "string" && arg.mode !== "model") ||
-        (Array.isArray(arg?.prompt_chat) &&
-          arg.prompt_chat.some((m) =>
-            typeof m?.content === "string" && /\bLIBRA\b|World Manager|LibraLink/i.test(m.content)
-          ));
+      const shouldReturnPlainString = isPlainCompat;
 
       if (shouldReturnPlainString) {
         const reader = stream.getReader();
@@ -7588,7 +9124,7 @@
         fullText += utf8Dec.decode(null, { stream: false });
         // hooks 엔진: 요청 후(post) 훅 실행
         if (entry.hooks && Array.isArray(entry.hooks.post) && entry.hooks.post.length > 0) {
-          const hookPayload = { entryId, entry, success: true, content: fullText, durationMs: Date.now() - startedAt };
+          const hookPayload = { entryId, entry, success: true, content: fullText, durationMs: Date.now() - startedAt, isLibraRequest: isLibraAuxRequest, libraMeta: libraMeta || null };
           await runHooks(entry.hooks.post, "post", hookPayload, abortSignal);
         }
         return { success: true, content: fullText };
@@ -7877,6 +9413,16 @@
     if (activeDraft) {
       activeDraft.isEdit = false;
       activeDraft.profileTitle = "특수 모델로 별도 저장";
+      renderUi();
+    }
+  }
+
+  function openLibraCloneModal(sourceEntry) {
+    const cloned = buildLibraModelEntry(sourceEntry, { existingEntries: appState.entries });
+    openProfileModal(DEFAULT_MODEL_PROFILE, cloned);
+    if (activeDraft) {
+      activeDraft.isEdit = false;
+      activeDraft.profileTitle = "LIBRA 전용 특수 모델로 별도 저장";
       renderUi();
     }
   }
@@ -10647,6 +12193,333 @@
     });
   }
 
+  function buildExternalIpcSectionHtml() {
+    const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+    const activeEntries = (appState.entries || []).filter((x) => x && x.enabled !== false);
+    const candidates = Array.isArray(externalIpcUiState.candidates) ? externalIpcUiState.candidates : [];
+    const drift = externalIpcUiState.drift;
+    const statusToneStyle = externalIpcUiState.statusTone === "bad"
+      ? "background:var(--maru-danger-soft);color:var(--maru-danger);border:1px solid var(--maru-danger);"
+      : externalIpcUiState.statusTone === "ok"
+        ? "background:var(--maru-ok-soft);color:var(--maru-ok-ink);border:1px solid var(--maru-ok-line);"
+        : "background:var(--maru-surface);color:var(--maru-ink-2);border:1px solid var(--maru-line);";
+
+    const driftBannerHtml = drift?.needed
+      ? `<div style="margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--maru-danger-soft);border:1px solid var(--maru-danger);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div style="font-size:11.5px;color:var(--maru-danger);"><b>마루 본체 업데이트 후 외부 IPC 허용 목록이 초기화되었습니다.</b><br>누락된 플러그인: <code>${escapeHtml(drift.missing.join(", "))}</code></div>
+          <button type="button" class="maru-btn" id="maru-ext-ipc-drift-sync" style="min-height:30px;padding:4px 10px;font-size:11.5px;">본체 헤더 지금 복원</button>
+        </div>`
+      : "";
+
+    const candidatesHtml = candidates.length
+      ? `<div style="margin-top:9px;">
+          <div style="font-size:11.2px;font-weight:700;color:var(--maru-muted);margin-bottom:5px;">감지된 / 허용된 외부 플러그인 (${candidates.length}건)</div>
+          <div style="display:flex;flex-direction:column;gap:7px;">
+            ${candidates.map((c) => {
+              const pName = c.pluginName;
+              const perm = normalizeExternalIpcPerm(cfg.permissions?.[pName]);
+              const peerInfo = maruHubPeers.get(pName);
+              const isConn = Boolean(peerInfo || c.connected);
+              const badgeHtml = isConn
+                ? `<span style="font-size:10.5px;font-weight:800;padding:1px 7px;border-radius:999px;background:var(--maru-ok-soft);color:var(--maru-ok-ink);">연결됨</span>`
+                : c.allowed
+                  ? `<span style="font-size:10.5px;font-weight:800;padding:1px 7px;border-radius:999px;background:var(--maru-info-soft);color:var(--maru-info);">허용됨 · 대기</span>`
+                  : `<span style="font-size:10.5px;font-weight:800;padding:1px 7px;border-radius:999px;background:var(--maru-danger-soft);color:var(--maru-danger);">차단됨</span>`;
+              const permControls = c.allowed
+                ? `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:7px;padding-top:7px;border-top:1px dashed var(--maru-line);font-size:11.5px;">
+                    <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-ext-ipc-perm="readModels" data-ext-plugin="${escapeHtml(pName)}" ${perm.readModels ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>모델·사용량 읽기</span></label>
+                    <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-ext-ipc-perm="auxRouting" data-ext-plugin="${escapeHtml(pName)}" ${perm.auxRouting ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>보조 라우팅</span></label>
+                    <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-ext-ipc-perm="invokeLlm" data-ext-plugin="${escapeHtml(pName)}" ${perm.invokeLlm ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>직접 LLM 호출</span></label>
+                    <select class="maru-select" data-ext-ipc-target="${escapeHtml(pName)}" style="width:auto;min-width:170px;font-size:11.2px;padding:3px 7px;">
+                      <option value="">전용 모델: 기본 설정 따름</option>
+                      ${activeEntries.map((x) => `<option value="${escapeHtml(x.id)}" ${perm.targetEntryId === x.id ? "selected" : ""}>${escapeHtml(x.displayName)}</option>`).join("")}
+                    </select>
+                  </div>`
+                : "";
+              return `<div style="padding:8px 10px;border-radius:10px;background:var(--maru-surface);border:1px solid var(--maru-line);">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div style="font-size:12px;">
+                    <b>${escapeHtml(c.displayName || pName)}</b>
+                    <code style="font-size:11px;color:var(--maru-muted);margin-left:4px;">${escapeHtml(pName)}${c.version ? ` v${escapeHtml(c.version)}` : ""}</code>
+                    ${badgeHtml}
+                  </div>
+                  <div>
+                    ${c.allowed
+                      ? `<button type="button" class="maru-btn-danger" data-ext-ipc-revoke="${escapeHtml(pName)}" style="min-height:26px;padding:3px 9px;font-size:11.2px;">해제</button>`
+                      : `<button type="button" class="maru-btn" data-ext-ipc-allow="${escapeHtml(pName)}" style="min-height:26px;padding:3px 9px;font-size:11.2px;">연결 허용</button>`}
+                  </div>
+                </div>
+                ${permControls}
+              </div>`;
+            }).join("")}
+          </div>
+        </div>`
+      : "";
+
+    const lastUsageHtml = maruLastUsage
+      ? `<div style="margin-top:8px;padding:7px 10px;border-radius:8px;background:var(--maru-surface);border:1px solid var(--maru-line);font-size:11.2px;color:var(--maru-ink-2);">
+          <b>최근 요청 텔레메트리:</b> <code>${escapeHtml(maruLastUsage.actualModel || maruLastUsage.modelId)}</code> · 입력 ${Number(maruLastUsage.inputTokens || 0).toLocaleString()} tok · 캐시 ${Number(maruLastUsage.cachedTokens || 0).toLocaleString()} tok · 요청 시각 ${escapeHtml(maruLastUsage.time || "")}
+        </div>`
+      : "";
+
+    return `
+      <div class="maru-box" style="margin-top:12px;background:var(--maru-wash);border:1px solid ${cfg.enabled ? "var(--maru-accent-line)" : "var(--maru-line)"};">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13px;font-weight:800;color:var(--maru-ink);">
+            <input type="checkbox" id="maru-ext-ipc-enabled" ${cfg.enabled ? "checked" : ""} style="accent-color:var(--maru-accent);width:15px;height:15px;" />
+            <span>외부 확장 연결 (서드파티 IPC 허용 · maru-hub-ipc)</span>
+          </label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="maru-btn-soft" id="maru-ext-ipc-refresh" style="min-height:28px;padding:3px 9px;font-size:11.2px;">${externalIpcUiState.loading ? "조회 중..." : "후보 새로고침"}</button>
+            <button type="button" class="maru-btn-soft" id="maru-ext-ipc-reapply" style="min-height:28px;padding:3px 9px;font-size:11.2px;">본체 헤더 재적용</button>
+          </div>
+        </div>
+        <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">외부 플러그인의 <code>//@name</code>을 추가하면 마루의 <code>//@allowed-ipc</code> 헤더를 자동 갱신하고 <code>maru-hub-ipc</code> 채널로 모델 정보·실제 모델명·입력/캐시 토큰·요청 시각을 공유할 수 있습니다.</div>
+        ${driftBannerHtml}
+        <div style="display:flex;gap:8px;align-items:center;margin-top:9px;flex-wrap:wrap;">
+          <input class="maru-input" id="maru-ext-ipc-input" value="${escapeHtml(externalIpcUiState.inputDraft || "")}" placeholder="외부 플러그인 //@name 입력 (예: my_custom_ext)" style="flex:1 1 220px;min-width:0;" autocomplete="off" spellcheck="false" />
+          <button type="button" class="maru-btn" id="maru-ext-ipc-add" style="min-height:34px;padding:6px 14px;font-size:12px;">연결 허용</button>
+        </div>
+        ${externalIpcUiState.statusText ? `<div style="margin-top:7px;padding:7px 10px;border-radius:8px;font-size:11.4px;${statusToneStyle}">${escapeHtml(externalIpcUiState.statusText)}${externalIpcUiState.manualLine ? `<br><code style="user-select:all;">${escapeHtml(externalIpcUiState.manualLine)}</code>` : ""}</div>` : ""}
+        <div style="margin-top:8px;">
+          <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;">외부 IPC 기본 보조 라우팅 모델</div>
+          <select class="maru-select" id="maru-ext-ipc-default-target">
+            <option value="">지정 안 함 (현재 선택 모델 유지)</option>
+            ${activeEntries.map((x) => `<option value="${escapeHtml(x.id)}" ${cfg.defaultAuxTargetEntryId === x.id ? "selected" : ""}>${escapeHtml(x.displayName)}${isLibraModelEntry(x) ? " ★" : ""}</option>`).join("")}
+          </select>
+        </div>
+        ${candidatesHtml}
+        ${lastUsageHtml}
+        <details data-maru-key="ext-ipc-guide" style="margin-top:9px;font-size:11.3px;color:var(--maru-muted);">
+          <summary style="cursor:pointer;font-weight:700;color:var(--maru-ink-2);">외부 플러그인 IPC 연동 규격 (<code>maru-hub-ipc</code>) 보기</summary>
+          <div style="margin-top:6px;padding:8px 10px;border-radius:8px;background:var(--maru-surface);border:1px solid var(--maru-line);line-height:1.5;">
+            <div>1) 외부 플러그인 상단에 <code>//@allowed-ipc maru-provider-hub</code> 선언 (RisuAI 양방향 IPC 필수 조건)</div>
+            <div>2) 채널명 <code>maru-hub-ipc</code> 로 <code>{ p: "maru-hub-ipc", v: 1, type, reqId }</code> 송신</div>
+            <div>3) 지원 명령: <code>hello</code>, <code>models:list</code>, <code>models:get</code>, <code>usage:latest</code>, <code>usage:history</code>, <code>aux-start</code>/<code>aux-end</code>, <code>llm:invoke</code></div>
+            <div>4) 응답·완료 이벤트(<code>usage:completed</code>) 포함 필드: <code>actualModel</code>(실제 모델명), <code>inputTokens</code>(입력 토큰), <code>cachedTokens</code>/<code>cachedReadTokens</code>(캐시된 토큰), <code>requestedAt</code>/<code>timestamp</code>/<code>isoTime</code>/<code>time</code>(요청을 보낸 시각)</div>
+          </div>
+        </details>
+      </div>`;
+  }
+
+  function buildCompatRulesSectionHtml() {
+    const rules = normalizeCompatRules(appState?.compatRules);
+    const activeEntries = (appState.entries || []).filter((x) => x && x.enabled !== false);
+    const rulesHtml = rules.length === 0
+      ? `<div style="font-size:11.6px;color:var(--maru-muted);padding:9px;border-radius:8px;background:var(--maru-surface);border:1px dashed var(--maru-line);text-align:center;">등록된 무IPC 강제 호환 규칙이 없습니다. IPC를 지원하지 않는 외부 플러그인도 프롬프트 패턴으로 자동 감지해 호환 처리할 수 있습니다.</div>`
+      : rules.map((r, idx) => `
+        <div data-compat-rule-idx="${idx}" style="padding:9px 10px;border-radius:10px;background:var(--maru-surface);border:1px solid var(--maru-line);display:flex;flex-direction:column;gap:7px;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:12px;font-weight:700;">
+              <input type="checkbox" data-compat-field="enabled" ${r.enabled ? "checked" : ""} style="accent-color:var(--maru-accent);" />
+              <span>활성</span>
+            </label>
+            <input class="maru-input" data-compat-field="name" value="${escapeHtml(r.name)}" placeholder="규칙 이름 (예: 외부 요약 플러그인)" style="flex:1 1 160px;min-width:0;" />
+            <select class="maru-select" data-compat-field="scope" style="width:auto;min-width:92px;">
+              <option value="all" ${r.scope === "all" ? "selected" : ""}>전체</option>
+              <option value="system" ${r.scope === "system" ? "selected" : ""}>시스템</option>
+              <option value="user" ${r.scope === "user" ? "selected" : ""}>유저</option>
+            </select>
+            <button type="button" class="maru-btn-danger" data-del-compat-rule="${idx}" style="min-height:28px;padding:3px 9px;font-size:11.2px;">삭제</button>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input class="maru-input" data-compat-field="pattern" value="${escapeHtml(r.pattern)}" placeholder="정규식 패턴 (예: \\[STAGE:|narrative memory archivist)" style="flex:1 1 240px;min-width:0;font-family:var(--maru-mono);font-size:11.5px;" />
+            <label style="display:flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;"><input type="checkbox" data-compat-field="caseInsensitive" ${r.caseInsensitive ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>대소문자 무시</span></label>
+            <label style="display:flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;"><input type="checkbox" data-compat-field="negate" ${r.negate ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>부정(!)</span></label>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:11.5px;">
+            <select class="maru-select" data-compat-field="targetEntryId" style="width:auto;min-width:190px;font-size:11.5px;">
+              <option value="">대상 모델: 현재 선택 모델 유지</option>
+              ${activeEntries.map((x) => `<option value="${escapeHtml(x.id)}" ${r.targetEntryId === x.id ? "selected" : ""}>${escapeHtml(x.displayName)}</option>`).join("")}
+            </select>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-compat-field="forceNonStream" ${r.forceNonStream ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>비스트리밍</span></label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-compat-field="bypassJailbreak" ${r.bypassJailbreak ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>탈옥·포장 미적용</span></label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-compat-field="disableTools" ${r.disableTools ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>도구 끄기</span></label>
+            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" data-compat-field="disableReasoning" ${r.disableReasoning ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>추론 해제</span></label>
+          </div>
+        </div>`).join("");
+
+    return `
+      <div class="maru-box" style="margin-top:12px;background:var(--maru-wash);border:1px solid var(--maru-line);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div>
+            <div style="font-size:13px;font-weight:800;color:var(--maru-ink);">무IPC 강제 호환 규칙 (프롬프트 패턴 기반 자동 라우팅)</div>
+            <div style="font-size:11.3px;color:var(--maru-muted);margin-top:2px;">IPC 통신이 없는 외부 플러그인의 요청도 정규식 패턴으로 식별해 비스트리밍·탈옥 해제·전용 모델로 강제 전환합니다.</div>
+          </div>
+          <button type="button" class="maru-btn-soft" id="maru-add-compat-rule" style="min-height:28px;padding:3px 10px;font-size:11.5px;">+ 호환 규칙 추가</button>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;">${rulesHtml}</div>
+      </div>`;
+  }
+
+  function readCompatRulesFromDom(root) {
+    const cards = Array.from(root.querySelectorAll("[data-compat-rule-idx]"));
+    if (cards.length === 0) return null;
+    const prev = normalizeCompatRules(appState?.compatRules);
+    return cards.map((card, i) => {
+      const idx = Number(card.getAttribute("data-compat-rule-idx"));
+      const base = prev[idx] || prev[i] || { id: makeCompatRuleId() };
+      const getVal = (f) => card.querySelector(`[data-compat-field="${f}"]`)?.value ?? "";
+      const getChk = (f) => Boolean(card.querySelector(`[data-compat-field="${f}"]`)?.checked);
+      return {
+        id: base.id || makeCompatRuleId(),
+        name: String(getVal("name") || ""),
+        enabled: getChk("enabled"),
+        scope: getVal("scope") === "system" || getVal("scope") === "user" ? getVal("scope") : "all",
+        pattern: String(getVal("pattern") || ""),
+        caseInsensitive: getChk("caseInsensitive"),
+        negate: getChk("negate"),
+        targetEntryId: String(getVal("targetEntryId") || ""),
+        forceNonStream: getChk("forceNonStream"),
+        bypassJailbreak: getChk("bypassJailbreak"),
+        disableTools: getChk("disableTools"),
+        disableReasoning: getChk("disableReasoning")
+      };
+    });
+  }
+
+  function bindExternalIpcAndCompatEvents(root) {
+    root.querySelector("#maru-ext-ipc-input")?.addEventListener("input", (e) => {
+      externalIpcUiState.inputDraft = String(e.currentTarget.value || "");
+    });
+    root.querySelector("#maru-ext-ipc-enabled")?.addEventListener("change", async (e) => {
+      const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+      cfg.enabled = Boolean(e.currentTarget.checked);
+      appState.externalIpc = cfg;
+      await saveStateOnly();
+      renderUi();
+    });
+    root.querySelector("#maru-ext-ipc-default-target")?.addEventListener("change", async (e) => {
+      const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+      cfg.defaultAuxTargetEntryId = String(e.currentTarget.value || "");
+      appState.externalIpc = cfg;
+      await saveStateOnly();
+    });
+    root.querySelector("#maru-ext-ipc-refresh")?.addEventListener("click", async () => {
+      await refreshExternalIpcState();
+      renderUi();
+    });
+
+    const runSyncAction = async (fn) => {
+      try {
+        const res = await fn();
+        if (res?.ok) {
+          externalIpcUiState.statusTone = "ok";
+          externalIpcUiState.manualLine = "";
+          externalIpcUiState.statusText = res.alreadyBuiltin
+            ? "기본 내장 IPC 플러그인입니다."
+            : res.reloading
+              ? `본체 //@allowed-ipc 갱신 완료 (${(res.allowed || []).length}건) · 플러그인을 다시 불러옵니다.`
+              : `본체 //@allowed-ipc 갱신 완료 (${(res.allowed || []).length}건)`;
+        } else {
+          externalIpcUiState.statusTone = "bad";
+          externalIpcUiState.manualLine = String(res?.manualLine || "");
+          externalIpcUiState.statusText = res?.reason === "db_write_denied"
+            ? "RisuAI DB 쓰기 권한(dbWrite)이 거부되어 자동 패치하지 못했습니다. 아래 줄을 마루 스크립트 상단에 직접 추가하세요."
+            : `자동 패치 실패 (${res?.reason || "unknown"})`;
+        }
+      } catch (err) {
+        externalIpcUiState.statusTone = "bad";
+        externalIpcUiState.manualLine = "";
+        externalIpcUiState.statusText = String(err?.message || err);
+      }
+      renderUi();
+    };
+
+    root.querySelector("#maru-ext-ipc-add")?.addEventListener("click", async () => {
+      const inputVal = String(root.querySelector("#maru-ext-ipc-input")?.value || externalIpcUiState.inputDraft || "").trim();
+      await runSyncAction(async () => {
+        const res = await allowExternalIpcPlugin(inputVal);
+        externalIpcUiState.inputDraft = "";
+        return res;
+      });
+    });
+    root.querySelector("#maru-ext-ipc-reapply")?.addEventListener("click", () => void runSyncAction(() => syncMaruIpcHeader()));
+    root.querySelector("#maru-ext-ipc-drift-sync")?.addEventListener("click", () => void runSyncAction(() => syncMaruIpcHeader()));
+
+    root.querySelectorAll("[data-ext-ipc-allow]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const name = btn.getAttribute("data-ext-ipc-allow") || "";
+        void runSyncAction(() => allowExternalIpcPlugin(name));
+      });
+    });
+    root.querySelectorAll("[data-ext-ipc-revoke]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const name = btn.getAttribute("data-ext-ipc-revoke") || "";
+        void runSyncAction(() => revokeExternalIpcPlugin(name));
+      });
+    });
+    root.querySelectorAll("[data-ext-ipc-perm]").forEach((chkEl) => {
+      chkEl.addEventListener("change", async () => {
+        const pluginName = chkEl.getAttribute("data-ext-plugin") || "";
+        const permKey = chkEl.getAttribute("data-ext-ipc-perm") || "";
+        if (!pluginName || !permKey) return;
+        const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+        const cur = normalizeExternalIpcPerm(cfg.permissions[pluginName]);
+        cur[permKey] = Boolean(chkEl.checked);
+        cfg.permissions[pluginName] = cur;
+        appState.externalIpc = cfg;
+        await saveStateOnly();
+      });
+    });
+    root.querySelectorAll("[data-ext-ipc-target]").forEach((selEl) => {
+      selEl.addEventListener("change", async () => {
+        const pluginName = selEl.getAttribute("data-ext-ipc-target") || "";
+        if (!pluginName) return;
+        const cfg = normalizeExternalIpcConfig(appState?.externalIpc);
+        const cur = normalizeExternalIpcPerm(cfg.permissions[pluginName]);
+        cur.targetEntryId = String(selEl.value || "");
+        cfg.permissions[pluginName] = cur;
+        appState.externalIpc = cfg;
+        await saveStateOnly();
+      });
+    });
+
+    root.querySelector("#maru-add-compat-rule")?.addEventListener("click", async () => {
+      const parsed = readCompatRulesFromDom(root);
+      const list = Array.isArray(parsed) ? parsed : normalizeCompatRules(appState?.compatRules);
+      list.push({
+        id: makeCompatRuleId(),
+        name: `호환 규칙 ${list.length + 1}`,
+        enabled: true,
+        scope: "all",
+        pattern: "",
+        caseInsensitive: true,
+        negate: false,
+        targetEntryId: "",
+        forceNonStream: true,
+        bypassJailbreak: true,
+        disableTools: true,
+        disableReasoning: false
+      });
+      appState.compatRules = list;
+      await saveStateOnly();
+      renderUi();
+    });
+    root.querySelectorAll("[data-del-compat-rule]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const idx = Number(btn.getAttribute("data-del-compat-rule"));
+        const parsed = readCompatRulesFromDom(root);
+        const list = Array.isArray(parsed) ? parsed : normalizeCompatRules(appState?.compatRules);
+        if (Number.isInteger(idx) && idx >= 0 && idx < list.length) {
+          list.splice(idx, 1);
+          appState.compatRules = list;
+          await saveStateOnly();
+          renderUi();
+        }
+      });
+    });
+    root.querySelectorAll("[data-compat-rule-idx] input, [data-compat-rule-idx] select").forEach((el) => {
+      el.addEventListener("change", async () => {
+        const parsed = readCompatRulesFromDom(root);
+        if (parsed) {
+          appState.compatRules = normalizeCompatRules(parsed);
+          await saveStateOnly();
+        }
+      });
+    });
+  }
+
 
   function buildMcpSectionHtml() {
     const servers = appState.mcpServers || [];
@@ -10940,7 +12813,10 @@
         const keyUnit = isVertexEntry(e) ? "서비스 계정" : "키";
         const tierLabel = TIER_LABELS[pc.serviceTier] || pc.serviceTier;
         const cacheLabel = CACHE_MODE_LABELS[pc.cacheDefenseMode] || pc.cacheDefenseMode;
-        const specialBadgeHtml = isSpecialModelEntry(e)
+        const libraBadgeHtml = isLibraModelEntry(e)
+          ? `<span class="maru-pill" style="background:var(--maru-accent-soft);color:var(--maru-accent-ink);font-weight:800;">LIBRA 전용</span>`
+          : "";
+        const specialBadgeHtml = !isLibraModelEntry(e) && isSpecialModelEntry(e)
           ? `<span class="maru-pill" style="background:var(--maru-info-soft);color:var(--maru-info);">특수 모델</span>`
           : "";
         const bypassBadgeHtml = pc.bypassGlobalJailbreak
@@ -10956,11 +12832,12 @@
                 <span class="maru-arow-name">${escapeHtml(e.displayName)}</span>
                 <span class="maru-arow-model">${escapeHtml(e.modelId)}</span>
                 <span class="maru-pill">${escapeHtml(pc.platform)} · ${escapeHtml(tierLabel)}</span>
-                ${specialBadgeHtml}${bypassBadgeHtml}${noReasonBadgeHtml}
+                ${libraBadgeHtml}${specialBadgeHtml}${bypassBadgeHtml}${noReasonBadgeHtml}
               </div>
               <div class="maru-arow-meta">말투 ${escapeHtml(tempDesc)} · 캐시 방어 ${escapeHtml(cacheLabel)}${pc.cacheDefenseMode === "off" ? "" : ` (${escapeHtml(pc.cacheTtl)})`}${keyCount > 1 ? ` · ${keyUnit} ${keyCount}개 로테이션` : ""}</div>
             </div>
             <div class="maru-arow-actions">
+              <button type="button" class="maru-btn-soft" data-clone-libra-entry="${escapeHtml(e.id)}" style="border-color:var(--maru-accent);color:var(--maru-accent-ink);" title="비스트리밍 · 저온도(0.25) · 단문 출력(2048) · 도구/탈옥/추론 해제 LIBRA 전용 모델로 복제">LIBRA 복제</button>
               <button type="button" class="maru-btn-soft" data-clone-special-entry="${escapeHtml(e.id)}" title="전역 탈옥 미적용 · 추론 해제 특수 모델로 별도 저장">특수 복제</button>
               <button type="button" class="maru-btn-soft" data-edit-entry="${escapeHtml(e.id)}">조율</button>
               ${appState.entries.length > 1 ? `<button type="button" class="maru-btn-danger" data-del-entry="${escapeHtml(e.id)}">삭제</button>` : ""}
@@ -11108,7 +12985,10 @@
                     <div style="font-size:12.5px;font-weight:800;color:var(--maru-ink);">특수 모델 지정 (전역 탈옥 미적용 · 추론 해제)</div>
                     <div style="font-size:11.2px;color:var(--maru-muted);margin-top:2px;">같은 모델이라도 전역 탈옥·전역 포장을 건너뛰고 추론을 끈 상태로 별도 이름으로 등록할 수 있습니다.</div>
                   </div>
-                  <button type="button" class="maru-btn-soft" id="maru-toggle-special-preset" style="${isSpecialModelEntry(activeDraft) ? "background:var(--maru-surface);border-color:var(--maru-info);color:var(--maru-info);" : ""}">${isSpecialModelEntry(activeDraft) ? "특수 모델 해제" : "특수 모델 일괄 지정"}</button>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="maru-btn-soft" id="maru-toggle-libra-preset" style="${isLibraModelEntry(activeDraft) ? "background:var(--maru-surface);border-color:var(--maru-accent);color:var(--maru-accent-ink);font-weight:800;" : "border-color:var(--maru-accent);color:var(--maru-accent-ink);"}">${isLibraModelEntry(activeDraft) ? "LIBRA 전용 해제" : "LIBRA 전용 일괄 지정"}</button>
+                    <button type="button" class="maru-btn-soft" id="maru-toggle-special-preset" style="${isSpecialModelEntry(activeDraft) ? "background:var(--maru-surface);border-color:var(--maru-info);color:var(--maru-info);" : ""}">${isSpecialModelEntry(activeDraft) ? "특수 모델 해제" : "특수 모델 일괄 지정"}</button>
+                  </div>
                 </div>
                 <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:9px;font-size:12.2px;">
                   <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -11272,6 +13152,22 @@
                 <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-rep-guard" ${activeDraft.repGuard ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>반복 루프 브레이크</span></label>
                 <label style="display:flex;align-items:center;gap:5px;cursor:pointer;"><input type="checkbox" id="maru-disable-streaming" ${pc.disableStreaming ? "checked" : ""} style="accent-color:var(--maru-accent);" /><span>LIBRA·보조 플러그인 호환 (스트리밍 끄고 문자열 반환)</span></label>
               </div>
+              <details data-maru-key="custom-protocol-box" ${(String(pc.customHeadersJson || "").trim() || String(pc.customBodyJson || "").trim()) ? "open" : ""} style="margin-top:11px;padding:9px 10px;border-radius:10px;background:var(--maru-wash);border:1px solid var(--maru-line);">
+                <summary style="cursor:pointer;font-size:12.2px;font-weight:800;color:var(--maru-ink);">특수 프로토콜 · 커스텀 HTTP 헤더 & 요청 바디 JSON (고급)</summary>
+                <div style="font-size:11.2px;color:var(--maru-muted);margin-top:4px;">비표준 프록시·사설 게이트웨이·실험적 벤더 옵션을 보낼 때 사용합니다. 비워 두면 기본 프로토콜 그대로 전송됩니다.</div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">
+                  <div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">커스텀 HTTP 헤더 (JSON 또는 <code>Header: Value</code>)</div>
+                    <textarea class="maru-input" id="maru-custom-headers-json" rows="3" placeholder='{"X-Custom-Auth":"token"}' style="font-family:var(--maru-mono);font-size:11.2px;">${escapeHtml(pc.customHeadersJson || "")}</textarea>
+                    <div id="maru-custom-headers-status" style="font-size:10.8px;margin-top:3px;color:var(--maru-muted);">${escapeHtml(parseCustomHttpHeaders(pc.customHeadersJson).error || (String(pc.customHeadersJson || "").trim() ? "유효한 헤더 형식" : ""))}</div>
+                  </div>
+                  <div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;font-weight:700;">요청 바디 JSON 병합 (Deep Merge)</div>
+                    <textarea class="maru-input" id="maru-custom-body-json" rows="3" placeholder='{"extra_body":{"mode":"fast"}}' style="font-family:var(--maru-mono);font-size:11.2px;">${escapeHtml(pc.customBodyJson || "")}</textarea>
+                    <div id="maru-custom-body-status" style="font-size:10.8px;margin-top:3px;color:var(--maru-muted);">${escapeHtml(parseCustomBodyPatch(pc.customBodyJson).error || (String(pc.customBodyJson || "").trim() ? "유효한 JSON 객체" : ""))}</div>
+                  </div>
+                </div>
+              </details>
               <!-- 모델 설정 하단: 릴레이 요청 -->
               <div class="maru-box" style="margin-top:12px;background:var(--maru-accent-wash);border:1px solid var(--maru-accent-line);">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -11322,6 +13218,7 @@
 
             <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px;">
               <button class="maru-btn-soft" id="maru-cancel-draft">취소</button>
+              <button class="maru-btn-soft" id="maru-save-as-libra" style="border-color:var(--maru-accent);color:var(--maru-accent-ink);font-weight:800;">LIBRA 전용으로 별도 저장</button>
               <button class="maru-btn-soft" id="maru-save-as-special" style="border-color:var(--maru-info);color:var(--maru-info);">특수 모델로 별도 저장</button>
               <button class="maru-btn-soft" id="maru-save-as-new" style="border-color:var(--maru-accent);color:var(--maru-accent-ink);">새 개별 모델로 별도 저장</button>
               <button class="maru-btn" id="maru-save-draft">이 모델 저장하기</button>
@@ -11379,6 +13276,30 @@
               <label><input type="checkbox" id="maru-hud-pin-toggle" ${appState.liveHudPinEnabled ? "checked" : ""} /><span>대시보드 항상 켜두기</span></label>
               <label><input type="checkbox" id="maru-proxy-fallback" ${appState.useRisuProxyFallback ? "checked" : ""} /><span>iOS · Safari 호환 경로</span></label>
             </div>
+
+            <div class="maru-box" style="margin-top:12px;background:var(--maru-wash);border:1px solid ${appState.libraBridge?.enabled !== false ? "var(--maru-accent-line)" : "var(--maru-line)"};">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:13px;font-weight:800;color:var(--maru-ink);">
+                  <input type="checkbox" id="maru-libra-bridge-enabled" ${appState.libraBridge?.enabled !== false ? "checked" : ""} style="accent-color:var(--maru-accent);width:15px;height:15px;" />
+                  <span>LIBRA 요청 자동 감지 & 전용 라우팅 (공식 IPC 연동)</span>
+                </label>
+                <span style="font-size:11px;font-weight:800;padding:2px 9px;border-radius:999px;background:${libraBridgeState.linked ? "var(--maru-ok-soft)" : "var(--maru-soft-2)"};color:${libraBridgeState.linked ? "var(--maru-ok-ink)" : "var(--maru-muted)"};">
+                  ${libraBridgeState.linked ? `연동됨${libraBridgeState.coreVersion ? ` · v${escapeHtml(libraBridgeState.coreVersion)}` : ""}${libraBridgeState.detectedCount ? ` · 감지 ${libraBridgeState.detectedCount}건` : ""}` : "LIBRA 대기 중"}
+                </span>
+              </div>
+              <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">LIBRA가 보낸 보조 요청만 정확히 식별해 지정한 LIBRA 전용 프로필(<code>stream: false</code> · 저온도 · 도구/추론 해제)로 자동 전달합니다. 일반 RP 채팅에는 영향이 없습니다.</div>
+              <div style="margin-top:8px;">
+                <div style="font-size:11.2px;color:var(--maru-muted);margin-bottom:2px;">LIBRA 전용 라우팅 대상 모델</div>
+                <select class="maru-select" id="maru-libra-bridge-target">
+                  <option value="">자동 선택 (등록된 LIBRA 전용 모델 우선)</option>
+                  ${appState.entries.filter((x) => x && x.enabled !== false).map((x) => `<option value="${escapeHtml(x.id)}" ${appState.libraBridge?.targetEntryId === x.id ? "selected" : ""}>${escapeHtml(x.displayName)}${isLibraModelEntry(x) ? " ★" : ""}</option>`).join("")}
+                </select>
+              </div>
+            </div>
+
+            ${buildExternalIpcSectionHtml()}
+
+            ${buildCompatRulesSectionHtml()}
 
             ${buildMcpSectionHtml()}
 
@@ -11688,6 +13609,7 @@
     if (chk("#maru-bypass-global-jailbreak") !== undefined) pc.bypassGlobalJailbreak = chk("#maru-bypass-global-jailbreak");
     if (chk("#maru-disable-reasoning") !== undefined) pc.disableReasoning = chk("#maru-disable-reasoning");
     pc.specialModel = Boolean(pc.bypassGlobalJailbreak && pc.disableReasoning);
+    pc.libraDedicated = Boolean(pc.libraDedicated && pc.bypassGlobalJailbreak && pc.disableReasoning);
     if (pc.disableReasoning) {
       activeDraft.params.thinking = "off";
       activeDraft.params.thinkingBudget = 0;
@@ -11705,6 +13627,8 @@
     if (val("#maru-bedrock-ak") !== undefined) pc.bedrockAccessKeyId = val("#maru-bedrock-ak");
     if (val("#maru-bedrock-sk") !== undefined) pc.bedrockSecretAccessKey = val("#maru-bedrock-sk");
     if (val("#maru-copilot-token") !== undefined) pc.copilotGithubToken = val("#maru-copilot-token");
+    if (val("#maru-custom-headers-json") !== undefined) pc.customHeadersJson = val("#maru-custom-headers-json");
+    if (val("#maru-custom-body-json") !== undefined) pc.customBodyJson = val("#maru-custom-body-json");
 
     syncRouterInputs(root, activeDraft);
   }
@@ -11769,6 +13693,22 @@
       appState.useRisuProxyFallback = e.currentTarget.checked;
       await saveStateOnly();
     });
+    root.querySelector("#maru-libra-bridge-enabled")?.addEventListener("change", async (e) => {
+      appState.libraBridge = {
+        ...(appState.libraBridge || {}),
+        enabled: e.currentTarget.checked
+      };
+      await saveStateOnly();
+      renderUi();
+    });
+    root.querySelector("#maru-libra-bridge-target")?.addEventListener("change", async (e) => {
+      appState.libraBridge = {
+        ...(appState.libraBridge || {}),
+        targetEntryId: String(e.currentTarget.value || "")
+      };
+      await saveStateOnly();
+    });
+    bindExternalIpcAndCompatEvents(root);
 
     // ── 전역 패키징/난독화/탈옥 설정 ──
     // 화면 입력값 → appState 반영(동기). 저장·재렌더링은 호출하는 쪽이 정한다.
@@ -12284,6 +14224,13 @@
       });
     });
 
+    root.querySelectorAll("[data-clone-libra-entry]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const entry = appState.entries.find((x) => x.id === btn.getAttribute("data-clone-libra-entry"));
+        if (!entry) return;
+        openLibraCloneModal(entry);
+      });
+    });
     root.querySelectorAll("[data-clone-special-entry]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const entry = appState.entries.find((x) => x.id === btn.getAttribute("data-clone-special-entry"));
@@ -12799,6 +14746,40 @@
       root.querySelector(sel)?.addEventListener("change", refreshRelayFlow);
     });
 
+    root.querySelector("#maru-toggle-libra-preset")?.addEventListener("click", () => {
+      syncDraftInputs(root);
+      const nextOn = !isLibraModelEntry(activeDraft);
+      activeDraft.platformConfig.libraDedicated = nextOn;
+      activeDraft.platformConfig.specialModel = nextOn;
+      activeDraft.platformConfig.bypassGlobalJailbreak = nextOn;
+      activeDraft.platformConfig.disableReasoning = nextOn;
+      activeDraft.platformConfig.disableStreaming = nextOn;
+      if (nextOn) {
+        activeDraft.platformConfig.promptPackaging = "off";
+        activeDraft.platformConfig.enableBuiltinTools = false;
+        activeDraft.platformConfig.enableMcpTools = false;
+        activeDraft.platformConfig.enableWebSearch = false;
+        activeDraft.params.temperature = 0.25;
+        activeDraft.params.topP = 0.9;
+        activeDraft.params.minP = 0.0;
+        activeDraft.params.topK = 0;
+        activeDraft.params.topA = 0.0;
+        activeDraft.params.presencePenalty = 0.0;
+        activeDraft.params.frequencyPenalty = 0.0;
+        activeDraft.params.repetitionPenalty = 1.0;
+        activeDraft.params.maxTokens = 2048;
+        activeDraft.params.thinking = "off";
+        activeDraft.params.thinkingBudget = 0;
+        activeDraft.params.thinkingLevel = "minimal";
+        activeDraft.params.reasoningEffort = "none";
+        activeDraft.params.reasoningTag = "none";
+        activeDraft.params.stopSequences = "";
+        if (!/LIBRA\s*전용/i.test(String(activeDraft.displayName || ""))) {
+          activeDraft.displayName = buildLibraModelDisplayName(activeDraft.displayName || activeDraft.modelId || "LIBRA 전용 모델", appState.entries);
+        }
+      }
+      renderUi();
+    });
     root.querySelector("#maru-toggle-special-preset")?.addEventListener("click", () => {
       syncDraftInputs(root);
       const nextOn = !isSpecialModelEntry(activeDraft);
@@ -12828,6 +14809,25 @@
     root.querySelector("#maru-disable-reasoning")?.addEventListener("change", () => {
       syncDraftInputs(root);
       renderUi();
+    });
+
+    root.querySelector("#maru-save-as-libra")?.addEventListener("click", async () => {
+      if (!activeDraft || isSavingDraft) return;
+      isSavingDraft = true;
+      try {
+        syncDraftInputs(root);
+        const libraEntry = buildLibraModelEntry(activeDraft, {
+          customName: activeDraft.displayName,
+          existingEntries: appState.entries
+        });
+        appState.entries.push(libraEntry);
+        autoLinkLibraTargetIfEmpty(libraEntry);
+        activeDraft = null;
+        await saveStateAndRegister();
+        renderUi();
+      } finally {
+        isSavingDraft = false;
+      }
     });
 
     root.querySelector("#maru-save-as-special")?.addEventListener("click", async () => {
@@ -12917,6 +14917,7 @@
         const idx = appState.entries.findIndex((x) => x.id === cleanEntry.id);
         if (idx >= 0) appState.entries[idx] = cleanEntry;
         else appState.entries.push(cleanEntry);
+        if (isLibraModelEntry(cleanEntry)) autoLinkLibraTargetIfEmpty(cleanEntry);
 
         activeDraft = null;
         await saveStateAndRegister();
@@ -12926,12 +14927,31 @@
       }
     });
 
+    root.querySelector("#maru-custom-headers-json")?.addEventListener("input", (e) => {
+      const st = root.querySelector("#maru-custom-headers-status");
+      if (!st) return;
+      const r = parseCustomHttpHeaders(e.currentTarget.value);
+      st.textContent = r.error || (String(e.currentTarget.value || "").trim() ? "유효한 헤더 형식" : "");
+      st.style.color = r.error ? "var(--maru-danger)" : "var(--maru-ok)";
+    });
+    root.querySelector("#maru-custom-body-json")?.addEventListener("input", (e) => {
+      const st = root.querySelector("#maru-custom-body-status");
+      if (!st) return;
+      const r = parseCustomBodyPatch(e.currentTarget.value);
+      st.textContent = r.error || (String(e.currentTarget.value || "").trim() ? "유효한 JSON 객체" : "");
+      st.style.color = r.error ? "var(--maru-danger)" : "var(--maru-ok)";
+    });
     bindRouterEvents(root);
   }
 
   function openMaruSettings() {
     renderUi();
     RisuBridge.showFullscreen();
+    if (typeof refreshExternalIpcState === "function") {
+      void refreshExternalIpcState().then(() => {
+        if (!disposed && !activeDraft) renderUi();
+      }).catch(() => {});
+    }
   }
 
   (async function bootstrap() {
@@ -12939,6 +14959,9 @@
     await loadState();
     await RisuBridge.registerAllUiEntries(openMaruSettings);
     await registerAllProviders();
+    await startLibraBridge();
+    await startMaruHubIpc();
+    void refreshExternalIpcState();
     await syncFloatingQuickButton();
     void startModelListDedupeObserver();
     console.info(`[${DISPLAY_NAME} v0.3.1] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
