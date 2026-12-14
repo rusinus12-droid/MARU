@@ -1155,7 +1155,7 @@
     const liveSessOut = sessionTokenTotals.outputTokens + (liveDash.tone === "info" ? outTok : 0);
     const liveSessTotal = liveSessIn + liveSessOut;
     const liveSessReqs = sessionTokenTotals.requests + (liveDash.tone === "info" ? 1 : 0);
-    const liveSessSaved = sessionTokenTotals.savedUsd + (liveDash.tone === "info" ? Math.max(0, receipt.netSavedUsd) : 0);
+    const liveSessSaved = sessionTokenTotals.savedUsd + (liveDash.tone === "info" ? Number(receipt.netSavedUsd) || 0 : 0);
 
     return {
       elapsedSec, inTok, inPrefix, outTok, outPrefix, reqTotalTok, totalPrefix,
@@ -1539,7 +1539,8 @@
     sessionTokenTotals.inputTokens += finalIn;
     sessionTokenTotals.outputTokens += finalOut;
     sessionTokenTotals.cachedReadTokens += finalCached;
-    sessionTokenTotals.savedUsd += Math.max(0, receipt.netSavedUsd);
+    // 캐시 쓰기 턴의 추가 비용(음수 절약)도 그대로 더해야 캐시 탐정 탭의 누적 영수증과 같은 값이 된다
+    sessionTokenTotals.savedUsd += Number(receipt.netSavedUsd) || 0;
 
     liveDash.tone = "ok";
     liveDash.finishedAt = Date.now();
@@ -2659,6 +2660,19 @@
       totalBlockCount: curBlocks.length,
       breakInfo
     };
+  }
+
+  // 도구 루프·자동 복구처럼 한 요청 안에서 메시지가 뒤에 덧붙는 경우: 마지막 메시지에도 브레이크포인트를 둬서
+  // 다음 반복이 거기까지 캐시로 읽게 한다 (메시지 브레이크포인트는 최대 3개 + 시스템 1개 = 4개 유지).
+  // 탐정 계보(sessionLineagePool)는 건드리지 않는다 — 루프 중 메시지는 다음 유저 턴의 프롬프트에 남지 않는다.
+  function extendCachePlanForToolLoop(cachePlan, messageCount) {
+    const base = cachePlan?.messageBreakpointIndices;
+    if (!base || base.size === 0 || !(messageCount > 0)) return cachePlan;
+    const pts = [...new Set([...base, messageCount - 1])]
+      .filter((i) => i >= 0 && i < messageCount)
+      .sort((a, b) => a - b)
+      .slice(-3);
+    return { ...cachePlan, messageBreakpointIndices: new Set(pts) };
   }
 
   function recordDetectiveLog(logItem) {
@@ -4270,27 +4284,86 @@
 
 
   // Gemini 서버 명시적 캐시 (cachedContents) 자동 손익 계산 및 생성/재사용 (Direct + Vertex AI 공용)
+  //  - 캐시할 앞부분은 사다리처럼 GEMINI_CACHE_LADDER_STEP 단위로만 움직인다: 대화가 몇 턴 진행되는 동안
+  //    같은 캐시를 다시 쓰고, 경계를 넘을 때만 새로 만든다. (예전처럼 "마지막 턴 빼고 전부"를 캐시하면
+  //    턴마다 앞부분이 바뀌어 매번 새 캐시가 생기고 재사용이 일어나지 않는다)
+  //  - 캐시 이름은 자격 증명 범위(Direct: 키·주소, Vertex: 프로젝트·리전)별로 따로 보관한다 —
+  //    cachedContents는 만든 프로젝트에서만 쓸 수 있어서, 다른 키가 만든 캐시를 붙이면 요청이 실패한다.
+  //  - 대화가 앞으로 나아가 새 캐시를 만들면 바로 앞 캐시는 지워 저장 요금이 쌓이지 않게 한다.
+  const GEMINI_CACHE_LADDER_STEP = 8;
+  const GEMINI_CACHE_MIN_PREFIX_TOKENS = 4096;
+  const GEMINI_CACHE_FAIL_BACKOFF_MS = 10 * 60 * 1000;
+  const geminiCacheLineageLatest = new Map(); // lineageKey -> prefixKey (같은 범위·시스템·도구에서 마지막으로 만든 캐시)
+
+  // 캐시할 앞부분의 끝(contents 인덱스, 이 인덱스부터는 요청 본문으로 보낸다). 0이면 캐시하지 않는다.
+  // 마지막 턴은 항상 본문으로 보내고, 본문은 유저 턴(함수 응답만 있는 턴 제외)으로 시작해야 한다.
+  function pickGeminiCacheBoundary(contents, step = GEMINI_CACHE_LADDER_STEP) {
+    const last = (contents?.length || 0) - 1;
+    if (last < 2) return 0;
+    const isTailStart = (c) => c?.role === "user" && !(c.parts || []).every((pt) => pt.functionResponse);
+    let b = Math.max(2, Math.floor(last / step) * step);
+    while (b >= 2 && !isTailStart(contents[b])) b--;
+    return b >= 2 ? b : 0;
+  }
+
+  function geminiCacheResourceUrl(name, baseRoot, vertexOpts) {
+    const id = String(name || "").split("/").pop();
+    if (!id) return "";
+    return vertexOpts
+      ? `${vertexOpts.baseUrl}/cachedContents/${encodeURIComponent(id)}`
+      : `${baseRoot.replace(/\/v1beta\/models$/, "")}/v1beta/cachedContents/${encodeURIComponent(id)}`;
+  }
+
+  // 서버에서 쓸 수 없다고 확인된 캐시(만료·삭제·다른 프로젝트)를 풀에서 뺀다.
+  function dropGeminiServerCache(name) {
+    if (!name) return;
+    for (const [k, v] of geminiExplicitCachePool) {
+      if (v?.name === name) geminiExplicitCachePool.delete(k);
+    }
+  }
+
   async function tryPrepareGeminiServerCache(entry, baseRoot, apiKey, modelPath, systemText, contents, signal, gemTools = [], vertexOpts = null) {
     if (!entry.platformConfig?.geminiServerCache || contents.length < 3) return null;
-    const prefixTurns = contents.slice(0, -1);
+    const boundary = pickGeminiCacheBoundary(contents);
+    if (boundary <= 0) return null;
+    const prefixTurns = contents.slice(0, boundary);
     const approxPrefixTokens =
       (systemText ? estimateTokensUniversal(systemText) : 0) +
       prefixTurns.reduce((s, c) => s + c.parts.reduce((ps, pt) => ps + (pt.text ? estimateTokensUniversal(pt.text) : 0), 0), 0);
     // 다국어(한/영/일) 스크립트 기준 실제 추정 토큰 4,096 tok 이상일 때만 저장료 대비 읽기 할인 손익분기 통과!
-    if (approxPrefixTokens < 4096) return null;
+    if (approxPrefixTokens < GEMINI_CACHE_MIN_PREFIX_TOKENS) return null;
+
+    const now = Date.now();
+    for (const [k, v] of geminiExplicitCachePool) {
+      if (!v || now >= v.expiresAt) geminiExplicitCachePool.delete(k);
+    }
+    for (const [k, pk] of geminiCacheLineageLatest) {
+      if (!geminiExplicitCachePool.has(pk)) geminiCacheLineageLatest.delete(k);
+    }
 
     const toolsSig = gemTools.length > 0 ? JSON.stringify(gemTools) : "";
     const reg = vertexOpts ? normalizeVertexRegion(vertexOpts.region) : "";
-    const prefixKey = vertexOpts
-      ? `vertex:${vertexOpts.projectId}:${reg}:${modelPath}:${fastHash(systemText + JSON.stringify(prefixTurns) + toolsSig)}`
-      : `${modelPath}:${fastHash(systemText + JSON.stringify(prefixTurns) + toolsSig)}`;
+    const hostBase = baseRoot.replace(/\/v1beta\/models$/, "");
+    const scopeKey = vertexOpts
+      ? `vertex:${vertexOpts.projectId}:${reg}:${modelPath}`
+      : `direct:${fastHash(`${hostBase}\n${apiKey}`)}:${modelPath}`;
+    const sysToolsSig = `${systemText || ""}\n${toolsSig}`;
+    const hashPrefix = (turns) => fastHash(`${sysToolsSig}\n${JSON.stringify(turns)}`);
+    const prefixHash = hashPrefix(prefixTurns);
+    const prefixKey = `${scopeKey}:${boundary}:${prefixHash}`;
+    const lineageKey = `${scopeKey}:${fastHash(sysToolsSig)}`;
+    const remainingContents = contents.slice(boundary);
+
     const existing = geminiExplicitCachePool.get(prefixKey);
-    if (existing && Date.now() < existing.expiresAt - 30000) {
-      return { cacheName: existing.name, remainingContents: contents.slice(-1), createdNew: false };
+    if (existing?.failed) return null;
+    if (existing && now < existing.expiresAt - 30000) {
+      return { cacheName: existing.name, remainingContents, createdNew: false, boundary };
     }
 
+    const reqHeaders = vertexOpts
+      ? { "Content-Type": "application/json", Authorization: `Bearer ${vertexOpts.token}` }
+      : { "Content-Type": "application/json", "x-goog-api-key": apiKey };
     try {
-      const hostBase = baseRoot.replace(/\/v1beta\/models$/, "");
       const createUrl = vertexOpts
         ? `${vertexOpts.baseUrl}/cachedContents`
         : `${hostBase}/v1beta/cachedContents`;
@@ -4303,20 +4376,40 @@
       };
       if (systemText) payload.systemInstruction = { parts: [{ text: systemText }] };
       if (gemTools.length > 0) payload.tools = gemTools;
-      const reqHeaders = vertexOpts
-        ? { "Content-Type": "application/json", Authorization: `Bearer ${vertexOpts.token}` }
-        : { "Content-Type": "application/json", "x-goog-api-key": apiKey };
       const res = await RisuBridge.smartFetch(
         createUrl,
         { method: "POST", headers: reqHeaders, body: JSON.stringify(payload), signal },
         appState.useRisuProxyFallback
       );
-      if (!res.ok) return null;
-      const created = await res.json();
-      if (!created?.name) return null;
+      const created = res.ok ? await res.json() : null;
+      if (!created?.name) {
+        // 같은 앞부분은 사다리 경계를 넘기 전까지 계속 다시 시도되므로, 실패는 잠시 기억해 헛된 왕복을 막는다
+        geminiExplicitCachePool.set(prefixKey, { failed: true, expiresAt: Date.now() + GEMINI_CACHE_FAIL_BACKOFF_MS });
+        return null;
+      }
       const ttlMs = entry.platformConfig?.cacheTtl === "1h" ? 3600000 : 300000;
-      geminiExplicitCachePool.set(prefixKey, { name: created.name, expiresAt: Date.now() + ttlMs });
-      return { cacheName: created.name, remainingContents: contents.slice(-1), createdNew: true };
+      const serverExpiry = Date.parse(created.expireTime || "");
+      geminiExplicitCachePool.set(prefixKey, {
+        name: created.name,
+        expiresAt: Number.isFinite(serverExpiry) ? serverExpiry : Date.now() + ttlMs,
+        boundary,
+        prefixHash
+      });
+
+      // 같은 대화가 앞으로 나아가 생긴 새 캐시라면 바로 앞 캐시는 더 쓰이지 않으니 지운다 (기다리지 않음)
+      const prevKey = geminiCacheLineageLatest.get(lineageKey);
+      const prev = prevKey && prevKey !== prefixKey ? geminiExplicitCachePool.get(prevKey) : null;
+      if (prev?.name && prev.boundary < boundary && hashPrefix(contents.slice(0, prev.boundary)) === prev.prefixHash) {
+        geminiExplicitCachePool.delete(prevKey);
+        const delUrl = geminiCacheResourceUrl(prev.name, baseRoot, vertexOpts);
+        if (delUrl) {
+          Promise.resolve()
+            .then(() => RisuBridge.smartFetch(delUrl, { method: "DELETE", headers: reqHeaders }, appState.useRisuProxyFallback))
+            .catch(() => {});
+        }
+      }
+      geminiCacheLineageLatest.set(lineageKey, prefixKey);
+      return { cacheName: created.name, remainingContents, createdNew: true, boundary };
     } catch {
       return null;
     }
@@ -5658,6 +5751,7 @@
     let headers = { "Content-Type": "application/json" };
     let bodyObj = {};
     let isBedrockBinaryStream = false;
+    let geminiCacheUse = null; // Gemini 서버 캐시를 붙인 경우: 캐시가 서버에서 사라졌을 때 캐시 없이 다시 보낼 재료
     const hasImages = norm.messages.some((m) => m.images?.length > 0);
     const anthropicTtlObj = pc.cacheTtl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
 
@@ -5668,6 +5762,7 @@
         const m = norm.messages[idx];
         if (m.role === "tool") {
           const trBlock = { type: "tool_result", tool_use_id: m.toolCallId, content: m.content };
+          if (entry.autoCache && cachePlan.messageBreakpointIndices.has(idx)) trBlock.cache_control = anthropicTtlObj;
           const prevMsg = anthMessages[anthMessages.length - 1];
           if (prevMsg && prevMsg.role === "user" && Array.isArray(prevMsg.content) && prevMsg.content.every((b) => b.type === "tool_result")) {
             prevMsg.content.push(trBlock);
@@ -5698,7 +5793,9 @@
         }
         if (blocks.length === 0) blocks.push({ type: "text", text: " " });
         if (entry.autoCache && cachePlan.messageBreakpointIndices.has(idx)) {
-          blocks[blocks.length - 1].cache_control = anthropicTtlObj;
+          // thinking 블록에는 cache_control을 직접 붙일 수 없다 — 생각 블록이 아닌 마지막 블록에 달고, 생각만 있는 턴이면 건너뛴다
+          const ccTarget = [...blocks].reverse().find((b) => b.type !== "thinking" && b.type !== "redacted_thinking");
+          if (ccTarget) ccTarget.cache_control = anthropicTtlObj;
         }
         anthMessages.push({ role: m.role, content: blocks });
       }
@@ -5895,6 +5992,12 @@
       };
       if (serverCacheHit) {
         bodyObj.cachedContent = serverCacheHit.cacheName;
+        geminiCacheUse = {
+          cacheName: serverCacheHit.cacheName,
+          fullContents: contents,
+          systemInstruction: norm.systemText ? { parts: [{ text: norm.systemText }] } : null,
+          tools: gemTools.length > 0 ? gemTools : null
+        };
       } else if (norm.systemText) {
         bodyObj.systemInstruction = { parts: [{ text: norm.systemText }] };
       }
@@ -6110,11 +6213,15 @@
       norm.messages.forEach((m, idx) => {
         const attachOrCache = isOpenRouterBlockCacheable && cachePlan.messageBreakpointIndices.has(idx);
         if (m.role === "tool") {
-          oaiMessages.push({ role: "tool", tool_call_id: m.toolCallId, content: m.content });
+          oaiMessages.push({
+            role: "tool",
+            tool_call_id: m.toolCallId,
+            content: attachOrCache ? [{ type: "text", text: m.content || " ", cache_control: anthropicTtlObj }] : m.content
+          });
         } else if (m.toolCalls?.length) {
           oaiMessages.push({
             role: "assistant",
-            content: m.content || null,
+            content: attachOrCache && m.content ? [{ type: "text", text: m.content, cache_control: anthropicTtlObj }] : m.content || null,
             tool_calls: m.toolCalls.map((tc) => ({
               id: tc.id,
               type: "function",
@@ -6277,6 +6384,24 @@
         { method: "POST", headers, body: JSON.stringify(bodyObj), signal },
         appState.useRisuProxyFallback
       );
+      // Gemini 서버 캐시가 만료·삭제됐거나 다른 프로젝트 것이라 거절되면: 풀에서 빼고 캐시 없이 한 번 다시 보낸다
+      if (!res.ok && geminiCacheUse && (res.status === 400 || res.status === 403 || res.status === 404)) {
+        let cacheErr = "";
+        try { cacheErr = await RisuBridge.safeReadResponseText(res.clone()); } catch (_) {}
+        if (/cach/i.test(cacheErr)) {
+          dropGeminiServerCache(geminiCacheUse.cacheName);
+          delete bodyObj.cachedContent;
+          bodyObj.contents = geminiCacheUse.fullContents;
+          if (geminiCacheUse.systemInstruction) bodyObj.systemInstruction = geminiCacheUse.systemInstruction;
+          if (geminiCacheUse.tools) bodyObj.tools = geminiCacheUse.tools;
+          geminiCacheUse = null;
+          res = await RisuBridge.smartFetch(
+            url,
+            { method: "POST", headers, body: JSON.stringify(bodyObj), signal },
+            appState.useRisuProxyFallback
+          );
+        }
+      }
       if (!res.ok && res.status === 400 && bodyObj) {
         // clone()을 지원하지 않는 응답 객체여도 원래 오류 처리 흐름이 깨지지 않도록 감싼다.
         let probeErr = "";
@@ -6683,6 +6808,7 @@
         async start(controller) {
           let currentNorm = norm;
           let currentExec = chosenExec;
+          let loopCachePlan = cachePlan; // 루프에서 메시지가 덧붙을 때마다 마지막 메시지까지 캐시하도록 갱신
 
           try {
             for (let turn = 0; turn < 9; turn++) {
@@ -7155,12 +7281,13 @@
                   });
                 }
                 closeThought();
+                loopCachePlan = extendCachePlanForToolLoop(loopCachePlan, currentNorm.messages.length);
                 currentExec = await executeSingleTurnRequest({
                   entry: activeEntry,
                   activeKey: chosenExec.activeKey,
                   norm: currentNorm,
                   eff,
-                  cachePlan,
+                  cachePlan: loopCachePlan,
                   clientTools,
                   signal: localAbort.signal,
                   isAgentTurn: true
@@ -7279,12 +7406,13 @@
                     parameters: { type: "object", properties: { text: { type: "string", description: "원고에 반영할 결과물 본문 전체" } }, required: ["text"] }
                   });
                 }
+                loopCachePlan = extendCachePlanForToolLoop(loopCachePlan, currentNorm.messages.length);
                 currentExec = await executeSingleTurnRequest({
                   entry: activeEntry,
                   activeKey: chosenExec.activeKey,
                   norm: currentNorm,
                   eff,
-                  cachePlan,
+                  cachePlan: loopCachePlan,
                   clientTools: recoveryClientTools,
                   signal: localAbort.signal,
                   isAgentTurn: true

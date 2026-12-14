@@ -22,7 +22,7 @@ const NAMES = [
   "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
   "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
   "lookupModelPricing", "computeDiscountReceipt", "formatUsd", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash",
-  "diagnoseBreakCause", "computeCacheBreakpoints", "fmtTok",
+  "diagnoseBreakCause", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "fmtTok",
   "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
   "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
   "registerAllProviders",
@@ -946,6 +946,8 @@ test("GCP Vertex AI: ya29 검증 · 명시적 캐시 · Claude 1h 베타 · Open
     "parseVertexServiceAccount",
     "getVertexAccessToken", "buildVertexBaseUrl", "signBedrockRequest",
     "estimateTokenWeight", "estimateTokensUniversal", "fastHash",
+    "GEMINI_CACHE_LADDER_STEP", "GEMINI_CACHE_MIN_PREFIX_TOKENS", "GEMINI_CACHE_FAIL_BACKOFF_MS", "geminiCacheLineageLatest",
+    "pickGeminiCacheBoundary", "geminiCacheResourceUrl", "dropGeminiServerCache",
     "tryPrepareGeminiServerCache", "executeSingleTurnRequest", "getProviderCapabilities"
   ];
   vm.createContext(ctx);
@@ -1985,7 +1987,7 @@ test("특수 모델: 전역 탈옥 미적용 · 추론 강제 해제 · 별도 �
     "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
     "buildPersonaFrameBlock",
     "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
-    "computeCacheBreakpoints", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
+    "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler", "registerAllProviders",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
     "executeSingleTurnRequest", "createProviderHandler"
@@ -2399,7 +2401,7 @@ test("전역 탈옥 3단계: 거절 자동 복구 재시도는 별도 스위치(
     "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
     "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
     "lookupModelPricing", "computeDiscountReceipt", "fmtTok", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash",
-    "diagnoseBreakCause", "computeCacheBreakpoints", "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
+    "diagnoseBreakCause", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
     "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
     "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
@@ -2817,7 +2819,7 @@ test("전역 탈옥: 초안 전체 재작성(draft) 방법 재시도 큐 반영"
     "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
     "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
     "lookupModelPricing", "computeDiscountReceipt", "fmtTok", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash",
-    "diagnoseBreakCause", "computeCacheBreakpoints", "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
+    "diagnoseBreakCause", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
     "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
     "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
@@ -3571,4 +3573,265 @@ test("채팅 중 Vertex 실패 안내: 원인별 한국어 진단 (429·5xx는 �
   assert.match(ctx.__t(403, "SERVICE_DISABLED", vx), /Vertex AI API가 꺼져.*연결 시험/);
   assert.match(ctx.__t(429, "RESOURCE_EXHAUSTED", vx), /예비 API 키/, "429는 기존 회전 안내");
   assert.match(ctx.__t(403, "denied", { ...vx, platformConfig: { platform: "gemini" } }), /연결 열쇠 확인 필요/, "Vertex가 아니면 기존 안내");
+});
+
+// ── 캐싱 회귀 테스트 ──
+// executeSingleTurnRequest를 네트워크 없이 돌리는 하네스 (smartFetch만 바꿔 끼운다)
+function loadExec(smartFetch) {
+  const ctx = {
+    BASE_PLATFORM_CONFIG: { platform: "direct" },
+    appState: { useRisuProxyFallback: false },
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    vertexTokenCache: new Map(),
+    geminiExplicitCachePool: new Map(),
+    RisuBridge: {
+      smartFetch,
+      safeReadResponseText: async (r) => (typeof r.text === "function" ? r.text() : "")
+    },
+    applyServiceTierToRequest: () => {},
+    buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
+    recordApiRequestLog: () => {},
+    safePayloadJsonForLog: () => "",
+    fullPayloadJsonForLog: () => "",
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => s,
+    console
+  };
+  const deps = [
+    "b64UrlBytes", "b64UrlStr", "awsEncode", "sha256Hex", "hmacSha256",
+    "ENC_PREFIX", "isEncryptedSecret", "VERTEX_AI_URL_RE", "isVertexAiEndpoint", "normalizeVertexRegion", "getVertexHost",
+    "parseVertexServiceAccount", "getVertexAccessToken", "buildVertexBaseUrl", "signBedrockRequest",
+    "estimateTokenWeight", "estimateTokensUniversal", "fastHash",
+    "GEMINI_CACHE_LADDER_STEP", "GEMINI_CACHE_MIN_PREFIX_TOKENS", "GEMINI_CACHE_FAIL_BACKOFF_MS", "geminiCacheLineageLatest",
+    "pickGeminiCacheBoundary", "geminiCacheResourceUrl", "dropGeminiServerCache",
+    "tryPrepareGeminiServerCache", "executeSingleTurnRequest"
+  ];
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${deps.map(grab).join("\n")}\n;globalThis.__x = { executeSingleTurnRequest, tryPrepareGeminiServerCache, pickGeminiCacheBoundary };`,
+    ctx
+  );
+  return { X: ctx.__x, ctx };
+}
+
+const CACHE_EFF = {
+  temperature: 0.9, topP: 0.95, minP: 0, topK: 0, topA: 0,
+  presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1.0,
+  verbosity: "balanced", maxTokens: 1024, maxContext: 32768,
+  thinkingBudget: 0, reasoningEffort: "medium", reasoningTag: "Thoughts",
+  thinking: "off", stops: [], seed: undefined
+};
+
+test("Gemini 서버 캐시: 사다리 경계 재사용 · 키별 범위 분리 · 지난 캐시 정리 · 실패 기억", async () => {
+  const calls = [];
+  let n = 0;
+  let failCreate = false;
+  const { X, ctx } = loadExec(async (url, init) => {
+    calls.push({ url, method: init.method, key: init.headers["x-goog-api-key"] });
+    if (init.method === "DELETE") return { ok: true, status: 200 };
+    if (failCreate) return { ok: false, status: 400, json: async () => ({}) };
+    n += 1;
+    return { ok: true, status: 200, json: async () => ({ name: `cachedContents/c${n}` }) };
+  });
+  const entry = { platformConfig: { geminiServerCache: true, cacheTtl: "1h" } };
+  const base = "https://generativelanguage.googleapis.com/v1beta/models";
+  const sys = "세계관 설정집 ".repeat(4000);
+  const mk = (pairs, tag = "") => {
+    const c = [];
+    for (let i = 0; i < pairs; i++) {
+      c.push({ role: "user", parts: [{ text: `유저${tag} ${i}` }] });
+      c.push({ role: "model", parts: [{ text: `모델${tag} ${i}` }] });
+    }
+    c.push({ role: "user", parts: [{ text: `마지막${tag}` }] });
+    return c;
+  };
+  const prep = (contents, key = "KEY_A", model = "gemini-4-carbon") =>
+    X.tryPrepareGeminiServerCache(entry, base, key, model, sys, contents, undefined, []);
+  const flush = () => new Promise((r) => setImmediate(r));
+
+  // 1) 대화가 진행돼도 사다리 경계(8)를 넘기 전까지 같은 캐시를 다시 쓴다
+  const seq = [];
+  for (const pairs of [1, 2, 3, 4, 5]) seq.push(await prep(mk(pairs)));
+  await flush();
+  assert.deepEqual(seq.map((r) => r.cacheName), ["cachedContents/c1", "cachedContents/c1", "cachedContents/c1", "cachedContents/c2", "cachedContents/c2"]);
+  assert.deepEqual(seq.map((r) => r.createdNew), [true, false, false, true, false]);
+  assert.deepEqual(seq.map((r) => r.boundary), [2, 2, 2, 8, 8]);
+  assert.equal(seq[1].remainingContents.length, 3, "캐시 뒤 꼬리(유저·모델·마지막 유저)는 본문으로 보낸다");
+  assert.equal(calls.filter((c) => c.method === "POST").length, 2, "5턴 동안 캐시 생성은 2번뿐");
+  // 2) 대화가 앞으로 나아가 새 캐시를 만들면 바로 앞 캐시는 지운다
+  const dels = calls.filter((c) => c.method === "DELETE");
+  assert.equal(dels.length, 1);
+  assert.equal(dels[0].url, "https://generativelanguage.googleapis.com/v1beta/cachedContents/c1");
+  assert.equal(dels[0].key, "KEY_A");
+
+  // 3) 다른 키(다른 프로젝트일 수 있음)는 KEY_A가 만든 캐시를 쓰지 않고 따로 만든다 — KEY_A 캐시도 지우지 않는다
+  const other = await prep(mk(5), "KEY_B");
+  await flush();
+  assert.equal(other.cacheName, "cachedContents/c3");
+  assert.equal(other.createdNew, true);
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 1);
+
+  // 4) 같은 설정의 다른 채팅방(앞부분이 다름)은 기존 캐시를 지우지 않는다
+  const branch = await prep(mk(4, "-다른방"));
+  await flush();
+  assert.equal(branch.createdNew, true);
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 1);
+  assert.equal((await prep(mk(5))).cacheName, "cachedContents/c2", "원래 방 캐시는 그대로 재사용");
+
+  // 5) 생성이 실패하면 잠시 기억해서 같은 앞부분으로 매 턴 다시 시도하지 않는다
+  failCreate = true;
+  const before = calls.length;
+  assert.equal(await prep(mk(1), "KEY_A", "gemini-x"), null);
+  assert.equal(await prep(mk(2), "KEY_A", "gemini-x"), null);
+  assert.equal(calls.length, before + 1);
+  assert.ok([...ctx.geminiExplicitCachePool.values()].some((v) => v.failed));
+
+  // 6) 경계는 함수 응답만 있는 유저 턴에서 시작하지 않는다
+  const fr = { role: "user", parts: [{ functionResponse: { name: "t", response: {} } }] };
+  const fc = { role: "model", parts: [{ functionCall: { name: "t", args: {} } }] };
+  const u = { role: "user", parts: [{ text: "u" }] };
+  const m = { role: "model", parts: [{ text: "m" }] };
+  assert.equal(X.pickGeminiCacheBoundary([u, m]), 0);
+  assert.equal(X.pickGeminiCacheBoundary([u, m, u, fc, fr]), 2);
+  assert.equal(X.pickGeminiCacheBoundary([u, fc, fr, m, u]), 0);
+  assert.equal(X.pickGeminiCacheBoundary([u, m, u, m, u, m, u, m, fr, m, u]), 6, "8번이 함수 응답이면 앞의 유저 턴으로 물러난다");
+});
+
+test("Gemini 서버 캐시: 서버에서 사라진 캐시는 풀에서 빼고 캐시 없이 다시 보낸다", async () => {
+  const calls = [];
+  const errBody = JSON.stringify({ error: { code: 403, message: "CachedContent not found (or permission denied)" } });
+  const { X, ctx } = loadExec(async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url, body });
+    if (url.endsWith("/cachedContents")) {
+      return { ok: true, status: 200, json: async () => ({ name: "cachedContents/gone" }) };
+    }
+    if (body.cachedContent) {
+      return { ok: false, status: 403, clone: () => ({ text: async () => errBody }), text: async () => errBody };
+    }
+    return { ok: true, status: 200, clone: () => ({ text: async () => "" }), text: async () => "" };
+  });
+  const out = await X.executeSingleTurnRequest({
+    entry: { id: "g1", format: "gemini", modelId: "gemini-4-neon", platformConfig: { platform: "direct", geminiServerCache: true } },
+    activeKey: "AIzaKEY",
+    norm: {
+      systemText: "시스템",
+      messages: [
+        { role: "user", content: "A".repeat(18000) },
+        { role: "assistant", content: "ok" },
+        { role: "user", content: "next" }
+      ]
+    },
+    eff: CACHE_EFF,
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.equal(out.res.ok, true);
+  const gens = calls.filter((c) => c.url.includes(":streamGenerateContent"));
+  assert.equal(gens.length, 2);
+  assert.equal(gens[0].body.cachedContent, "cachedContents/gone");
+  assert.equal("cachedContent" in gens[1].body, false);
+  assert.equal(gens[1].body.contents.length, 3, "캐시 없이 다시 보낼 때는 대화 전체를 보낸다");
+  assert.equal(gens[1].body.systemInstruction.parts[0].text, "시스템");
+  assert.equal([...ctx.geminiExplicitCachePool.values()].some((v) => v.name === "cachedContents/gone"), false);
+});
+
+test("도구 루프 캐시 계획: 마지막 메시지에 브레이크포인트 추가 · 최대 3개 유지", () => {
+  const { A } = load();
+  const plan = { cacheSystem: true, messageBreakpointIndices: new Set([0, 3]), cacheStatus: "intact" };
+  const p1 = A.extendCachePlanForToolLoop(plan, 7);
+  assert.deepEqual([...p1.messageBreakpointIndices], [0, 3, 6]);
+  assert.equal(p1.cacheSystem, true);
+  assert.equal(p1.cacheStatus, "intact");
+  assert.deepEqual([...plan.messageBreakpointIndices], [0, 3], "원래 계획은 그대로 둔다");
+  const p2 = A.extendCachePlanForToolLoop(p1, 9);
+  assert.deepEqual([...p2.messageBreakpointIndices], [3, 6, 8], "메시지 브레이크포인트는 3개까지 (시스템 포함 4개)");
+  const off = { cacheSystem: true, messageBreakpointIndices: new Set() };
+  assert.equal(A.extendCachePlanForToolLoop(off, 9), off, "시스템만 캐시하는 모드는 바꾸지 않는다");
+});
+
+test("Anthropic·OpenRouter: tool 메시지에도 브레이크포인트 · thinking 블록에는 cache_control 금지", async () => {
+  let lastBody = null;
+  const { X } = loadExec(async (url, init) => {
+    lastBody = JSON.parse(init.body);
+    return { ok: true, status: 200, clone: () => ({ text: async () => "" }), text: async () => "" };
+  });
+  const toolMsgs = [
+    { role: "user", content: "u0" },
+    { role: "assistant", content: "확인할게요", toolCalls: [{ id: "c1", name: "t", arguments: "{}" }] },
+    { role: "tool", toolCallId: "c1", toolName: "t", content: "결과" },
+    { role: "user", content: "u1" }
+  ];
+  const plan = { cacheSystem: true, messageBreakpointIndices: new Set([1, 2]) };
+  const send = (entry, messages, cachePlan) =>
+    X.executeSingleTurnRequest({ entry, activeKey: "k", norm: { systemText: "sys", messages }, eff: CACHE_EFF, cachePlan, clientTools: [] });
+
+  // Anthropic: tool_result 블록에 cache_control
+  const anth = { id: "a1", format: "anthropic", modelId: "claude-sonnet-5-5", autoCache: true, platformConfig: { platform: "direct" } };
+  await send(anth, toolMsgs, plan);
+  const ccCount = lastBody.messages.flatMap((mm) => mm.content).filter((b) => b.cache_control).length;
+  assert.equal(ccCount, 2, "계획한 메시지 브레이크포인트 2개가 모두 붙는다");
+  const tr = lastBody.messages[2].content[0];
+  assert.equal(tr.type, "tool_result");
+  assert.deepEqual(tr.cache_control, { type: "ephemeral" });
+
+  // Anthropic: 생각만 있는 assistant 턴은 thinking 블록에 cache_control을 달지 않는다
+  const thinkOnly = [
+    { role: "user", content: "u0" },
+    { role: "assistant", content: "", thinkItems: [{ p: "anthropic", t: "생각", s: "sig" }] },
+    { role: "user", content: "u1" }
+  ];
+  await send(anth, thinkOnly, { cacheSystem: true, messageBreakpointIndices: new Set([1]) });
+  assert.equal(lastBody.messages[1].content.some((b) => b.cache_control), false);
+  // 생각 + 본문이면 본문 블록에 단다
+  thinkOnly[1].content = "본문";
+  await send(anth, thinkOnly, { cacheSystem: true, messageBreakpointIndices: new Set([1]) });
+  assert.deepEqual(lastBody.messages[1].content.map((b) => `${b.type}${b.cache_control ? "+cc" : ""}`), ["thinking", "text+cc"]);
+
+  // OpenRouter(Claude): tool 메시지와 도구 호출 assistant 메시지에도 cache_control
+  const or = {
+    id: "o1", format: "openai", modelId: "anthropic/claude-sonnet-5.5", autoCache: true,
+    endpoint: "https://openrouter.ai/api/v1/chat/completions", platformConfig: { platform: "direct" }
+  };
+  await send(or, toolMsgs, plan);
+  const orTool = lastBody.messages.find((mm) => mm.role === "tool");
+  assert.ok(Array.isArray(orTool.content));
+  assert.deepEqual(orTool.content[0].cache_control, { type: "ephemeral" });
+  assert.equal(orTool.tool_call_id, "c1");
+  const orCall = lastBody.messages.find((mm) => mm.tool_calls);
+  assert.deepEqual(orCall.content[0].cache_control, { type: "ephemeral" });
+  assert.equal(orCall.content[0].text, "확인할게요");
+});
+
+test("HUD 세션 누적 절약액: 캐시 쓰기 턴의 추가 비용(음수)도 더한다", () => {
+  const ctx = {
+    appState: { liveHudEnabled: true },
+    stopDashTicker: () => {},
+    tUi: (k) => k,
+    scheduleLiveDashboardRender: () => {},
+    dashPinned: false,
+    hudHideTimer: null,
+    liveDash: {
+      visible: false, dismissed: false, modelId: "claude-sonnet-5-5", format: "anthropic", platform: "direct",
+      cacheTtl: "5m", pcRef: {}, pricingSchedule: null, estInputTokens: 0, estOutputTokens: 0, cachedReadTokens: 0, cacheWriteTokens: 0
+    },
+    console
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${["SUBSCRIPTION_PLATFORMS", "isPricingValid", "filterScheduledPricing", "lookupModelPricing", "computeDiscountReceipt", "sessionTokenTotals", "finishLiveDashboard"].map(grab).join("\n")}
+     ;globalThis.__h = { finishLiveDashboard, sessionTokenTotals };`,
+    ctx
+  );
+  const H = ctx.__h;
+  // 1턴: 10k 토큰 캐시 쓰기(1.25배) → 절약 -$0.0075
+  H.finishLiveDashboard({ inputTokens: 10000, cacheWriteTokens: 10000, outputTokens: 1 });
+  assert.ok(H.sessionTokenTotals.savedUsd < 0, "쓰기만 한 턴은 누적 절약액을 줄인다");
+  // 2턴: 10k 토큰 캐시 읽기(0.1배) → 절약 +$0.027
+  ctx.liveDash.cacheWriteTokens = 0;
+  H.finishLiveDashboard({ inputTokens: 10000, cachedReadTokens: 10000, outputTokens: 1 });
+  assert.ok(Math.abs(H.sessionTokenTotals.savedUsd - (0.027 - 0.0075)) < 1e-9);
 });
