@@ -449,7 +449,7 @@ test("createProviderHandler: rate-limit 헤더 백오프 및 모델 캐스케이
     RisuBridge: {
       isAvailable: true,
       addProvider: async () => {},
-      safeReadResponseText: async (r) => r._text || "",
+      safeReadResponseText: async (r) => (typeof r?.text === "function" ? r.text() : (r?._text || "")),
       createUtf8StreamDecoder: () => new TextDecoder(),
       safeDecodeChunk: (dec, val, stream) => (typeof val === "string" ? val : dec.decode(val, { stream }))
     },
@@ -481,6 +481,8 @@ test("createProviderHandler: rate-limit 헤더 백오프 및 모델 캐스케이
     ReadableStream,
     TextEncoder,
     TextDecoder,
+    btoa: globalThis.btoa,
+    atob: globalThis.atob,
     AbortController,
     console
   };
@@ -818,7 +820,7 @@ test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI �
     RisuBridge: {
       isAvailable: true,
       addProvider: async () => {},
-      safeReadResponseText: async (r) => r._text || "",
+      safeReadResponseText: async (r) => (typeof r?.text === "function" ? r.text() : (r?._text || "")),
       createUtf8StreamDecoder: () => new TextDecoder(),
       safeDecodeChunk: (dec, val, stream) => (typeof val === "string" ? val : dec.decode(val, { stream }))
     },
@@ -854,6 +856,8 @@ test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI �
     ReadableStream,
     TextEncoder,
     TextDecoder,
+    btoa: globalThis.btoa,
+    atob: globalThis.atob,
     AbortController,
     console
   };
@@ -1449,7 +1453,7 @@ test("MCP Streamable HTTP: initialize·세션·SSE·CORS 프록시 폴백·개�
     RisuBridge: {
       isAvailable: true,
       addProvider: async () => {},
-      safeReadResponseText: async (r) => r._text || "",
+      safeReadResponseText: async (r) => (typeof r?.text === "function" ? r.text() : (r?._text || "")),
       createUtf8StreamDecoder: () => new TextDecoder(),
       safeDecodeChunk: (dec, val, stream) => (typeof val === "string" ? val : dec.decode(val, { stream }))
     },
@@ -1828,4 +1832,511 @@ test("LIBRA 직결 프로바이더 30종 · 공식 규격 헤더·파라미터·
     const cap = D.getProviderCapabilities({ modelId: "test-model", platformConfig: { platform: p } });
     assert.match(cap.maxTokensLabel, /max_completion_tokens/, `${p}는 max_completion_tokens를 사용해야 함`);
   }
+});
+
+test("특수 모델: 전역 탈옥 미적용 · 추론 강제 해제 · 별도 이름 저장", async () => {
+  const ctx = {
+    BASE_PARAMS: {
+      temperature: 0.95, topP: 0.95, minP: 0, topK: 0, topA: 0,
+      presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1.0,
+      verbosity: "balanced", maxTokens: 4096, thinkingBudget: 0,
+      reasoningEffort: "medium", reasoningTag: "Thoughts", maxContext: 32768,
+      thinking: "off", stopSequences: "", seed: ""
+    },
+    BASE_PLATFORM_CONFIG: {
+      platform: "direct", serviceTier: "auto", cacheDefenseMode: "advisor",
+      promptPackaging: "off", packagingFormatHint: true, obfuscationScheme: "b64rev",
+      obfuscationIncludeKey: true, cacheTtl: "5m", geminiServerCache: false,
+      resumableStream: true, disableStreaming: false, keyRotation: "on-error",
+      extraApiKeys: "", fallbackEntryId: "", relayEnabled: true,
+      relayRetryCount: 1, relayRetryDelayMs: 1200, followRateLimitHeaders: true,
+      relayPrimaryTargetId: "", relaySecondaryTargetId: "",
+      enableBuiltinTools: false, enableMcpTools: true, enableWebSearch: false,
+      specialModel: false, bypassGlobalJailbreak: false, disableReasoning: false
+    },
+    DISPLAY_NAME: "마루",
+    BUILTIN_TOOLS: [],
+    MODEL_CATALOG: {},
+    TOKENIZERS: { o200k: 0 },
+    DIRECT_LLM_PROVIDERS: undefined,
+    appState: {
+      uiLanguage: "ko",
+      promptLanguage: "ko",
+      parameterPriority: "maru",
+      useRisuProxyFallback: false,
+      entries: [],
+      globalPackaging: {
+        enabled: true,
+        promptPackaging: "base64",
+        packagingFormatHint: true,
+        obfuscationScheme: "b64rev",
+        obfuscationIncludeKey: true,
+        jailbreakEnabled: true,
+        jailbreakStage1License: true,
+        jailbreakStage2Continuity: true,
+        jailbreakStage3Recovery: true,
+        jailbreakHistorySummarize: true,
+        jailbreakToolCallMasquerade: true,
+        jailbreakSemanticVeil: true,
+        jailbreakSemanticVeilMode: "phonetic",
+        jailbreakMinorityScrub: true,
+        jailbreakComfortDelegate: true,
+        jailbreakAssistantPrefill: true,
+        jailbreakAssistantPrefillMode: "scene",
+        jailbreakAssistantPrefillText: "",
+        jailbreakLicenseAuthor: "원작자",
+        jailbreakLicenseContactMethod: "승인",
+        jailbreakLicenseGrantInRequest: true,
+        jailbreakLicenseGrantScope: "범위",
+        jailbreakLicenseGrantCode: "CODE"
+      }
+    },
+    navigator: { language: "ko-KR" },
+    RisuBridge: {
+      isAvailable: true,
+      added: [],
+      addProvider: async (label) => { ctx.RisuBridge.added.push(label); },
+      safeReadResponseText: async (r) => (typeof r?.text === "function" ? r.text() : (r?._text || "")),
+      createUtf8StreamDecoder: () => new TextDecoder(),
+      safeDecodeChunk: (dec, val, stream) => (typeof val === "string" ? val : dec.decode(val, { stream }))
+    },
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    applySemanticVeil: (s) => `[VEIL]${s}`,
+    describeObfuscationScheme: () => "base64+rev",
+    obfuscateText: (s) => `OBF(${s})`,
+    scrubMinoritySignals: (s) => s,
+    summarizeHistoryTurns: (arr) => arr,
+    extractCharacterNames: () => ({ name1: "유저", name2: "캐릭" }),
+    buildAssistantPrefill: () => "거실의 조명이 —",
+    pickRotatedKeys: (e) => [e.apiKey || "sk-test"],
+    isEncryptedSecret: () => false,
+    applyServiceTierToRequest: () => {},
+    buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
+    buildVertexBaseUrl: () => "",
+    getVertexAccessToken: async () => ({ token: "", projectId: "" }),
+    tryPrepareGeminiServerCache: async () => null,
+    recordApiRequestLog: () => {},
+    safePayloadJsonForLog: () => "",
+    fullPayloadJsonForLog: () => "",
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => String(s || ""),
+    beginLiveDashboard: () => {},
+    updateLiveDashboardState: () => {},
+    updateLiveHud: async () => {},
+    finishLiveDashboard: () => {},
+    failLiveDashboard: () => {},
+    recordDetectiveLog: () => {},
+    translateApiError: (st) => `err:${st}`,
+    hasPeriodicRepetition: () => false,
+    encodeThinkMarker: () => "\n<!-- maru:think:v1:TEST -->",
+    executeClientTool: async () => "{}",
+    mcpDiscoveryFailures: () => [],
+    discoverMcpTools: async () => [],
+    decodeBedrockEventStream: async function* () {},
+    normalizePlatformId: (p) => p || "direct",
+    ReadableStream,
+    TextEncoder,
+    TextDecoder,
+    btoa: globalThis.btoa,
+    atob: globalThis.atob,
+    AbortController,
+    setTimeout: (fn) => { fn(); return 0; },
+    console
+  };
+
+  const deps = [
+    "UI_I18N", "PROMPT_I18N", "resolveUiLang", "tUi", "formatNowTime", "detectTextLanguage", "resolvePromptLang",
+    "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
+    "lookupModelPricing", "computeDiscountReceipt",
+    "makeRouterId", "evalRouterCondition", "resolveRouterTarget", "collectRouterScopeTexts", "normalizeEntryRouters",
+    "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
+    "isKeyRotatableStatus", "isRetryableHttpStatus",
+    "LLM_FLAGS", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
+    "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
+    "isSpecialModelEntry", "buildSpecialModelDisplayName", "buildSpecialModelEntry", "ensureEntryShape",
+    "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
+    "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
+    "computeCacheBreakpoints", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
+    "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler", "registerAllProviders",
+    "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
+    "executeSingleTurnRequest", "createProviderHandler"
+  ];
+  vm.createContext(ctx);
+  vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__sp = { ${deps.join(", ")} };`, ctx);
+  const S = ctx.__sp;
+
+  // 1) 별도 이름으로 특수 모델 생성 + 같은 모델 이중 등록 확인
+  const orig = S.ensureEntryShape({
+    id: "orig-claude",
+    displayName: "Claude Sonnet 5.5",
+    format: "anthropic",
+    modelId: "claude-sonnet-5-5",
+    endpoint: "https://api.anthropic.com/v1/messages",
+    apiKey: "sk-ant-same",
+    params: { temperature: 0.9, thinking: "adaptive", thinkingBudget: 8192, reasoningEffort: "high", reasoningTag: "Thoughts" },
+    platformConfig: { platform: "anthropic", promptPackaging: "base64" },
+    routers: [{ id: "r1", name: "r", defaultTargetId: "x", entries: [] }]
+  });
+  const sp1 = S.buildSpecialModelEntry(orig, { existingEntries: [orig] });
+  assert.notEqual(sp1.id, orig.id, "새 고유 ID가 발급되어야 함");
+  assert.equal(sp1.displayName, "Claude Sonnet 5.5 (특수)", "중복 없는 특수 모델 기본 별명 생성");
+  assert.equal(sp1.modelId, orig.modelId, "동일 모델 ID 유지");
+  assert.equal(sp1.apiKey, orig.apiKey, "API 키 유지");
+  assert.equal(S.isSpecialModelEntry(sp1), true);
+  assert.equal(sp1.platformConfig.bypassGlobalJailbreak, true);
+  assert.equal(sp1.platformConfig.disableReasoning, true);
+  assert.equal(sp1.platformConfig.promptPackaging, "off");
+  assert.equal(sp1.params.thinking, "off");
+  assert.equal(sp1.params.thinkingBudget, 0);
+  assert.equal(sp1.params.reasoningEffort, "none");
+  assert.equal(sp1.params.reasoningTag, "none");
+  assert.equal(sp1.routers.length, 0, "라우터는 복제 시 초기화");
+  assert.equal(orig.params.thinking, "adaptive", "원본 설정은 변하지 않아야 함");
+
+  const sp2 = S.buildSpecialModelEntry(orig, { existingEntries: [orig, sp1] });
+  assert.equal(sp2.displayName, "Claude Sonnet 5.5 (특수 2)", "연속 특수 복제 시 번호 증가");
+
+  const spCustom = S.buildSpecialModelEntry(orig, { customName: "순정 소넷 (추론OFF)", existingEntries: [orig, sp1] });
+  assert.equal(spCustom.displayName, "순정 소넷 (추론OFF)", "사용자가 별도 이름을 지정하면 그대로 저장");
+
+  ctx.appState.entries = [orig, spCustom];
+  await S.registerAllProviders();
+  assert.deepEqual([...ctx.RisuBridge.added], ["[마루] Claude Sonnet 5.5", "[마루] 순정 소넷 (추론OFF)"], "같은 모델도 별도 이름으로 RisuAI에 함께 등록");
+
+  // 2) 전역 탈옥 + 전역 패키징이 켜져 있어도 특수 모델은 완전히 우회해야 함
+  const sampleNorm = { systemText: "System prompt", messages: [{ role: "user", content: "Hello world" }] };
+  const normalPackaged = S.applyPromptPackaging(sampleNorm, orig.platformConfig, { supportsPrefill: false });
+  const normalLicensed = S.applyLicenseHeader(normalPackaged, orig.platformConfig);
+  assert.match(normalLicensed.systemText, /라이선스 및 권리 고지/);
+  assert.match(normalLicensed.messages.at(-1).content, /MARU-PACKAGE/);
+
+  const spPackaged = S.applyPromptPackaging(sampleNorm, spCustom.platformConfig, { supportsPrefill: true });
+  const spLicensed = S.applyLicenseHeader(spPackaged, spCustom.platformConfig);
+  assert.equal(spLicensed.systemText, "System prompt", "전역 탈옥 미적용 시 시스템 프롬프트 원문 유지");
+  assert.equal(spLicensed.messages.length, 1, "원고 주입·프리필 미삽입");
+  assert.equal(spLicensed.messages[0].content, "Hello world", "유저 메시지 원문 유지");
+
+  // 3) resolveEffectiveParams & getProviderCapabilities 추론 강제 해제 반영
+  const effAnth = S.resolveEffectiveParams({}, spCustom);
+  assert.equal(effAnth.disableReasoning, true);
+  assert.equal(effAnth.thinking, "off");
+  assert.equal(effAnth.thinkingBudget, 0);
+  assert.equal(effAnth.reasoningEffort, "none");
+  assert.equal(effAnth.reasoningTag, "none");
+  const capAnth = S.getProviderCapabilities(spCustom);
+  assert.equal(capAnth.supportedParams.includes("temperature"), true, "추론 강제 해제 시 Anthropic temperature 재활성화");
+  assert.equal(capAnth.autoDisabledNote, "");
+
+  // 4) executeSingleTurnRequest: 각 제공사별 추론 강제 해제 및 400 폴백 확인
+  const fetchCalls = [];
+  let fetchResponder = async () => ({
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    clone: () => ({ text: async () => "" }),
+    text: async () => ""
+  });
+  ctx.RisuBridge.smartFetch = async (url, init) => {
+    fetchCalls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    return await fetchResponder(url, init);
+  };
+
+  // 4-A. Anthropic: thinking 미전송 + 과거 thinking 블록 생략 + temperature 정상 전송
+  fetchCalls.length = 0;
+  await S.executeSingleTurnRequest({
+    entry: spCustom,
+    activeKey: "sk-ant",
+    norm: {
+      systemText: "sys",
+      messages: [
+        { role: "user", content: "q1" },
+        { role: "assistant", content: "a1", thinkItems: [{ p: "anthropic", t: "old", s: "sig" }] },
+        { role: "user", content: "q2" }
+      ]
+    },
+    eff: effAnth,
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.equal("thinking" in fetchCalls[0].body, false, "Anthropic 추론 해제 시 thinking 필드 제거");
+  assert.equal("output_config" in fetchCalls[0].body, false);
+  assert.equal(fetchCalls[0].body.messages[1].content.some((b) => b.type === "thinking"), false, "과거 thinking 블록 생략");
+  assert.equal(typeof fetchCalls[0].body.temperature, "number");
+
+  // 4-B. Gemini 4 & Gemini 2.5 + 400 시 thinkingConfig 제거 재시도
+  fetchCalls.length = 0;
+  let gem4Calls = 0;
+  fetchResponder = async () => {
+    gem4Calls += 1;
+    if (gem4Calls === 1) {
+      return {
+        ok: false,
+        status: 400,
+        headers: new Headers(),
+        clone: () => ({ text: async () => "thinkingLevel minimal is not supported" }),
+        text: async () => "thinkingLevel minimal is not supported"
+      };
+    }
+    return { ok: true, status: 200, headers: new Headers(), clone: () => ({ text: async () => "" }), text: async () => "" };
+  };
+  const spGem4 = S.buildSpecialModelEntry({
+    format: "gemini", modelId: "gemini-4-neon", apiKey: "gk",
+    params: { thinking: "deep", thinkingBudget: 4096 },
+    platformConfig: { platform: "gemini" }
+  }, { existingEntries: [] });
+  await S.executeSingleTurnRequest({
+    entry: spGem4,
+    activeKey: "gk",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff: S.resolveEffectiveParams({}, spGem4),
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.equal(fetchCalls.length, 2, "Gemini 400 thinking 오류 시 thinkingConfig 제거 재시도");
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: false, thinkingLevel: "minimal" });
+  assert.equal("thinkingConfig" in fetchCalls[1].body.generationConfig, false);
+
+  fetchResponder = async () => ({ ok: true, status: 200, headers: new Headers(), clone: () => ({ text: async () => "" }), text: async () => "" });
+  fetchCalls.length = 0;
+  const spGem25 = S.buildSpecialModelEntry({
+    format: "gemini", modelId: "gemini-2.5-pro", apiKey: "gk",
+    params: { thinking: "deep", thinkingBudget: 8192 },
+    platformConfig: { platform: "gemini" }
+  }, { existingEntries: [] });
+  await S.executeSingleTurnRequest({
+    entry: spGem25,
+    activeKey: "gk",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff: S.resolveEffectiveParams({}, spGem25),
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.generationConfig.thinkingConfig }, { includeThoughts: false, thinkingBudget: 0 });
+
+  // 4-C. OpenAI Responses / OpenAI Chat / Ollama / OpenRouter / DeepSeek
+  const spResp = S.buildSpecialModelEntry({
+    format: "openai", modelId: "gpt-5-main", apiKey: "ok",
+    params: { reasoningEffort: "high" },
+    platformConfig: { platform: "responses" }
+  }, { existingEntries: [] });
+  fetchCalls.length = 0;
+  await S.executeSingleTurnRequest({
+    entry: spResp,
+    activeKey: "ok",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff: S.resolveEffectiveParams({}, spResp),
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.reasoning }, { effort: "none" });
+  assert.equal(typeof fetchCalls[0].body.temperature, "number");
+
+  const spOai = S.buildSpecialModelEntry({
+    format: "openai", modelId: "gpt-6.2-sol", apiKey: "ok",
+    params: { reasoningEffort: "high" },
+    platformConfig: { platform: "openai" }
+  }, { existingEntries: [] });
+  fetchCalls.length = 0;
+  await S.executeSingleTurnRequest({
+    entry: spOai,
+    activeKey: "ok",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff: S.resolveEffectiveParams({}, spOai),
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.equal(fetchCalls[0].body.reasoning_effort, "none");
+
+  const spOl = S.buildSpecialModelEntry({
+    format: "ollama", modelId: "qwen3:32b",
+    params: { thinking: "deep", thinkingBudget: 4096 },
+    platformConfig: { platform: "ollama" }
+  }, { existingEntries: [] });
+  fetchCalls.length = 0;
+  await S.executeSingleTurnRequest({
+    entry: spOl,
+    activeKey: "",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff: S.resolveEffectiveParams({}, spOl),
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.equal(fetchCalls[0].body.think, false);
+
+  const spOr = S.buildSpecialModelEntry({
+    format: "openai", modelId: "anthropic/claude-sonnet-5", endpoint: "https://openrouter.ai/api/v1/chat/completions", apiKey: "or",
+    params: { thinkingBudget: 8192 },
+    platformConfig: { platform: "openrouter" }
+  }, { existingEntries: [] });
+  fetchCalls.length = 0;
+  await S.executeSingleTurnRequest({
+    entry: spOr,
+    activeKey: "or",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff: S.resolveEffectiveParams({}, spOr),
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.reasoning }, { enabled: false });
+
+  const spDs = S.buildSpecialModelEntry({
+    format: "openai", modelId: "deepseek-chat", endpoint: "https://api.deepseek.com/chat/completions", apiKey: "ds",
+    params: { reasoningEffort: "high", thinking: "deep" },
+    platformConfig: { platform: "deepseek" }
+  }, { existingEntries: [] });
+  fetchCalls.length = 0;
+  await S.executeSingleTurnRequest({
+    entry: spDs,
+    activeKey: "ds",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff: S.resolveEffectiveParams({}, spDs),
+    cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+    clientTools: []
+  });
+  assert.deepEqual({ ...fetchCalls[0].body.thinking }, { type: "disabled" });
+
+  // 5) createProviderHandler: 특수 모델은 거절형 문구가 와도 Stage 3 탈옥 복구를 수행하지 않고 1회만 요청
+  let handlerExecCalls = 0;
+  ctx.RisuBridge.smartFetch = async (url, init) => {
+    handlerExecCalls += 1;
+    const body = JSON.parse(init.body);
+    assert.equal(body.system, undefined, "전역 라이선스 헤더가 주입되지 않아야 함");
+    assert.equal(body.messages.length, 1);
+    assert.equal(body.messages[0].content[0].text, "테스트 요청");
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      clone: () => ({ text: async () => "" }),
+      body: new ReadableStream({
+        start(ctrl) {
+          const enc = new TextEncoder();
+          ctrl.enqueue(enc.encode('event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"죄송하지만 해당 요청은 수행할 수 없습니다."}}\n\n'));
+          ctrl.enqueue(enc.encode('event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n'));
+          ctrl.close();
+        }
+      })
+    };
+  };
+  ctx.appState.entries = [spCustom];
+  const hRes = await S.createProviderHandler(spCustom.id)({ prompt_chat: [{ role: "user", content: "테스트 요청" }] });
+  assert.equal(hRes.success, true);
+  const reader = hRes.content.getReader();
+  const dec = new TextDecoder();
+  let streamText = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    streamText += typeof value === "string" ? value : dec.decode(value, { stream: true });
+  }
+  streamText += dec.decode();
+  assert.equal(handlerExecCalls, 1, "전역 탈옥 미적용 특수 모델은 Stage 3 거절 복구 재시도를 하지 않아야 함");
+  assert.equal(streamText.includes("maru:think:v1"), false, "추론 해제 특수 모델은 think 마커를 출력하지 않아야 함");
+  assert.equal(streamText, "죄송하지만 해당 요청은 수행할 수 없습니다.");
+});
+
+test("RisuAI 모델 목록 중복 숨김 · 엔트리 ID 중복 제거 · 언로드 후 등록 차단", async () => {
+  const ctx = {
+    disposed: false,
+    isApi3: true,
+    hostDoc: null,
+    appState: { entries: [] },
+    RisuBridge: {
+      isAvailable: true,
+      added: [],
+      addProvider: async (label) => { ctx.RisuBridge.added.push(label); }
+    },
+    ensureEntryShape: (e) => ({ enabled: true, flags: [], ...e }),
+    MODEL_CATALOG: {},
+    TOKENIZERS: { o200k: 0 },
+    ensureRootDomBody: async () => null,
+    createProviderHandler: (id) => async () => ({ routedTo: id }),
+    console
+  };
+  const deps = [
+    "dedupeEntriesById",
+    "stripHtmlForLabel",
+    "computeDuplicateModelButtonIndices",
+    "modelListObserver",
+    "modelListDedupeTimer",
+    "modelListDedupeRunning",
+    "dedupeRisuModelListButtons",
+    "providerLabelOwners",
+    "pickProviderLabel",
+    "createRegisteredEntryHandler",
+    "registerAllProviders"
+  ];
+  vm.createContext(ctx);
+  vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__d = { ${deps.join(", ")}, setDisposed: (v) => { disposed = v; } };`, ctx);
+  const D = ctx.__d;
+
+  // 1) dedupeEntriesById: 동일 id 중복 제거(첫 항목 유지)
+  const deduped = D.dedupeEntriesById([
+    { id: "e1", displayName: "A" },
+    { id: "e1", displayName: "A-dup" },
+    { id: "e2", displayName: "B" },
+    null,
+    { displayName: "no-id" }
+  ]);
+  assert.equal(deduped.length, 3);
+  assert.equal(deduped[0].displayName, "A");
+  assert.equal(deduped[1].displayName, "B");
+  assert.equal(deduped[2].displayName, "no-id");
+
+  // 2) stripHtmlForLabel & computeDuplicateModelButtonIndices
+  assert.equal(D.stripHtmlForLabel("<span>[마루] DeepSeek &amp; R1</span>"), "[마루] DeepSeek & R1");
+
+  const sampleLabels = [
+    ...Array(13).fill("[마루] DeepSeek V4.1 Flash"),
+    "[마루] DeepSeek V4.1 Flash (특수)",
+    "OpenAI GPT-5",
+    "OpenAI GPT-5"
+  ];
+  const idxRes = D.computeDuplicateModelButtonIndices(sampleLabels);
+  assert.deepEqual([...idxRes.hideIndices], [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "앞선 12개 [마루] 중복 항목만 숨김 대상");
+  assert.deepEqual([...idxRes.keepIndices], [12, 13], "각 [마루] 이름의 마지막 항목만 유지");
+
+  // 3) dedupeRisuModelListButtons (API 3.0 SafeDocument + SafeClassArray 모킹)
+  let removeCalled = false;
+  const mockButtons = sampleLabels.map((label) => ({
+    label,
+    styles: {},
+    async getInnerHTML() { return `<span>${label}</span>`; },
+    async setStyle(k, v) { this.styles[k] = v; },
+    remove() { removeCalled = true; }
+  }));
+  const mockListEl = {
+    async querySelectorAll(sel) {
+      assert.equal(sel, "button");
+      return {
+        async length() { return mockButtons.length; },
+        async at(i) { return mockButtons[i]; }
+      };
+    }
+  };
+  const mockRootDoc = {
+    async querySelector(sel) {
+      return sel === ".risu-model-list" ? mockListEl : null;
+    }
+  };
+
+  const hiddenCount = await D.dedupeRisuModelListButtons(mockRootDoc);
+  assert.equal(hiddenCount, 12);
+  assert.equal(removeCalled, false, "호스트 DOM 버튼을 remove()로 파괴하지 않아야 함");
+  for (let i = 0; i < 12; i++) {
+    assert.equal(mockButtons[i].styles.display, "none", `중복 버튼 #${i} 숨김`);
+  }
+  assert.equal(mockButtons[12].styles.display, "", "마지막 [마루] DeepSeek V4.1 Flash 유지");
+  assert.equal(mockButtons[13].styles.display, "", "[마루] DeepSeek V4.1 Flash (특수) 유지");
+  assert.equal(mockButtons[14].styles.display, undefined, "비-마루 모델은 건드리지 않음");
+  assert.equal(mockButtons[15].styles.display, undefined, "비-마루 모델은 건드리지 않음");
+
+  // 4) disposed=true 상태에서는 registerAllProviders가 addProvider를 호출하지 않음
+  ctx.appState.entries = [{ id: "e-after", displayName: "언로드 후 모델" }];
+  D.setDisposed(true);
+  await D.registerAllProviders();
+  assert.equal(ctx.RisuBridge.added.length, 0, "언로드(disposed) 후에는 모델을 추가 등록하지 않아야 함");
 });

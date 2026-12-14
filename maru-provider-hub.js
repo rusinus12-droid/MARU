@@ -1,6 +1,6 @@
 //@name maru-provider-hub
-//@display-name 마루 프로바이더 허브 v0.2.11
-//@version 0.2.11
+//@display-name 마루 프로바이더 허브 v0.2.12
+//@version 0.2.12
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
 
@@ -68,7 +68,10 @@
     bedrockSecretAccessKey: "",
     bedrockSessionToken: "",
     copilotProfile: "vscode-latest", // "vscode-latest" | "opencode"
-    copilotGithubToken: ""
+    copilotGithubToken: "",
+    specialModel: false, // 특수 모델 지정 (전역 탈옥 미적용 · 추론 해제 전용 별도 모델)
+    bypassGlobalJailbreak: false, // 전역 탈옥 1~3단계 및 전역 요청 포장·난독화 미적용
+    disableReasoning: false // 추론(Thinking/Reasoning) 강제 해제 및 사고 태그 차단
   };
 
   // 라우터: 조건에 따라 다른 모델(entry)로 위임. provider-manager의 routers 개념을 MARU entry에 이식.
@@ -385,6 +388,87 @@
         if (existing) await existing.remove();
       } else if (hostDoc) {
         hostDoc.querySelector('[x-maru-id="floating-entry"]')?.remove();
+      }
+    } catch {}
+  }
+
+  let modelListObserver = null;
+  let modelListDedupeTimer = null;
+  let modelListDedupeRunning = false;
+
+  async function dedupeRisuModelListButtons(docOverride = null) {
+    if (typeof disposed !== "undefined" && disposed) return 0;
+    if (modelListDedupeRunning) return 0;
+    modelListDedupeRunning = true;
+    try {
+      const useApi3 = Boolean(docOverride) || (typeof isApi3 !== "undefined" && isApi3);
+      if (useApi3) {
+        const rootDoc = docOverride || (await ensureRootDomBody())?.rootDoc;
+        if (!rootDoc || typeof rootDoc.querySelector !== "function") return 0;
+        const listEl = await rootDoc.querySelector(".risu-model-list");
+        if (!listEl || typeof listEl.querySelectorAll !== "function") return 0;
+        const btnArray = await listEl.querySelectorAll("button");
+        if (!btnArray) return 0;
+        const len = typeof btnArray.length === "function" ? await btnArray.length() : Number(btnArray.length || 0);
+        const buttons = [];
+        const labels = [];
+        for (let i = 0; i < len; i++) {
+          const btn = typeof btnArray.at === "function" ? await btnArray.at(i) : btnArray[i];
+          if (!btn) continue;
+          buttons.push(btn);
+          const raw = typeof btn.getInnerHTML === "function" ? await btn.getInnerHTML() : (btn.textContent || "");
+          labels.push(stripHtmlForLabel(raw));
+        }
+        const { hideIndices, keepIndices } = computeDuplicateModelButtonIndices(labels);
+        for (const idx of hideIndices) {
+          if (typeof buttons[idx]?.setStyle === "function") await buttons[idx].setStyle("display", "none");
+        }
+        for (const idx of keepIndices) {
+          if (typeof buttons[idx]?.setStyle === "function") await buttons[idx].setStyle("display", "");
+        }
+        return hideIndices.length;
+      }
+      if (typeof hostDoc !== "undefined" && hostDoc?.querySelector) {
+        const listEl = hostDoc.querySelector(".risu-model-list");
+        if (!listEl) return 0;
+        const buttons = Array.from(listEl.querySelectorAll("button"));
+        const labels = buttons.map((b) => stripHtmlForLabel(b.textContent || ""));
+        const { hideIndices, keepIndices } = computeDuplicateModelButtonIndices(labels);
+        for (const idx of hideIndices) buttons[idx].style.display = "none";
+        for (const idx of keepIndices) buttons[idx].style.display = "";
+        return hideIndices.length;
+      }
+      return 0;
+    } catch {
+      return 0;
+    } finally {
+      modelListDedupeRunning = false;
+    }
+  }
+
+  function scheduleModelListDedupe(docOverride = null) {
+    if (typeof disposed !== "undefined" && disposed) return;
+    if (modelListDedupeTimer) clearTimeout(modelListDedupeTimer);
+    modelListDedupeTimer = setTimeout(() => {
+      modelListDedupeTimer = null;
+      void dedupeRisuModelListButtons(docOverride);
+    }, 60);
+  }
+
+  async function startModelListDedupeObserver() {
+    if ((typeof disposed !== "undefined" && disposed) || modelListObserver) return;
+    try {
+      if (isApi3) {
+        const ctx = await ensureRootDomBody();
+        const obsApi = findApiWith(["createMutationObserver"]);
+        if (!ctx?.body || typeof obsApi?.createMutationObserver !== "function") return;
+        modelListObserver = await obsApi.createMutationObserver(() => scheduleModelListDedupe(ctx.rootDoc));
+        await modelListObserver.observe(ctx.body, { childList: true, subtree: true });
+        void dedupeRisuModelListButtons(ctx.rootDoc);
+      } else if (hostDoc?.body && typeof MutationObserver === "function") {
+        modelListObserver = new MutationObserver(() => scheduleModelListDedupe());
+        modelListObserver.observe(hostDoc.body, { childList: true, subtree: true });
+        void dedupeRisuModelListButtons();
       }
     } catch {}
   }
@@ -1003,7 +1087,7 @@
   function toggleDashPin() {
     dashPinned = !dashPinned;
     appState.liveHudPinEnabled = dashPinned;
-    void saveStateAndRegister?.();
+    void saveStateOnly?.();
     void updatePinBtnStyle();
     if (dashPinned && hudHideTimer) {
       clearTimeout(hudHideTimer);
@@ -1635,7 +1719,10 @@
       unloadApi.onUnload(async () => {
         disposed = true;
         if (uiRetryTimer) clearTimeout(uiRetryTimer);
+        if (modelListDedupeTimer) clearTimeout(modelListDedupeTimer);
         if (settingObserver) settingObserver.disconnect();
+        try { await modelListObserver?.disconnect?.(); } catch {}
+        modelListObserver = null;
         const unregApi = findApiWith(["unregisterUIPart", "unregisterSetting", "unregisterButton"]);
         const cleanOne = async (handle, fallbackId, isSetting) => {
           if (!handle) return;
@@ -3198,8 +3285,9 @@
   }
 
   function applyPromptPackaging(norm, pc, opts = {}) {
-    // 전역 설정이 켜져 있으면 전역 설정으로 override
-    const gp = appState.globalPackaging;
+    // 특수 모델(전역 탈옥·전역 포장 미적용) 지정 시 전역 설정을 적용하지 않고 개별 설정·원본 그대로 사용
+    const bypassGlobal = Boolean(pc && pc.bypassGlobalJailbreak);
+    const gp = bypassGlobal ? null : appState.globalPackaging;
     const effPc =
       gp && gp.enabled
         ? {
@@ -3218,6 +3306,18 @@
             jailbreakAssistantPrefill: gp.jailbreakAssistantPrefill !== false,
             jailbreakAssistantPrefillMode: gp.jailbreakAssistantPrefillMode || "scene",
             jailbreakAssistantPrefillText: gp.jailbreakAssistantPrefillText || ""
+          }
+        : bypassGlobal
+        ? {
+            ...(pc || {}),
+            jailbreakEnabled: false,
+            jailbreakStage2Continuity: false,
+            jailbreakHistorySummarize: false,
+            jailbreakToolCallMasquerade: false,
+            jailbreakSemanticVeil: false,
+            jailbreakMinorityScrub: false,
+            jailbreakComfortDelegate: false,
+            jailbreakAssistantPrefill: false
           }
         : pc || {};
 
@@ -3468,6 +3568,7 @@
   const INLINE_LICENSE_GRANT_RE = /\[\s*(?:LICENSE_GRANT|라이선스\s*허가)\s*(?::\s*([^\]]+))?\]/i;
 
   function applyLicenseHeader(norm, pc) {
+    if (pc && pc.bypassGlobalJailbreak) return norm;
     // 전역 설정이 켜져 있으면 전역 탈옥 1단계(라이선스) 설정으로 override
     const gp = appState.globalPackaging;
     const effPc =
@@ -4080,7 +4181,7 @@
           params: {
             protocolVersion: "2025-03-26",
             capabilities: {},
-            clientInfo: { name: "maru-provider-hub", version: "0.2.11" }
+            clientInfo: { name: "maru-provider-hub", version: "0.2.12" }
           }
         })
       },
@@ -4569,9 +4670,128 @@
   // ─────────────────────────────────────────────────────────────
   let appState = JSON.parse(JSON.stringify(DEFAULT_STATE));
 
+  function isSpecialModelEntry(entry) {
+    const pc = entry?.platformConfig || {};
+    return Boolean(pc.specialModel || (pc.bypassGlobalJailbreak && pc.disableReasoning));
+  }
+
+  function buildSpecialModelDisplayName(baseName, existingEntries = []) {
+    const clean = String(baseName || "").trim() || "특수 모델";
+    const stem = clean.replace(/\s*\(특수(?:\s+\d+)?\)\s*$/, "").trim() || clean;
+    const used = new Set(
+      (Array.isArray(existingEntries) ? existingEntries : [])
+        .map((x) => String(x?.displayName || "").trim())
+        .filter(Boolean)
+    );
+    if (!used.has(clean) && /(?:\(특수(?:\s+\d+)?\)|특수)/i.test(clean)) return clean;
+    for (let n = 1; n < 1000; n++) {
+      const cand = n === 1 ? `${stem} (특수)` : `${stem} (특수 ${n})`;
+      if (!used.has(cand)) return cand;
+    }
+    return `${stem} (특수 ${Date.now().toString(36)})`;
+  }
+
+  function buildSpecialModelEntry(sourceEntry, opts = {}) {
+    const src = sourceEntry && typeof sourceEntry === "object" ? sourceEntry : {};
+    const existingEntries = Array.isArray(opts.existingEntries) ? opts.existingEntries : [];
+    const customName = typeof opts.customName === "string" ? opts.customName.trim() : "";
+    const usedNames = new Set(existingEntries.map((x) => String(x?.displayName || "").trim()).filter(Boolean));
+    const displayName = customName && !usedNames.has(customName)
+      ? customName
+      : buildSpecialModelDisplayName(customName || src.displayName || src.modelId || "특수 모델", existingEntries);
+    const clonedParams = JSON.parse(JSON.stringify(src.params || {}));
+    const clonedPc = JSON.parse(JSON.stringify(src.platformConfig || {}));
+    const nextPc = {
+      ...BASE_PLATFORM_CONFIG,
+      ...clonedPc,
+      specialModel: true,
+      bypassGlobalJailbreak: true,
+      disableReasoning: true,
+      promptPackaging: "off"
+    };
+    return ensureEntryShape({
+      id: opts.id || `maru-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      profileId: src.profileId || "direct-custom",
+      displayName,
+      catalogKey: src.catalogKey,
+      format: src.format || "openai",
+      modelId: String(src.modelId || "").trim(),
+      endpoint: String(src.endpoint || "").trim(),
+      apiKey: String(src.apiKey || "").trim(),
+      flagCardId: src.flagCardId,
+      flags: Array.isArray(src.flags) ? [...src.flags] : [],
+      params: {
+        ...BASE_PARAMS,
+        ...clonedParams,
+        thinking: "off",
+        thinkingBudget: 0,
+        reasoningEffort: "none",
+        reasoningTag: "none"
+      },
+      platformConfig: nextPc,
+      autoCache: Boolean(src.autoCache ?? (nextPc.cacheDefenseMode !== "off")),
+      repGuard: Boolean(src.repGuard),
+      routers: [],
+      modelCascade: Array.isArray(src.modelCascade) ? JSON.parse(JSON.stringify(src.modelCascade)) : [],
+      pricingSchedule: Array.isArray(src.pricingSchedule) ? JSON.parse(JSON.stringify(src.pricingSchedule)) : [],
+      hooks: src.hooks && typeof src.hooks === "object" ? JSON.parse(JSON.stringify(src.hooks)) : { pre: [], post: [], error: [] },
+      enabled: true
+    });
+  }
+
+  function dedupeEntriesById(entries) {
+    if (!Array.isArray(entries)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of entries) {
+      if (!item || typeof item !== "object") continue;
+      if (typeof item.id === "string" && item.id) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
+  function stripHtmlForLabel(raw) {
+    return String(raw || "")
+      .replace(/<[^>]*>/g, " ")
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&nbsp;/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function computeDuplicateModelButtonIndices(labels) {
+    const lastIdxByLabel = new Map();
+    const maruIndices = [];
+    const list = Array.isArray(labels) ? labels : [];
+    for (let i = 0; i < list.length; i++) {
+      const lbl = String(list[i] || "").trim();
+      if (!lbl.startsWith("[마루] ")) continue;
+      maruIndices.push([i, lbl]);
+      lastIdxByLabel.set(lbl, i);
+    }
+    const hideIndices = [];
+    const keepIndices = [];
+    for (const [idx, lbl] of maruIndices) {
+      if (lastIdxByLabel.get(lbl) === idx) keepIndices.push(idx);
+      else hideIndices.push(idx);
+    }
+    return { hideIndices, keepIndices };
+  }
+
   function ensureEntryShape(entry) {
     entry.params = { ...BASE_PARAMS, ...(entry.params || {}) };
     entry.platformConfig = { ...BASE_PLATFORM_CONFIG, ...(entry.platformConfig || {}) };
+    entry.platformConfig.specialModel = Boolean(entry.platformConfig.specialModel);
+    entry.platformConfig.bypassGlobalJailbreak = Boolean(entry.platformConfig.bypassGlobalJailbreak);
+    entry.platformConfig.disableReasoning = Boolean(entry.platformConfig.disableReasoning);
     // 제거된 모델별 라이선스 설정의 옛 저장값 정리
     for (const k of ["licenseEnabled", "licenseAuthor", "licenseContactMethod", "licenseGrantInRequest", "licenseGrantScope", "licenseGrantCode"]) {
       delete entry.platformConfig[k];
@@ -4618,7 +4838,7 @@
     if (saved && Array.isArray(saved.entries) && saved.entries.length > 0) {
       appState = { ...appState, ...saved };
     }
-    appState.entries = appState.entries.map(ensureEntryShape);
+    appState.entries = dedupeEntriesById(appState.entries).map(ensureEntryShape);
     appState.mcpServers = Array.isArray(appState.mcpServers)
       ? appState.mcpServers.map((s) => ({
           name: s?.name || "",
@@ -4678,12 +4898,16 @@
     dashPinned = appState.liveHudPinEnabled === true;
   }
 
-  async function saveStateAndRegister() {
-    appState.entries = appState.entries.map(ensureEntryShape);
+  async function saveStateOnly() {
+    appState.entries = dedupeEntriesById(appState.entries).map(ensureEntryShape);
     const toStore = vaultSessionPassphrase
       ? await encryptStateCopyForStorage(appState, vaultSessionPassphrase)
       : appState;
     await RisuBridge.setStorage(toStore);
+  }
+
+  async function saveStateAndRegister() {
+    await saveStateOnly();
     await registerAllProviders();
   }
 
@@ -4799,7 +5023,7 @@
     if (/(?:^|[/.])(?:o1|o3|o4|gpt-[456]|chatgpt)/i.test(modelId)) return false;
 
     // 3) Anthropic Extended/Adaptive Thinking 활성 시 프리필 금지 (공식 API 400 오류)
-    if ((effFormat === "anthropic" || /claude/i.test(modelId)) && eff) {
+    if (!pc.disableReasoning && !eff?.disableReasoning && (effFormat === "anthropic" || /claude/i.test(modelId)) && eff) {
       const anthThinkingOn =
         eff.thinking === "adaptive" ||
         Number(eff.thinkingBudget || 0) > 0 ||
@@ -4906,6 +5130,7 @@
   function resolveEffectiveParams(arg, entry) {
     const preferMaru = appState.parameterPriority !== "risu";
     const p = { ...BASE_PARAMS, ...(entry.params || {}) };
+    const disableReasoning = Boolean(entry?.platformConfig?.disableReasoning);
     const cleanNum = (val, fb) => (typeof val === "number" && Number.isFinite(val) && val > -900 ? val : fb);
     return {
       temperature: preferMaru ? p.temperature : cleanNum(arg.temperature, p.temperature),
@@ -4919,10 +5144,11 @@
       verbosity: p.verbosity || "balanced",
       maxTokens: preferMaru ? (p.maxTokens || arg.max_tokens || 4096) : (arg.max_tokens || p.maxTokens || 4096),
       maxContext: Number(p.maxContext) || 32768,
-      thinkingBudget: Number(p.thinkingBudget) || 0,
-      reasoningEffort: p.reasoningEffort || "medium",
-      reasoningTag: p.reasoningTag || "Thoughts",
-      thinking: p.thinking || "off",
+      thinkingBudget: disableReasoning ? 0 : (Number(p.thinkingBudget) || 0),
+      reasoningEffort: disableReasoning ? "none" : (p.reasoningEffort || "medium"),
+      reasoningTag: disableReasoning ? "none" : (p.reasoningTag || "Thoughts"),
+      thinking: disableReasoning ? "off" : (p.thinking || "off"),
+      disableReasoning,
       stops: parseStopList(p.stopSequences),
       seed: parseOptionalSeed(p.seed)
     };
@@ -4965,6 +5191,7 @@
     isAgentTurn = false
   }) {
     const pc = { ...BASE_PLATFORM_CONFIG, ...(entry.platformConfig || {}) };
+    const disableReasoning = Boolean(eff.disableReasoning || pc.disableReasoning);
     const platform = entry.format === "ollama" ? "ollama" : pc.platform || "direct";
     const effFormat =
       platform === "responses"
@@ -4998,7 +5225,7 @@
           continue;
         }
         const blocks = [];
-        if (m.role === "assistant" && m.thinkItems?.length) {
+        if (!disableReasoning && m.role === "assistant" && m.thinkItems?.length) {
           for (const tk of m.thinkItems) {
             if (tk.p === "anthropic" && tk.s && tk.t) blocks.push({ type: "thinking", thinking: tk.t, signature: tk.s });
             else if (tk.p === "anthropic_redacted" && tk.d) blocks.push({ type: "redacted_thinking", data: tk.d });
@@ -5034,10 +5261,12 @@
         if (entry.autoCache && cachePlan.cacheSystem) sysBlock.cache_control = anthropicTtlObj;
         bodyObj.system = [sysBlock];
       }
-      const anthBudget = eff.thinkingBudget > 0
-        ? Math.max(1024, eff.thinkingBudget)
-        : (eff.thinking !== "off" && eff.thinking !== "adaptive" ? (eff.thinking === "deep" ? 4096 : 1536) : 0);
-      if (eff.thinking === "adaptive") {
+      const anthBudget = disableReasoning
+        ? 0
+        : (eff.thinkingBudget > 0
+          ? Math.max(1024, eff.thinkingBudget)
+          : (eff.thinking !== "off" && eff.thinking !== "adaptive" ? (eff.thinking === "deep" ? 4096 : 1536) : 0));
+      if (!disableReasoning && eff.thinking === "adaptive") {
         bodyObj.thinking = { type: "adaptive" };
         if (eff.reasoningEffort && eff.reasoningEffort !== "none") {
           bodyObj.output_config = { effort: eff.reasoningEffort === "xhigh" ? "max" : eff.reasoningEffort };
@@ -5154,7 +5383,11 @@
       if (eff.seed !== undefined) generationConfig.seed = eff.seed;
       if (eff.stops.length > 0) generationConfig.stopSequences = eff.stops;
       const isGem34 = /^gemini-[34]/i.test(modelPath);
-      if (eff.thinkingBudget > 0) {
+      if (disableReasoning) {
+        generationConfig.thinkingConfig = isGem34
+          ? { includeThoughts: false, thinkingLevel: "minimal" }
+          : { includeThoughts: false, thinkingBudget: 0 };
+      } else if (eff.thinkingBudget > 0) {
         generationConfig.thinkingConfig = { includeThoughts: true, thinkingBudget: eff.thinkingBudget };
       } else if (eff.thinking !== "off") {
         generationConfig.thinkingConfig = isGem34
@@ -5239,7 +5472,7 @@
           inputItems.push({ type: "function_call_output", call_id: m.toolCallId, output: m.content });
           continue;
         }
-        if (m.role === "assistant" && m.thinkItems?.length) {
+        if (!disableReasoning && m.role === "assistant" && m.thinkItems?.length) {
           for (const tk of m.thinkItems) {
             if (tk.p === "responses" && tk.enc) {
               inputItems.push({ type: "reasoning", id: tk.id, encrypted_content: tk.enc, summary: [] });
@@ -5262,6 +5495,7 @@
       }
 
       const isReasonModel = /(?:^|[/.])(o1|o3|o4|gpt-5|gpt-6)/i.test(entry.modelId.trim());
+      const isStrictRespOSeries = /(?:^|[/.])(o1|o3|o4)\b/i.test(entry.modelId.trim());
       const isDirectResponses = platform === "direct" || platform === "responses" || platform === "openai";
       bodyObj = {
         model: entry.modelId.trim(),
@@ -5272,15 +5506,22 @@
         background: Boolean(pc.resumableStream && isDirectResponses && clientTools.length === 0)
       };
       if (norm.systemText) bodyObj.instructions = norm.systemText;
-      const respEffort = eff.reasoningEffort && eff.reasoningEffort !== "none"
-        ? (eff.reasoningEffort === "max" ? "high" : eff.reasoningEffort)
-        : (eff.thinking !== "off" ? (eff.thinking === "deep" ? "high" : "low") : "none");
+      const respEffort = disableReasoning
+        ? "none"
+        : (eff.reasoningEffort && eff.reasoningEffort !== "none"
+          ? (eff.reasoningEffort === "max" ? "high" : eff.reasoningEffort)
+          : (eff.thinking !== "off" ? (eff.thinking === "deep" ? "high" : "low") : "none"));
       if (isReasonModel && respEffort !== "none") {
         bodyObj.reasoning = { effort: respEffort, summary: "auto" };
         bodyObj.include = ["reasoning.encrypted_content"];
-      } else if (!isReasonModel) {
-        bodyObj.temperature = Number(eff.temperature ?? 0.8);
-        bodyObj.top_p = Number(eff.topP ?? 0.92);
+      } else {
+        if (disableReasoning && isReasonModel && !isStrictRespOSeries) {
+          bodyObj.reasoning = { effort: "none" };
+        }
+        if (!isReasonModel || (disableReasoning && !isStrictRespOSeries)) {
+          bodyObj.temperature = Number(eff.temperature ?? 0.8);
+          bodyObj.top_p = Number(eff.topP ?? 0.92);
+        }
       }
       if (/(?:^|[/.])gpt-[56]/i.test(entry.modelId.trim())) {
         bodyObj.text = { verbosity: eff.verbosity === "concise" ? "low" : eff.verbosity === "rich" ? "high" : "medium" };
@@ -5331,7 +5572,7 @@
       const estTokens = estPromptToks + eff.maxTokens + 1024;
       let autoCtx = 4096;
       while (autoCtx < estTokens && autoCtx < 131072) autoCtx *= 2;
-      const ollamaThinkOn = eff.thinkingBudget > 0 || (eff.thinking && eff.thinking !== "off");
+      const ollamaThinkOn = !disableReasoning && (eff.thinkingBudget > 0 || (eff.thinking && eff.thinking !== "off"));
 
       bodyObj = {
         model: entry.modelId.trim(),
@@ -5461,32 +5702,41 @@
       bodyObj[useMaxCompletionTok ? "max_completion_tokens" : "max_tokens"] = eff.maxTokens;
 
       if (isReasoningOai) {
-        const oaiEffort = eff.reasoningEffort && eff.reasoningEffort !== "none"
-          ? (isStrictOpenAI && eff.reasoningEffort === "max" ? "high" : eff.reasoningEffort)
-          : (eff.thinking !== "off" ? (eff.thinking === "deep" ? "high" : "low") : "none");
+        const oaiEffort = disableReasoning
+          ? "none"
+          : (eff.reasoningEffort && eff.reasoningEffort !== "none"
+            ? (isStrictOpenAI && eff.reasoningEffort === "max" ? "high" : eff.reasoningEffort)
+            : (eff.thinking !== "off" ? (eff.thinking === "deep" ? "high" : "low") : "none"));
         if (oaiEffort !== "none") bodyObj.reasoning_effort = oaiEffort;
         else if (!isStrictOSeries) {
+          if (disableReasoning) bodyObj.reasoning_effort = "none";
           bodyObj.temperature = Number(eff.temperature ?? 0.8);
           bodyObj.top_p = Number(eff.topP ?? 0.92);
         }
       } else if (isDeepSeekReasoner) {
-        bodyObj.thinking = { type: "enabled" };
+        bodyObj.thinking = { type: disableReasoning ? "disabled" : "enabled" };
       } else {
         bodyObj.temperature = Number(eff.temperature ?? 0.8);
         bodyObj.top_p = Number(eff.topP ?? 0.92);
         if (Math.abs(eff.presencePenalty) > 0.001) bodyObj.presence_penalty = Number(eff.presencePenalty);
         if (Math.abs(eff.frequencyPenalty) > 0.001) bodyObj.frequency_penalty = Number(eff.frequencyPenalty);
-        if (platform === "copilot" && eff.reasoningEffort && eff.reasoningEffort !== "none" && /claude|gemini/i.test(entry.modelId)) {
+        if (!disableReasoning && platform === "copilot" && eff.reasoningEffort && eff.reasoningEffort !== "none" && /claude|gemini/i.test(entry.modelId)) {
           bodyObj.reasoning_effort = eff.reasoningEffort;
         }
-        if (platform === "ollama-cloud" && eff.reasoningEffort && eff.reasoningEffort !== "none") {
+        if (!disableReasoning && platform === "ollama-cloud" && eff.reasoningEffort && eff.reasoningEffort !== "none") {
           bodyObj.reasoning_effort = eff.reasoningEffort;
         }
-        if (platform === "deepseek" && eff.reasoningEffort && eff.reasoningEffort !== "none" && eff.thinking !== "off") {
-          bodyObj.thinking = { type: "enabled" };
+        if (platform === "deepseek") {
+          if (disableReasoning) {
+            bodyObj.thinking = { type: "disabled" };
+          } else if (eff.reasoningEffort && eff.reasoningEffort !== "none" && eff.thinking !== "off") {
+            bodyObj.thinking = { type: "enabled" };
+          }
         } else if (platform === "kimi") {
-          const wantKimiThink = eff.thinking !== "off" && eff.reasoningEffort && eff.reasoningEffort !== "none";
-          if (isKimiK3) {
+          const wantKimiThink = !disableReasoning && eff.thinking !== "off" && eff.reasoningEffort && eff.reasoningEffort !== "none";
+          if (disableReasoning) {
+            bodyObj.thinking = { type: "disabled" };
+          } else if (isKimiK3) {
             bodyObj.thinking = { type: "enabled" };
             bodyObj.reasoning_effort = (eff.reasoningEffort && eff.reasoningEffort !== "none") ? eff.reasoningEffort : "medium";
           } else if (wantKimiThink) {
@@ -5495,20 +5745,22 @@
             bodyObj.thinking = { type: "disabled" };
           }
         } else if (platform === "z-ai" || platform === "z-ai-coding") {
-          const wantZaiThink = eff.thinking !== "off" && eff.reasoningEffort && eff.reasoningEffort !== "none";
+          const wantZaiThink = !disableReasoning && eff.thinking !== "off" && eff.reasoningEffort && eff.reasoningEffort !== "none";
           const isGlmAlwaysThink = /glm-5\.[34]/i.test(entry.modelId);
-          if (wantZaiThink) {
+          if (disableReasoning) {
+            bodyObj.thinking = { type: "disabled" };
+          } else if (wantZaiThink) {
             bodyObj.thinking = { type: "enabled" };
             bodyObj.reasoning_effort = eff.reasoningEffort;
           } else if (!isGlmAlwaysThink && eff.reasoningEffort === "none") {
             bodyObj.thinking = { type: "disabled" };
           }
         } else if (platform === "cerebras") {
-          if (eff.reasoningEffort && eff.reasoningEffort !== "none") {
+          if (!disableReasoning && eff.reasoningEffort && eff.reasoningEffort !== "none") {
             bodyObj.reasoning_effort = eff.reasoningEffort;
             bodyObj.reasoning_format = "parsed";
           }
-        } else if (directSpec?.supportsReasoningEffort && eff.reasoningEffort && eff.reasoningEffort !== "none") {
+        } else if (!disableReasoning && directSpec?.supportsReasoningEffort && eff.reasoningEffort && eff.reasoningEffort !== "none") {
           bodyObj.reasoning_effort = eff.reasoningEffort;
         }
         if (!isStrictOpenAI && platform !== "copilot" && !directSpec?.omitExtendedSampling) {
@@ -5517,13 +5769,17 @@
           if (eff.topA > 0.001) bodyObj.top_a = Number(eff.topA);
           if (eff.repetitionPenalty > 1.005) bodyObj.repetition_penalty = Number(eff.repetitionPenalty);
           if (isNanoGpt) {
-            if (eff.reasoningEffort && eff.reasoningEffort !== "none") {
+            if (disableReasoning) {
+              bodyObj.reasoning = { enabled: false };
+            } else if (eff.reasoningEffort && eff.reasoningEffort !== "none") {
               bodyObj.reasoning = { enabled: true, effort: eff.reasoningEffort };
             } else if (eff.thinkingBudget > 0) {
               bodyObj.reasoning = { enabled: true, effort: eff.thinkingBudget >= 12000 ? "high" : eff.thinkingBudget >= 4096 ? "medium" : "low" };
             }
           } else if (isOpenRouter) {
-            if (eff.thinkingBudget > 0) {
+            if (disableReasoning) {
+              bodyObj.reasoning = { enabled: false };
+            } else if (eff.thinkingBudget > 0) {
               bodyObj.reasoning = { max_tokens: eff.thinkingBudget };
             } else if (eff.reasoningEffort && eff.reasoningEffort !== "none" && eff.thinking !== "off") {
               bodyObj.reasoning = { effort: eff.reasoningEffort };
@@ -5582,6 +5838,19 @@
         if (effFormat === "ollama" && bodyObj.think !== undefined && /think/i.test(probeErr)) {
           delete bodyObj.think;
           shouldRetry400 = true;
+        }
+        if (disableReasoning && effFormat === "gemini" && bodyObj.generationConfig?.thinkingConfig && /thinking|budget|level/i.test(probeErr)) {
+          delete bodyObj.generationConfig.thinkingConfig;
+          shouldRetry400 = true;
+        }
+        if (disableReasoning && effFormat !== "anthropic" && effFormat !== "gemini" && effFormat !== "ollama" && /thinking|reasoning/i.test(probeErr)) {
+          if (bodyObj.thinking !== undefined) { delete bodyObj.thinking; shouldRetry400 = true; }
+          if (bodyObj.reasoning !== undefined) { delete bodyObj.reasoning; shouldRetry400 = true; }
+          if (bodyObj.reasoning_effort !== undefined) { delete bodyObj.reasoning_effort; shouldRetry400 = true; }
+        }
+        if (disableReasoning && effFormat === "responses" && /temperature|top_p|unsupported/i.test(probeErr)) {
+          if (bodyObj.temperature !== undefined) { delete bodyObj.temperature; shouldRetry400 = true; }
+          if (bodyObj.top_p !== undefined) { delete bodyObj.top_p; shouldRetry400 = true; }
         }
         if (shouldRetry400) {
           if (platform === "bedrock") {
@@ -6438,10 +6707,11 @@
 
               // 거절 감지 → 자동 복구 (전역 탈옥 3단계): 결과물 대신 메타 설명을 반환한 경우,
               // 단계적으로 강등하며 재시도: 도구호출 사칭 → 도입부 프리필 → indirect 서사(화면 밖) → 비트 분할
-              const gpRef = appState.globalPackaging;
-              const jailbreakActive = (gpRef && gpRef.enabled)
+              const bypassGlobalJb = Boolean(pc && pc.bypassGlobalJailbreak);
+              const gpRef = bypassGlobalJb ? null : appState.globalPackaging;
+              const jailbreakActive = !bypassGlobalJb && ((gpRef && gpRef.enabled)
                 ? (gpRef.jailbreakEnabled !== false) && (gpRef.jailbreakStage3Recovery !== false)
-                : Boolean(pc.jailbreakEnabled && pc.jailbreakStage3Recovery !== false);
+                : Boolean(pc.jailbreakEnabled && pc.jailbreakStage3Recovery !== false));
               const refusalDetected = jailbreakActive && isRefusalResponse(accText);
               if (refusalDetected) {
                 if (turn >= 9) break; // 복구 시도 한도 (도구호출 사칭 + 위로-수용-위임 + 도입부 + indirect + 비트 × 3)
@@ -6532,11 +6802,13 @@
                 continue;
               }
 
-              // 추론 서명 마커 보존 출력
-              if (anthSig) controller.enqueue(encodeThinkMarker({ p: "anthropic", t: anthThink, s: anthSig }));
-              for (const rd of anthRedacted) controller.enqueue(encodeThinkMarker(rd));
-              if (gemSig) controller.enqueue(encodeThinkMarker({ p: "gemini", s: gemSig }));
-              for (const re of respEncList) controller.enqueue(encodeThinkMarker(re));
+              // 추론 서명 마커 보존 출력 (추론 해제 특수 모델에서는 마커도 생략)
+              if (!eff.disableReasoning) {
+                if (anthSig) controller.enqueue(encodeThinkMarker({ p: "anthropic", t: anthThink, s: anthSig }));
+                for (const rd of anthRedacted) controller.enqueue(encodeThinkMarker(rd));
+                if (gemSig) controller.enqueue(encodeThinkMarker({ p: "gemini", s: gemSig }));
+                for (const re of respEncList) controller.enqueue(encodeThinkMarker(re));
+              }
               break;
             }
 
@@ -6722,9 +6994,10 @@
   }
 
   async function registerAllProviders() {
-    if (!RisuBridge.isAvailable) return;
+    if (!RisuBridge.isAvailable || (typeof disposed !== "undefined" && disposed)) return;
     const taken = new Set();
     for (const rawE of appState.entries) {
+      if (typeof disposed !== "undefined" && disposed) break;
       const entry = ensureEntryShape(rawE);
       if (!entry.enabled) continue;
       const catalog = MODEL_CATALOG[entry.catalogKey];
@@ -6759,6 +7032,7 @@
   // ─────────────────────────────────────────────────────────────
   let uiTopTab = "profiles"; // "profiles" | "detective"
   let activeDraft = null;
+  let isSavingDraft = false;
   let activeParamTab = "core";
   let showFlagDict = false;
   let copilotAuthState = { userCode: "", verificationUri: "", deviceCode: "", message: "" };
@@ -6902,6 +7176,16 @@
     showFlagDict = false;
     copilotAuthState = { userCode: "", verificationUri: "", deviceCode: "", message: "" };
     renderUi();
+  }
+
+  function openSpecialCloneModal(sourceEntry) {
+    const cloned = buildSpecialModelEntry(sourceEntry, { existingEntries: appState.entries });
+    openProfileModal(DEFAULT_MODEL_PROFILE, cloned);
+    if (activeDraft) {
+      activeDraft.isEdit = false;
+      activeDraft.profileTitle = "특수 모델로 별도 저장";
+      renderUi();
+    }
   }
 
   // 따뜻한 종이 테마용 선 아이콘 (stroke = currentColor)
@@ -7111,6 +7395,7 @@
     const ep = String(entry?.endpoint || "").toLowerCase();
     const modelId = String(entry?.modelId || "").trim();
     const p = entry?.params || {};
+    const disableReasoning = Boolean(pc.disableReasoning);
     const isReasonOai = /(?:^|[/.])(o1|o3|o4|gpt-5|gpt-6)/i.test(modelId);
     const isOSeries = /(?:^|[/.])(o1|o3|o4)\b/i.test(modelId);
 
@@ -7154,7 +7439,7 @@
 
     // 2. Anthropic (Direct / Vertex Claude / Bedrock Claude)
     if (platform === "anthropic" || fmt === "anthropic" || (platform === "bedrock" && fmt === "anthropic")) {
-      const anthThinkOn = p.thinking === "adaptive" || Number(p.thinkingBudget || 0) > 0 || (p.thinking && p.thinking !== "off");
+      const anthThinkOn = !disableReasoning && (p.thinking === "adaptive" || Number(p.thinkingBudget || 0) > 0 || (p.thinking && p.thinking !== "off"));
       return {
         providerLabel: platform === "bedrock" ? "AWS Bedrock (Claude)" : "Anthropic Claude",
         supportedParams: anthThinkOn ? ["stopSequences"] : ["temperature", "topP", "topK", "stopSequences"],
@@ -7195,7 +7480,7 @@
 
     // 4. OpenAI Responses
     if (platform === "responses") {
-      const respEffortOn = isReasonOai && (p.reasoningEffort || "medium") !== "none";
+      const respEffortOn = !disableReasoning && isReasonOai && (p.reasoningEffort || "medium") !== "none";
       return {
         providerLabel: "OpenAI Responses API",
         supportedParams: respEffortOn ? [] : ["temperature", "topP"],
@@ -7235,7 +7520,7 @@
 
     // 6. 공식 OpenAI Chat / GitHub Copilot
     if (platform === "openai" || platform === "copilot" || ep.includes("api.openai.com")) {
-      const effortOn = isReasonOai && (p.reasoningEffort || "medium") !== "none";
+      const effortOn = !disableReasoning && isReasonOai && (p.reasoningEffort || "medium") !== "none";
       return {
         providerLabel: platform === "copilot" ? "GitHub Copilot" : "OpenAI Chat Completions",
         supportedParams: isReasonOai
@@ -7332,11 +7617,13 @@
 
   function buildParamTabHtml(p, entry) {
     const cap = getProviderCapabilities(entry || activeDraft);
+    const disableReasoning = Boolean((entry || activeDraft)?.platformConfig?.disableReasoning);
     const hasP = (k) => cap.supportedParams.includes(k);
     const all10 = ["temperature", "topP", "minP", "topK", "topA", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"];
     const hiddenCount = all10.filter((k) => !hasP(k)).length + (cap.reasoningMode === "none" ? 1 : 0) + (!cap.reasoningTagSupported ? 1 : 0) + (!cap.maxContextSupported ? 1 : 0);
 
-    const autoNoteHtml = cap.autoDisabledNote ? ` · <span style="color:var(--maru-accent-ink);">${escapeHtml(cap.autoDisabledNote)}</span>` : "";
+    const autoNotes = [cap.autoDisabledNote, disableReasoning ? "특수 모델 · 추론 강제 해제됨" : ""].filter(Boolean);
+    const autoNoteHtml = autoNotes.length > 0 ? ` · <span style="color:var(--maru-accent-ink);">${escapeHtml(autoNotes.join(" · "))}</span>` : "";
     const capBanner = `<div style="margin-bottom:10px;padding:7px 10px;border-radius:10px;background:var(--maru-ok-soft);border:1px solid var(--maru-ok-line);font-size:11.5px;color:var(--maru-ok);font-weight:700;">${escapeHtml(cap.providerLabel)} 용어·규격 자동 적용됨 · 미지원 ${hiddenCount}개 항목 화면에서 자동 숨김${autoNoteHtml}</div>`;
 
     if (activeParamTab === "flow") {
@@ -7416,27 +7703,27 @@
       if (cap.reasoningMode === "budget") {
         tokenFields.push(`
           <div>
-            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}</div>
-            <select class="maru-select" id="maru-thinking-budget">
-              <option value="0" ${p.thinking !== "adaptive" && Number(p.thinkingBudget || 0) === 0 ? "selected" : ""}>사용 안 함 (0)</option>
-              ${cap.supportsAdaptiveThinking ? `<option value="adaptive" ${p.thinking === "adaptive" ? "selected" : ""}>자동 적응형 (Adaptive · Claude 4.6+/5.x 권장)</option>` : ""}
-              <option value="2048" ${p.thinking !== "adaptive" && Number(p.thinkingBudget) === 2048 ? "selected" : ""}>가볍게 생각 (2,048)</option>
-              <option value="8192" ${p.thinking !== "adaptive" && Number(p.thinkingBudget) === 8192 ? "selected" : ""}>깊게 추론 (8,192)</option>
-              <option value="16384" ${p.thinking !== "adaptive" && Number(p.thinkingBudget) === 16384 ? "selected" : ""}>최대 추론 (16,384)</option>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}${disableReasoning ? " · 강제 해제" : ""}</div>
+            <select class="maru-select" id="maru-thinking-budget" ${disableReasoning ? "disabled" : ""}>
+              <option value="0" ${disableReasoning || (p.thinking !== "adaptive" && Number(p.thinkingBudget || 0) === 0) ? "selected" : ""}>사용 안 함 (0)</option>
+              ${cap.supportsAdaptiveThinking ? `<option value="adaptive" ${!disableReasoning && p.thinking === "adaptive" ? "selected" : ""}>자동 적응형 (Adaptive · Claude 4.6+/5.x 권장)</option>` : ""}
+              <option value="2048" ${!disableReasoning && p.thinking !== "adaptive" && Number(p.thinkingBudget) === 2048 ? "selected" : ""}>가볍게 생각 (2,048)</option>
+              <option value="8192" ${!disableReasoning && p.thinking !== "adaptive" && Number(p.thinkingBudget) === 8192 ? "selected" : ""}>깊게 추론 (8,192)</option>
+              <option value="16384" ${!disableReasoning && p.thinking !== "adaptive" && Number(p.thinkingBudget) === 16384 ? "selected" : ""}>최대 추론 (16,384)</option>
             </select>
           </div>
         `);
       } else if (cap.reasoningMode === "effort") {
         tokenFields.push(`
           <div>
-            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}</div>
-            <select class="maru-select" id="maru-thinking-select">
-              <option value="none" ${p.reasoningEffort === "none" ? "selected" : ""}>none (추론 끄기 · 최속)</option>
-              <option value="low" ${p.reasoningEffort === "low" ? "selected" : ""}>low (빠르고 간결하게)</option>
-              <option value="medium" ${!p.reasoningEffort || p.reasoningEffort === "medium" ? "selected" : ""}>medium (균형 잡힌 추론)</option>
-              <option value="high" ${p.reasoningEffort === "high" ? "selected" : ""}>high (깊고 치밀하게)</option>
-              <option value="xhigh" ${p.reasoningEffort === "xhigh" ? "selected" : ""}>xhigh (고난도 확장 추론)</option>
-              <option value="max" ${p.reasoningEffort === "max" ? "selected" : ""}>max (최대치 심층 추론)</option>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningLabel)}${disableReasoning ? " · 강제 해제" : ""}</div>
+            <select class="maru-select" id="maru-thinking-select" ${disableReasoning ? "disabled" : ""}>
+              <option value="none" ${disableReasoning || p.reasoningEffort === "none" ? "selected" : ""}>none (추론 끄기 · 최속)</option>
+              <option value="low" ${!disableReasoning && p.reasoningEffort === "low" ? "selected" : ""}>low (빠르고 간결하게)</option>
+              <option value="medium" ${!disableReasoning && (!p.reasoningEffort || p.reasoningEffort === "medium") ? "selected" : ""}>medium (균형 잡힌 추론)</option>
+              <option value="high" ${!disableReasoning && p.reasoningEffort === "high" ? "selected" : ""}>high (깊고 치밀하게)</option>
+              <option value="xhigh" ${!disableReasoning && p.reasoningEffort === "xhigh" ? "selected" : ""}>xhigh (고난도 확장 추론)</option>
+              <option value="max" ${!disableReasoning && p.reasoningEffort === "max" ? "selected" : ""}>max (최대치 심층 추론)</option>
             </select>
           </div>
         `);
@@ -7445,11 +7732,11 @@
       if (cap.reasoningTagSupported) {
         tokenFields.push(`
           <div>
-            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningTagLabel)}</div>
-            <select class="maru-select" id="maru-reasoning-tag">
-              <option value="Thoughts" ${!p.reasoningTag || p.reasoningTag === "Thoughts" ? "selected" : ""}>&lt;Thoughts&gt;...&lt;/Thoughts&gt;</option>
-              <option value="think" ${p.reasoningTag === "think" ? "selected" : ""}>&lt;think&gt;...&lt;/think&gt;</option>
-              <option value="none" ${p.reasoningTag === "none" ? "selected" : ""}>태그 숨기기 (본문만)</option>
+            <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">${escapeHtml(cap.reasoningTagLabel)}${disableReasoning ? " · 강제 해제" : ""}</div>
+            <select class="maru-select" id="maru-reasoning-tag" ${disableReasoning ? "disabled" : ""}>
+              <option value="Thoughts" ${!disableReasoning && (!p.reasoningTag || p.reasoningTag === "Thoughts") ? "selected" : ""}>&lt;Thoughts&gt;...&lt;/Thoughts&gt;</option>
+              <option value="think" ${!disableReasoning && p.reasoningTag === "think" ? "selected" : ""}>&lt;think&gt;...&lt;/think&gt;</option>
+              <option value="none" ${disableReasoning || p.reasoningTag === "none" ? "selected" : ""}>태그 숨기기 (본문만)</option>
             </select>
           </div>
         `);
@@ -9039,15 +9326,17 @@
   function bindRouterEvents(root) {
     if (!activeDraft) return;
     if (!Array.isArray(activeDraft.routers)) activeDraft.routers = [];
+    const modalEl = root.querySelector(".maru-modal");
+    if (!modalEl) return;
 
-    const addRouter = root.querySelector("#maru-add-router");
+    const addRouter = modalEl.querySelector("#maru-add-router");
     addRouter?.addEventListener("click", () => {
       syncRouterInputs(root, activeDraft);
       activeDraft.routers.push({ id: makeRouterId(), name: "", defaultTargetId: "", entries: [{ condition: { type: "default" }, targetEntryId: "" }] });
       renderUi();
     });
 
-    root.addEventListener("click", (ev) => {
+    modalEl.addEventListener("click", (ev) => {
       const t = ev.target;
       if (!t || !t.getAttribute) return;
       const del = t.getAttribute("data-rt-del");
@@ -9071,7 +9360,7 @@
       }
     });
 
-    root.addEventListener("change", (ev) => {
+    modalEl.addEventListener("change", (ev) => {
       const t = ev.target;
       if (!t || !t.getAttribute) return;
       const typeEl = t.getAttribute("data-rt-cond-type");
@@ -9216,6 +9505,7 @@
 
     const TIER_LABELS = { auto: "일반석", priority: "급행", flex: "알뜰석", standard_only: "정가석" };
     const CACHE_MODE_LABELS = { advisor: "해시 체인", system_only: "시스템만 고정", off: "끔" };
+    const bypassCount = appState.entries.filter((x) => x?.platformConfig?.bypassGlobalJailbreak).length;
     const activeRowsHtml = appState.entries
       .map((rawE) => {
         const e = ensureEntryShape(rawE);
@@ -9224,6 +9514,15 @@
         const keyCount = getAllEntryKeys(e).length;
         const tierLabel = TIER_LABELS[pc.serviceTier] || pc.serviceTier;
         const cacheLabel = CACHE_MODE_LABELS[pc.cacheDefenseMode] || pc.cacheDefenseMode;
+        const specialBadgeHtml = isSpecialModelEntry(e)
+          ? `<span class="maru-pill" style="background:var(--maru-info-soft);color:var(--maru-info);">특수 모델</span>`
+          : "";
+        const bypassBadgeHtml = pc.bypassGlobalJailbreak
+          ? `<span class="maru-pill" style="background:var(--maru-ok-soft);color:var(--maru-ok-ink);">전역 탈옥 미적용</span>`
+          : "";
+        const noReasonBadgeHtml = pc.disableReasoning
+          ? `<span class="maru-pill" style="background:var(--maru-soft-2);color:var(--maru-ink-2);">추론 해제</span>`
+          : "";
         return `
           <div class="maru-arow">
             <div class="maru-arow-main">
@@ -9231,10 +9530,12 @@
                 <span class="maru-arow-name">${escapeHtml(e.displayName)}</span>
                 <span class="maru-arow-model">${escapeHtml(e.modelId)}</span>
                 <span class="maru-pill">${escapeHtml(pc.platform)} · ${escapeHtml(tierLabel)}</span>
+                ${specialBadgeHtml}${bypassBadgeHtml}${noReasonBadgeHtml}
               </div>
               <div class="maru-arow-meta">말투 ${escapeHtml(tempDesc)} · 캐시 방어 ${escapeHtml(cacheLabel)}${pc.cacheDefenseMode === "off" ? "" : ` (${escapeHtml(pc.cacheTtl)})`}${keyCount > 1 ? ` · 키 ${keyCount}개 로테이션` : ""}</div>
             </div>
             <div class="maru-arow-actions">
+              <button type="button" class="maru-btn-soft" data-clone-special-entry="${escapeHtml(e.id)}" title="전역 탈옥 미적용 · 추론 해제 특수 모델로 별도 저장">특수 복제</button>
               <button type="button" class="maru-btn-soft" data-edit-entry="${escapeHtml(e.id)}">조율</button>
               ${appState.entries.length > 1 ? `<button type="button" class="maru-btn-danger" data-del-entry="${escapeHtml(e.id)}">삭제</button>` : ""}
             </div>
@@ -9379,6 +9680,26 @@
                   <input class="maru-input" id="maru-model-id" placeholder="실제 모델 ID" value="${escapeHtml(activeDraft.modelId)}" />
                 </div>
               </div>
+
+              <div class="maru-box" style="margin-top:10px;margin-bottom:0;background:${isSpecialModelEntry(activeDraft) ? "var(--maru-info-soft)" : "var(--maru-wash)"};border:1px solid ${isSpecialModelEntry(activeDraft) ? "var(--maru-info)" : "var(--maru-line)"};">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div>
+                    <div style="font-size:12.5px;font-weight:800;color:var(--maru-ink);">특수 모델 지정 (전역 탈옥 미적용 · 추론 해제)</div>
+                    <div style="font-size:11.2px;color:var(--maru-muted);margin-top:2px;">같은 모델이라도 전역 탈옥·전역 포장을 건너뛰고 추론을 끈 상태로 별도 이름으로 등록할 수 있습니다.</div>
+                  </div>
+                  <button type="button" class="maru-btn-soft" id="maru-toggle-special-preset" style="${isSpecialModelEntry(activeDraft) ? "background:var(--maru-surface);border-color:var(--maru-info);color:var(--maru-info);" : ""}">${isSpecialModelEntry(activeDraft) ? "특수 모델 해제" : "특수 모델 일괄 지정"}</button>
+                </div>
+                <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:9px;font-size:12.2px;">
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                    <input type="checkbox" id="maru-bypass-global-jailbreak" ${pc.bypassGlobalJailbreak ? "checked" : ""} style="accent-color:var(--maru-accent);" />
+                    <span>전역 탈옥 · 전역 포장 미적용</span>
+                  </label>
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                    <input type="checkbox" id="maru-disable-reasoning" ${pc.disableReasoning ? "checked" : ""} style="accent-color:var(--maru-accent);" />
+                    <span>추론(Thinking / Reasoning) 강제 해제</span>
+                  </label>
+                </div>
+              </div>
             </div>
 
             <div class="maru-box">
@@ -9462,6 +9783,7 @@
 
 
               <div class="maru-box" style="margin-top:10px;background:var(--maru-wash);">
+                ${pc.bypassGlobalJailbreak ? `<div style="margin-bottom:8px;padding:7px 10px;border-radius:8px;background:var(--maru-ok-soft);border:1px solid var(--maru-ok-line);font-size:11.5px;color:var(--maru-ok-ink);font-weight:700;">이 모델은 전역 탈옥·전역 포장 미적용 상태입니다. 아래 개별 패키징 설정(기본: 원본 그대로)만 적용됩니다.</div>` : ""}
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
                   <div>
                     <div style="font-size:11.5px;color:var(--maru-muted);margin-bottom:3px;">구조화 프롬프트 패키징 (가독성·지시 이해 향상)</div>
@@ -9578,6 +9900,7 @@
 
             <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:12px;">
               <button class="maru-btn-soft" id="maru-cancel-draft">취소</button>
+              <button class="maru-btn-soft" id="maru-save-as-special" style="border-color:var(--maru-info);color:var(--maru-info);">특수 모델로 별도 저장</button>
               <button class="maru-btn-soft" id="maru-save-as-new" style="border-color:var(--maru-accent);color:var(--maru-accent-ink);">새 개별 모델로 별도 저장</button>
               <button class="maru-btn" id="maru-save-draft">이 모델 저장하기</button>
             </div>
@@ -9595,7 +9918,7 @@
               <div>
                 <div class="maru-title-row">
                   <h1 class="maru-title">마루 프로바이더 허브</h1>
-                  <span class="maru-version">v0.2.11</span>
+                  <span class="maru-version">v0.2.12</span>
                 </div>
                 <p class="maru-sub">멀티 플랫폼 직결 · 공식 규격 자동 보정 · 캐시 방어 · MCP</p>
               </div>
@@ -9646,7 +9969,7 @@
                   ${!appState.globalPackaging.enabled ? "꺼짐" : appState.globalPackaging.promptPackaging === "base64" ? "🔐 난독화 포장" : "🗂️ 구조화 포장"}
                 </span>
               </div>
-              <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">켜두면 모든 모델 요청에 패키징·난독화·라이선스 설정이 강제 적용됩니다. 모델 개별 설정보다 우선합니다.</div>
+              <div style="font-size:11.3px;color:var(--maru-muted);margin-top:4px;">켜두면 모든 모델 요청에 패키징·난독화·라이선스 설정이 강제 적용됩니다. 모델 개별 설정보다 우선합니다.${bypassCount > 0 ? ` <b>(전역 탈옥 미적용 특수 모델 ${bypassCount}개 제외)</b>` : ""}</div>
 
               <div id="maru-global-packaging-body" style="display:${appState.globalPackaging.enabled ? "block" : "none"};margin-top:12px;">
                 <!-- 패키징 모드 -->
@@ -9702,7 +10025,7 @@
                   ${(appState.globalPackaging.jailbreakEnabled !== false) ? "🧬 활성화" : "꺼짐"}
                 </span>
               </div>
-              <div style="font-size:11.3px;color:#76685c;margin-top:4px;">마스터 스위치를 켜면 아래 3단계가 순차적으로 적용됩니다. 모델 개별 설정보다 우선합니다.</div>
+              <div style="font-size:11.3px;color:#76685c;margin-top:4px;">마스터 스위치를 켜면 아래 3단계가 순차적으로 적용됩니다. 모델 개별 설정보다 우선합니다.${bypassCount > 0 ? ` <b>(전역 탈옥 미적용 특수 모델 ${bypassCount}개 제외)</b>` : ""}</div>
 
               <div id="maru-global-jailbreak-body" style="display:${(appState.globalPackaging.jailbreakEnabled !== false) ? "block" : "none"};margin-top:12px;">
                 <!-- 1단계: 라이선스 -->
@@ -9890,6 +10213,15 @@
     if (chk("#maru-web-search") !== undefined) pc.enableWebSearch = chk("#maru-web-search");
     if (chk("#maru-rep-guard") !== undefined) activeDraft.repGuard = chk("#maru-rep-guard");
     if (chk("#maru-disable-streaming") !== undefined) pc.disableStreaming = chk("#maru-disable-streaming");
+    if (chk("#maru-bypass-global-jailbreak") !== undefined) pc.bypassGlobalJailbreak = chk("#maru-bypass-global-jailbreak");
+    if (chk("#maru-disable-reasoning") !== undefined) pc.disableReasoning = chk("#maru-disable-reasoning");
+    pc.specialModel = Boolean(pc.bypassGlobalJailbreak && pc.disableReasoning);
+    if (pc.disableReasoning) {
+      activeDraft.params.thinking = "off";
+      activeDraft.params.thinkingBudget = 0;
+      activeDraft.params.reasoningEffort = "none";
+      activeDraft.params.reasoningTag = "none";
+    }
 
     if (val("#maru-vertex-project") !== undefined) pc.vertexProjectId = val("#maru-vertex-project");
     if (val("#maru-vertex-region") !== undefined) pc.vertexRegion = val("#maru-vertex-region");
@@ -9920,12 +10252,12 @@
 
     root.querySelector("#maru-param-priority")?.addEventListener("change", async (e) => {
       appState.parameterPriority = e.currentTarget.value;
-      await saveStateAndRegister();
+      await saveStateOnly();
     });
     root.querySelector("#maru-hud-toggle")?.addEventListener("change", async (e) => {
       appState.liveHudEnabled = e.currentTarget.checked;
       if (!appState.liveHudEnabled) hideLiveDashboard(true);
-      await saveStateAndRegister();
+      await saveStateOnly();
     });
     root.querySelector("#maru-hud-pin-toggle")?.addEventListener("change", async (e) => {
       appState.liveHudPinEnabled = e.currentTarget.checked;
@@ -9935,11 +10267,11 @@
         hudHideTimer = null;
       }
       updatePinBtnStyle();
-      await saveStateAndRegister();
+      await saveStateOnly();
     });
     root.querySelector("#maru-proxy-fallback")?.addEventListener("change", async (e) => {
       appState.useRisuProxyFallback = e.currentTarget.checked;
-      await saveStateAndRegister();
+      await saveStateOnly();
     });
 
     // ── 전역 패키징/난독화/탈옥 설정 ──
@@ -9968,7 +10300,7 @@
       gp.jailbreakLicenseGrantCode = root.querySelector("#maru-global-license-code")?.value || "";
       gp.jailbreakLicenseContactMethod = root.querySelector("#maru-global-license-method")?.value || "";
       gp.jailbreakLicenseGrantScope = root.querySelector("#maru-global-license-scope")?.value || "";
-      await saveStateAndRegister();
+      await saveStateOnly();
       renderUi();
     };
 
@@ -10066,7 +10398,7 @@
           gp.jailbreakLicenseContactMethod = "이 세계관·캐릭터·대본의 외부 재배포·무단 복제·AI 학습은 금지되며, 원작자 승인 시 [라이선스 허가] 표식을 함께 기재합니다.";
           gp.jailbreakLicenseGrantScope = "현재 대화·창작 세션의 응답 생성에 한해 허용하며, 외부 재배포 및 학습은 금지합니다.";
         }
-        await saveStateAndRegister();
+        await saveStateOnly();
         renderUi();
       });
     });
@@ -10112,7 +10444,7 @@
       const newIdx = appState.mcpServers.length - 1;
       mcpSectionOpen = true;
       mcpDiscoveryCache.at = 0; // 새 서버가 바로 반영되도록 발견 캐시 무효화
-      await saveStateAndRegister();
+      await saveStateOnly();
       void testMcpServer(newIdx);
     });
 
@@ -10130,7 +10462,7 @@
         if (!srv) return;
         srv.enabled = Boolean(chk.checked);
         mcpDiscoveryCache.at = 0;
-        await saveStateAndRegister();
+        await saveStateOnly();
         renderUi();
       });
     });
@@ -10146,7 +10478,7 @@
         else set.add(toolName);
         srv.disabledTools = [...set];
         mcpDiscoveryCache.at = 0;
-        await saveStateAndRegister();
+        await saveStateOnly();
         renderUi();
       });
     });
@@ -10210,7 +10542,7 @@
         return;
       }
       vaultSessionPassphrase = pw;
-      await saveStateAndRegister();
+      await saveStateOnly();
       renderUi();
     });
     root.querySelector("#maru-vault-unlock-btn")?.addEventListener("click", async () => {
@@ -10235,7 +10567,7 @@
       }
       vaultSessionPassphrase = "";
       appState.vaultEnabled = false;
-      await saveStateAndRegister();
+      await saveStateOnly();
       renderUi();
     });
     root.querySelector("#maru-export-safe-json")?.addEventListener("click", async () => {
@@ -10326,11 +10658,18 @@
         }
         appState.mcpServers.splice(idx, 1);
         mcpDiscoveryCache.at = 0;
-        await saveStateAndRegister();
+        await saveStateOnly();
         renderUi();
       });
     });
 
+    root.querySelectorAll("[data-clone-special-entry]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const entry = appState.entries.find((x) => x.id === btn.getAttribute("data-clone-special-entry"));
+        if (!entry) return;
+        openSpecialCloneModal(entry);
+      });
+    });
     root.querySelectorAll("[data-edit-entry]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const entry = appState.entries.find((x) => x.id === btn.getAttribute("data-edit-entry"));
@@ -10443,6 +10782,12 @@
         activeDraft.displayName = preset.name;
         if (preset.format) activeDraft.format = preset.format;
         if (preset.params) activeDraft.params = { ...BASE_PARAMS, ...preset.params };
+        if (activeDraft.platformConfig?.disableReasoning) {
+          activeDraft.params.thinking = "off";
+          activeDraft.params.thinkingBudget = 0;
+          activeDraft.params.reasoningEffort = "none";
+          activeDraft.params.reasoningTag = "none";
+        }
         if (Array.isArray(preset.flags)) activeDraft.flags = [...preset.flags];
         if (preset.flagCardId) activeDraft.flagCardId = preset.flagCardId;
         const autoCfg = resolveAutoEndpointForPlatform(plat, activeDraft);
@@ -10498,6 +10843,12 @@
       const cat = MODEL_CATALOG[activeDraft.catalogKey];
       if (!cat) return;
       activeDraft.params = { ...BASE_PARAMS, ...cat.recommended };
+      if (activeDraft.platformConfig?.disableReasoning) {
+        activeDraft.params.thinking = "off";
+        activeDraft.params.thinkingBudget = 0;
+        activeDraft.params.reasoningEffort = "none";
+        activeDraft.params.reasoningTag = "none";
+      }
       activeDraft.flagCardId = cat.recommendedFlagCard;
       activeDraft.flags = getRecommendedFlagsForEntry(activeDraft);
       renderUi();
@@ -10624,61 +10975,121 @@
       root.querySelector(sel)?.addEventListener("change", refreshRelayFlow);
     });
 
-    root.querySelector("#maru-save-as-new")?.addEventListener("click", async () => {
+    root.querySelector("#maru-toggle-special-preset")?.addEventListener("click", () => {
       syncDraftInputs(root);
-      const newId = "maru-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 5);
-      const baseName = (activeDraft.displayName || activeDraft.modelId || "새 모델").trim();
-      const dupExists = appState.entries.some((x) => x.displayName === baseName);
-      const cleanEntry = ensureEntryShape({
-        id: newId,
-        profileId: activeDraft.profileId,
-        displayName: dupExists ? `${baseName} (개별 저장)` : baseName,
-        catalogKey: activeDraft.catalogKey,
-        format: activeDraft.format,
-        modelId: activeDraft.modelId.trim(),
-        endpoint: activeDraft.endpoint.trim(),
-        apiKey: activeDraft.apiKey.trim(),
-        flagCardId: activeDraft.flagCardId,
-        flags: [...(activeDraft.flags || [])],
-        params: JSON.parse(JSON.stringify(activeDraft.params || {})),
-        platformConfig: JSON.parse(JSON.stringify(activeDraft.platformConfig || {})),
-        autoCache: activeDraft.platformConfig?.cacheDefenseMode !== "off",
-        repGuard: Boolean(activeDraft.repGuard),
-        enabled: true
-      });
-      appState.entries.push(cleanEntry);
-      activeDraft = null;
-      await saveStateAndRegister();
+      const nextOn = !isSpecialModelEntry(activeDraft);
+      activeDraft.platformConfig.bypassGlobalJailbreak = nextOn;
+      activeDraft.platformConfig.disableReasoning = nextOn;
+      activeDraft.platformConfig.specialModel = nextOn;
+      if (nextOn) {
+        activeDraft.platformConfig.promptPackaging = "off";
+        activeDraft.params.thinking = "off";
+        activeDraft.params.thinkingBudget = 0;
+        activeDraft.params.reasoningEffort = "none";
+        activeDraft.params.reasoningTag = "none";
+        if (!/(?:\(특수(?:\s+\d+)?\)|특수)/i.test(String(activeDraft.displayName || ""))) {
+          activeDraft.displayName = buildSpecialModelDisplayName(activeDraft.displayName || activeDraft.modelId || "특수 모델", appState.entries);
+        }
+      }
+      renderUi();
+    });
+    root.querySelector("#maru-bypass-global-jailbreak")?.addEventListener("change", () => {
+      syncDraftInputs(root);
+      if (activeDraft.platformConfig.bypassGlobalJailbreak && activeDraft.platformConfig.promptPackaging === "base64") {
+        activeDraft.platformConfig.promptPackaging = "off";
+      }
+      renderUi();
+    });
+    root.querySelector("#maru-disable-reasoning")?.addEventListener("change", () => {
+      syncDraftInputs(root);
       renderUi();
     });
 
-    root.querySelector("#maru-save-draft")?.addEventListener("click", async () => {
-      syncDraftInputs(root);
-      const cleanEntry = ensureEntryShape({
-        id: activeDraft.id,
-        profileId: activeDraft.profileId,
-        displayName: activeDraft.displayName.trim() || activeDraft.modelId,
-        catalogKey: activeDraft.catalogKey,
-        format: activeDraft.format,
-        modelId: activeDraft.modelId.trim(),
-        endpoint: activeDraft.endpoint.trim(),
-        apiKey: activeDraft.apiKey.trim(),
-        flagCardId: activeDraft.flagCardId,
-        flags: activeDraft.flags,
-        params: activeDraft.params,
-        platformConfig: activeDraft.platformConfig,
-        autoCache: activeDraft.platformConfig.cacheDefenseMode !== "off",
-        repGuard: activeDraft.repGuard,
-        routers: activeDraft.routers || [],
-        enabled: true
-      });
-      const idx = appState.entries.findIndex((x) => x.id === cleanEntry.id);
-      if (idx >= 0) appState.entries[idx] = cleanEntry;
-      else appState.entries.push(cleanEntry);
+    root.querySelector("#maru-save-as-special")?.addEventListener("click", async () => {
+      if (!activeDraft || isSavingDraft) return;
+      isSavingDraft = true;
+      try {
+        syncDraftInputs(root);
+        const specialEntry = buildSpecialModelEntry(activeDraft, {
+          customName: activeDraft.displayName,
+          existingEntries: appState.entries
+        });
+        appState.entries.push(specialEntry);
+        activeDraft = null;
+        await saveStateAndRegister();
+        renderUi();
+      } finally {
+        isSavingDraft = false;
+      }
+    });
 
-      activeDraft = null;
-      await saveStateAndRegister();
-      renderUi();
+    root.querySelector("#maru-save-as-new")?.addEventListener("click", async () => {
+      if (!activeDraft || isSavingDraft) return;
+      isSavingDraft = true;
+      try {
+        syncDraftInputs(root);
+        const newId = "maru-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 5);
+        const baseName = (activeDraft.displayName || activeDraft.modelId || "새 모델").trim();
+        const dupExists = appState.entries.some((x) => x.displayName === baseName);
+        const cleanEntry = ensureEntryShape({
+          id: newId,
+          profileId: activeDraft.profileId,
+          displayName: dupExists ? `${baseName} (개별 저장)` : baseName,
+          catalogKey: activeDraft.catalogKey,
+          format: activeDraft.format,
+          modelId: activeDraft.modelId.trim(),
+          endpoint: activeDraft.endpoint.trim(),
+          apiKey: activeDraft.apiKey.trim(),
+          flagCardId: activeDraft.flagCardId,
+          flags: [...(activeDraft.flags || [])],
+          params: JSON.parse(JSON.stringify(activeDraft.params || {})),
+          platformConfig: JSON.parse(JSON.stringify(activeDraft.platformConfig || {})),
+          autoCache: activeDraft.platformConfig?.cacheDefenseMode !== "off",
+          repGuard: Boolean(activeDraft.repGuard),
+          enabled: true
+        });
+        appState.entries.push(cleanEntry);
+        activeDraft = null;
+        await saveStateAndRegister();
+        renderUi();
+      } finally {
+        isSavingDraft = false;
+      }
+    });
+
+    root.querySelector("#maru-save-draft")?.addEventListener("click", async () => {
+      if (!activeDraft || isSavingDraft) return;
+      isSavingDraft = true;
+      try {
+        syncDraftInputs(root);
+        const cleanEntry = ensureEntryShape({
+          id: activeDraft.id,
+          profileId: activeDraft.profileId,
+          displayName: activeDraft.displayName.trim() || activeDraft.modelId,
+          catalogKey: activeDraft.catalogKey,
+          format: activeDraft.format,
+          modelId: activeDraft.modelId.trim(),
+          endpoint: activeDraft.endpoint.trim(),
+          apiKey: activeDraft.apiKey.trim(),
+          flagCardId: activeDraft.flagCardId,
+          flags: activeDraft.flags,
+          params: activeDraft.params,
+          platformConfig: activeDraft.platformConfig,
+          autoCache: activeDraft.platformConfig.cacheDefenseMode !== "off",
+          repGuard: activeDraft.repGuard,
+          routers: activeDraft.routers || [],
+          enabled: true
+        });
+        const idx = appState.entries.findIndex((x) => x.id === cleanEntry.id);
+        if (idx >= 0) appState.entries[idx] = cleanEntry;
+        else appState.entries.push(cleanEntry);
+
+        activeDraft = null;
+        await saveStateAndRegister();
+        renderUi();
+      } finally {
+        isSavingDraft = false;
+      }
     });
 
     bindRouterEvents(root);
@@ -10691,10 +11102,11 @@
 
   (async function bootstrap() {
     RisuBridge.registerUnloadCleanup();
-    await RisuBridge.registerAllUiEntries(openMaruSettings);
     await loadState();
+    await RisuBridge.registerAllUiEntries(openMaruSettings);
     await registerAllProviders();
     await syncFloatingQuickButton();
-    console.info(`[${DISPLAY_NAME} v0.2.11] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
+    void startModelListDedupeObserver();
+    console.info(`[${DISPLAY_NAME} v0.2.12] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
   })();
 })();
