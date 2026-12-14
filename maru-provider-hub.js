@@ -1,6 +1,6 @@
 //@name maru-provider-hub
-//@display-name 마루 프로바이더 허브 v0.2.13
-//@version 0.2.13
+//@display-name 마루 프로바이더 허브 v0.3.0
+//@version 0.3.0
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
 
@@ -4695,7 +4695,7 @@
           params: {
             protocolVersion: "2025-03-26",
             capabilities: {},
-            clientInfo: { name: "maru-provider-hub", version: "0.2.13" }
+            clientInfo: { name: "maru-provider-hub", version: "0.3.0" }
           }
         })
       },
@@ -7833,7 +7833,7 @@
     { id: "dark", label: "다크", swatch: ["#12151B", "#F0A35E"] },
     { id: "pastel", label: "파스텔", swatch: ["#F7F4FB", "#8B5CC7"] }
   ];
-  const UI_STYLE_VERSION = "0.2.13-gcp";
+  const UI_STYLE_VERSION = "0.3.0";
 
   function resolveUiTheme(raw = appState?.uiTheme) {
     return UI_THEMES.some((t) => t.id === raw) ? raw : "light";
@@ -11234,7 +11234,7 @@
               <div>
                 <div class="maru-title-row">
                   <h1 class="maru-title">마루 프로바이더 허브</h1>
-                  <span class="maru-version">v0.2.13</span>
+                  <span class="maru-version">v0.3.0</span>
                 </div>
                 <p class="maru-sub">멀티 플랫폼 직결 · 공식 규격 자동 보정 · 캐시 방어 · MCP</p>
               </div>
@@ -12819,6 +12819,6 @@
     await registerAllProviders();
     await syncFloatingQuickButton();
     void startModelListDedupeObserver();
-    console.info(`[${DISPLAY_NAME} v0.2.13] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
+    console.info(`[${DISPLAY_NAME} v0.3.0] 특수 플랫폼·서비스 티어·해시 캐시 탐정·운영 도구 초기화 완료`);
   })();
 })();
