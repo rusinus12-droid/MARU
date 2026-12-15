@@ -5906,3 +5906,138 @@ test("외부 확장 연결 가이드 사이드 패널 렌더링·열기/닫기·
   assert.doesNotThrow(() => M.syncGuideTheme());
 });
 
+
+test("DeepSeek V4.1 Flash-1214: 공식 프리셋 · 사고 토글/강도 매핑 · 샘플링 보정 · 도구 루프 reasoning_content · 단가", async () => {
+  // 1) 프리셋·능력표 (직결 프로바이더 레지스트리 포함)
+  const dctx = { console, MODEL_CATALOG: {}, remoteModelCatalogState: { platform: "", models: [] } };
+  vm.createContext(dctx);
+  vm.runInContext(
+    `${["DIRECT_LLM_PROVIDERS", "PLATFORM_MODEL_PRESETS", "inferPresetTuningForModel", "getMergedPresetsForPlatform", "getProviderCapabilities"].map(grab).join("\n")}\n;globalThis.__ds = { PLATFORM_MODEL_PRESETS, inferPresetTuningForModel, getMergedPresetsForPlatform, getProviderCapabilities };`,
+    dctx
+  );
+  const D = dctx.__ds;
+  const dsPresets = D.getMergedPresetsForPlatform("deepseek");
+  const ids = dsPresets.map((p) => p.id);
+  assert.ok(ids.includes("deepseek-flash"), "공식 모델명 deepseek-flash(=V4.1-Flash-1214) 프리셋");
+  assert.ok(ids.includes("deepseek-v4-pro"));
+  assert.ok(!ids.includes("deepseek-chat") && !ids.includes("deepseek-reasoner"), "2026-07-24 지원 종료 모델 제거");
+  const flash = dsPresets.find((p) => p.id === "deepseek-flash");
+  assert.equal(flash.context, "1M");
+  assert.ok(flash.flags.includes(0), "Flash는 비전 지원");
+  assert.ok(!dsPresets.find((p) => p.id === "deepseek-v4-pro").flags.includes(0), "V4 Pro는 텍스트 전용");
+  assert.equal(flash.params.reasoningEffort, "high");
+  assert.equal(flash.params.topP, 0.95);
+  assert.equal(flash.params.temperature, 1.3);
+  assert.equal(flash.params.maxTokens, 32768);
+  for (const k of ["minP", "topK", "repetitionPenalty", "presencePenalty", "frequencyPenalty", "thinkingBudget"]) {
+    assert.equal(k in flash.params, false, `공식 API 미지원 파라미터 ${k} 없음`);
+  }
+  const tuned = D.inferPresetTuningForModel("deepseek-v4-pro", "deepseek");
+  assert.equal(tuned.params.reasoningEffort, "high");
+  assert.equal("minP" in tuned.params, false);
+
+  const flashCap = D.getProviderCapabilities({ modelId: "deepseek-flash", platformConfig: { platform: "deepseek" } });
+  assert.deepEqual([...flashCap.supportedParams], ["temperature", "topP", "stopSequences", "seed"]);
+  assert.equal(flashCap.reasoningMode, "effort");
+
+  // 2) 요청 본문
+  const fetchCalls = [];
+  const execCtx = {
+    BASE_PLATFORM_CONFIG: { platform: "direct" },
+    appState: { useRisuProxyFallback: false },
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    RisuBridge: {
+      smartFetch: async (url, init) => {
+        fetchCalls.push({ url, body: JSON.parse(init.body) });
+        return { ok: true, status: 200, clone: () => ({ text: async () => "" }), text: async () => "" };
+      },
+      safeReadResponseText: async () => ""
+    },
+    estimateTokensUniversal: () => 10,
+    applyServiceTierToRequest: () => {},
+    buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
+    buildVertexBaseUrl: () => "",
+    getVertexAccessToken: async () => ({ token: "", projectId: "" }),
+    tryPrepareGeminiServerCache: async () => null,
+    recordApiRequestLog: () => {},
+    safePayloadJsonForLog: () => "",
+    fullPayloadJsonForLog: () => "",
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => s,
+    console
+  };
+  vm.createContext(execCtx);
+  vm.runInContext(
+    `${["awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest", "executeSingleTurnRequest", "DIRECT_LLM_PROVIDERS"].map(grab).join("\n")}\n;globalThis.__x = { executeSingleTurnRequest };`,
+    execCtx
+  );
+  const baseEff = {
+    temperature: 1.3, topP: 0.9, minP: 0.05, topK: 40, topA: 0,
+    presencePenalty: 0.3, frequencyPenalty: 0.2, repetitionPenalty: 1.05,
+    verbosity: "balanced", maxTokens: 32768, maxContext: 32768,
+    thinkingBudget: 0, reasoningEffort: "high", reasoningTag: "think",
+    thinking: "off", stops: [], seed: undefined
+  };
+  const entry = { id: "ds1", format: "openai", modelId: "deepseek-flash", endpoint: "https://api.deepseek.com/chat/completions", platformConfig: { platform: "deepseek" } };
+  const send = async (eff, messages = [{ role: "user", content: "hi" }], ent = entry) => {
+    fetchCalls.length = 0;
+    await execCtx.__x.executeSingleTurnRequest({
+      entry: ent,
+      activeKey: "ds-key",
+      norm: { systemText: "sys", messages },
+      eff,
+      cachePlan: { cacheSystem: false, messageBreakpointIndices: new Set() },
+      clientTools: []
+    });
+    return fetchCalls[0].body;
+  };
+
+  // 사고 모드(high): thinking enabled + reasoning_effort, temperature 생략, top_p 0.95 하한
+  let b = await send(baseEff);
+  assert.equal(b.model, "deepseek-flash");
+  assert.deepEqual({ ...b.thinking }, { type: "enabled" });
+  assert.equal(b.reasoning_effort, "high");
+  assert.equal("temperature" in b, false, "사고 모드에선 temperature 무시 → 생략");
+  assert.equal(b.top_p, 0.95, "top_p 0.9 → 유효 하한 0.95");
+  assert.equal(b.max_tokens, 32768);
+  for (const k of ["min_p", "top_k", "top_a", "repetition_penalty", "presence_penalty", "frequency_penalty"]) {
+    assert.equal(k in b, false, `${k} 미전송`);
+  }
+
+  // 강도 매핑: medium·xhigh → high, minimal → low, max → max
+  assert.equal((await send({ ...baseEff, reasoningEffort: "medium" })).reasoning_effort, "high");
+  assert.equal((await send({ ...baseEff, reasoningEffort: "xhigh" })).reasoning_effort, "high");
+  assert.equal((await send({ ...baseEff, reasoningEffort: "minimal" })).reasoning_effort, "low");
+  assert.equal((await send({ ...baseEff, reasoningEffort: "max" })).reasoning_effort, "max");
+
+  // 강도 none → 비사고 모드: thinking disabled 명시 + temperature 전송
+  b = await send({ ...baseEff, reasoningEffort: "none" });
+  assert.deepEqual({ ...b.thinking }, { type: "disabled" });
+  assert.equal("reasoning_effort" in b, false);
+  assert.equal(b.temperature, 1.3);
+  assert.equal(b.top_p, 0.9);
+
+  // 추론 강제 해제(특수 모델)도 비사고
+  b = await send(baseEff, undefined, { ...entry, platformConfig: { platform: "deepseek", disableReasoning: true } });
+  assert.deepEqual({ ...b.thinking }, { type: "disabled" });
+
+  // 3) 도구 루프: 앞선 도구 호출 턴의 reasoning_content 반환
+  b = await send(baseEff, [
+    { role: "user", content: "검색해 줘" },
+    { role: "assistant", content: "", toolCalls: [{ id: "c1", name: "web", arguments: "{}" }], thinkItems: [{ p: "deepseek", t: "먼저 검색하자." }] },
+    { role: "tool", toolCallId: "c1", content: "결과" }
+  ]);
+  const asst = b.messages.find((m) => m.role === "assistant");
+  assert.equal(asst.reasoning_content, "먼저 검색하자.");
+
+  // 4) 단가 (피크 기준)
+  const { A } = load();
+  const fp = A.lookupModelPricing("deepseek-flash", "openai", "deepseek", "5m", {});
+  assert.equal(fp.inputPerM, 0.3);
+  assert.equal(fp.outputPerM, 1.2);
+  assert.equal(fp.cacheReadPerM, 0.006);
+  assert.equal(A.lookupModelPricing("deepseek-v4-pro", "openai", "deepseek", "5m", {}).inputPerM, 1.32);
+});

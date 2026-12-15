@@ -894,7 +894,14 @@
         p = { inputPerM: 1.25, outputPerM: 10.0, cacheReadPerM: 0.125, cacheWritePerM: 1.25, label: "Gemini Pro/Carbon (캐시읽기 -90%)" };
       }
     } else if (id.includes("deepseek")) {
-      p = { inputPerM: 0.28, outputPerM: 0.42, cacheReadPerM: 0.028, cacheWritePerM: 0.28, label: "DeepSeek (캐시히트 -90%)" };
+      // 공식 단가(피크 기준 · 비혼잡 시간대는 반값): deepseek-flash = V4.1-Flash-1214, deepseek-v4-pro = V4-Pro-0813
+      if (id.includes("flash")) {
+        p = { inputPerM: 0.3, outputPerM: 1.2, cacheReadPerM: 0.006, cacheWritePerM: 0.3, label: "DeepSeek V4.1 Flash (캐시히트 -98%)" };
+      } else if (/v4[.-]?\d*-?pro/.test(id)) {
+        p = { inputPerM: 1.32, outputPerM: 3.96, cacheReadPerM: 0.044, cacheWritePerM: 1.32, label: "DeepSeek V4 Pro (캐시히트 -97%)" };
+      } else {
+        p = { inputPerM: 0.28, outputPerM: 0.42, cacheReadPerM: 0.028, cacheWritePerM: 0.28, label: "DeepSeek (캐시히트 -90%)" };
+      }
     } else if (id.includes("glm") || id.includes("kimi") || id.includes("mimo") || id.includes("minimax") || id.includes("qwen")) {
       p = { inputPerM: 0.6, outputPerM: 2.2, cacheReadPerM: 0.12, cacheWritePerM: 0.6, label: "오픈 프론티어 (캐시읽기 -80%)" };
     } else if (id.includes("luna") || id.includes("mini") || id.includes("nano")) {
@@ -9070,7 +9077,7 @@
             content: attachOrCache ? [{ type: "text", text: m.content || " ", cache_control: anthropicTtlObj }] : m.content
           });
         } else if (m.toolCalls?.length) {
-          oaiMessages.push({
+          const toolCallMsg = {
             role: "assistant",
             content: attachOrCache && m.content ? [{ type: "text", text: m.content, cache_control: anthropicTtlObj }] : m.content || null,
             tool_calls: m.toolCalls.map((tc) => ({
@@ -9078,7 +9085,13 @@
               type: "function",
               function: { name: tc.name, arguments: tc.arguments || "{}" }
             }))
-          });
+          };
+          // DeepSeek 사고 모드 + tools: 앞선 도구 호출 턴의 reasoning_content를 그대로 돌려보내야 한다 (누락 시 400).
+          if (platform === "deepseek" && !disableReasoning) {
+            const dsThink = (m.thinkItems || []).filter((tk) => tk.p === "deepseek" && tk.t).map((tk) => tk.t).join("");
+            if (dsThink) toolCallMsg.reasoning_content = dsThink;
+          }
+          oaiMessages.push(toolCallMsg);
         } else if (m.images?.length) {
           const cArr = [{ type: "text", text: m.content || " " }];
           for (const img of m.images) cArr.push({ type: "image_url", image_url: { url: img.dataUrl } });
@@ -9125,6 +9138,27 @@
         }
       } else if (isDeepSeekReasoner) {
         bodyObj.thinking = { type: disableReasoning ? "disabled" : "enabled" };
+      } else if (platform === "deepseek") {
+        // DeepSeek 공식 규격 (deepseek-flash = V4.1-Flash-1214 · deepseek-v4-pro): 사고 모드가 서버 기본값.
+        //  reasoning_effort는 none·low·high·max만 받는다 (minimal→low, medium·xhigh→high, ultra→max 로 서버와 같게 맞춤).
+        //  강도 none = 비사고 모드 — thinking을 명시적으로 꺼야 기본 사고가 켜지지 않는다.
+        const dsRaw = String(eff.reasoningEffort || "").trim().toLowerCase();
+        const dsThinkOn = !disableReasoning && dsRaw !== "none";
+        if (!dsThinkOn) {
+          bodyObj.thinking = { type: "disabled" };
+        } else if (dsRaw) {
+          bodyObj.thinking = { type: "enabled" };
+          bodyObj.reasoning_effort = dsRaw === "minimal" || dsRaw === "low" ? "low" : dsRaw === "max" || dsRaw === "ultra" ? "max" : "high";
+        }
+        // 사고 중엔 temperature가 무시되고 top_p는 0.95~1.0만 유효(그 아래는 0.95로 처리)하므로 실제 적용값으로 보낸다.
+        // presence·frequency 페널티는 지원 종료(무효), min_p·top_k·repetition_penalty는 문서에 없어 보내지 않는다.
+        const dsTopP = Number(eff.topP ?? 0.95);
+        if (dsThinkOn) {
+          bodyObj.top_p = Math.min(1, Math.max(0.95, Number.isFinite(dsTopP) ? dsTopP : 0.95));
+        } else {
+          bodyObj.temperature = Number(eff.temperature ?? 1.0);
+          bodyObj.top_p = Number.isFinite(dsTopP) && dsTopP > 0 ? Math.min(1, dsTopP) : 1;
+        }
       } else {
         bodyObj.temperature = Number(eff.temperature ?? 0.8);
         bodyObj.top_p = Number(eff.topP ?? 0.92);
@@ -9141,13 +9175,7 @@
             bodyObj.reasoning_effort = eff.reasoningEffort;
           }
         }
-        if (platform === "deepseek") {
-          if (disableReasoning) {
-            bodyObj.thinking = { type: "disabled" };
-          } else if (eff.reasoningEffort && eff.reasoningEffort !== "none" && eff.thinking !== "off") {
-            bodyObj.thinking = { type: "enabled" };
-          }
-        } else if (platform === "kimi") {
+        if (platform === "kimi") {
           const wantKimiThink = !disableReasoning && eff.thinking !== "off" && eff.reasoningEffort && eff.reasoningEffort !== "none";
           if (disableReasoning) {
             bodyObj.thinking = { type: "disabled" };
@@ -9789,6 +9817,7 @@
               const anthRedacted = [];
               let gemSig = "";
               const respEncList = [];
+              let oaiReasoning = ""; // OpenAI 호환 reasoning_content 누적 (DeepSeek 사고+도구 루프에서 되돌려 보냄)
               let responseId = "";
               let lastSeq = undefined;
               let terminalReached = false;
@@ -10052,6 +10081,7 @@
                   if (evt.usage) applyOpenAiUsage(evt.usage);
                   const delta = evt?.choices?.[0]?.delta || {};
                   if (delta.reasoning_content || delta.reasoning) emitThink(delta.reasoning_content || delta.reasoning);
+                  if (typeof delta.reasoning_content === "string") oaiReasoning += delta.reasoning_content;
                   if (delta.content) emitText(delta.content);
                   if (Array.isArray(delta.tool_calls)) {
                     for (const tc of delta.tool_calls) {
@@ -10231,6 +10261,7 @@
                       if (obj.usage) applyOpenAiUsage(obj.usage);
                       const msg = obj?.choices?.[0]?.message || {};
                       if (msg.reasoning_content || msg.reasoning) emitThink(msg.reasoning_content || msg.reasoning);
+                      if (typeof msg.reasoning_content === "string") oaiReasoning += msg.reasoning_content;
                       if (typeof msg.content === "string" && msg.content) emitText(msg.content);
                       else if (Array.isArray(msg.content)) {
                         for (const p of msg.content) {
@@ -10418,6 +10449,7 @@
                 for (const rd of anthRedacted) turnThinkItems.push(rd);
                 if (gemSig) turnThinkItems.push({ p: "gemini", s: gemSig });
                 for (const re of respEncList) turnThinkItems.push(re);
+                if (oaiReasoning) turnThinkItems.push({ p: "deepseek", t: oaiReasoning });
                 currentNorm.messages.push({ role: "assistant", content: accText, toolCalls: pendingToolCalls, thinkItems: turnThinkItems });
                 const mcpFails = mcpDiscoveryFailures();
                 for (const call of pendingToolCalls) {
@@ -11562,7 +11594,7 @@
       const useMaxComp = Boolean(directReg.useMaxCompletionTokens) || isKimiK3 || (platform === "azure-openai" && isReasonOai);
       const reasoningActive = Boolean(directReg.reasoningSpec || directReg.supportsReasoningEffort);
       const reasoningLabelMap = {
-        deepseek: "thinking.type (DeepSeek 추론 모드)",
+        deepseek: "thinking + reasoning_effort (DeepSeek: none·low·high·max)",
         kimi: isKimiK3 ? "thinking + reasoning_effort (Kimi K3)" : "thinking.type (Kimi 추론 토글)",
         "z-ai": "thinking + reasoning_effort (GLM 추론 제어)",
         cerebras: "reasoning_effort + reasoning_format (Cerebras)"
@@ -11571,9 +11603,11 @@
         providerLabel: directReg.shortLabel || directReg.label,
         supportedParams: isDeepSeekReasoner
           ? ["stopSequences", "seed"]
-          : (directReg.omitExtendedSampling || directReg.useMaxCompletionTokens)
-            ? ["temperature", "topP", "presencePenalty", "frequencyPenalty", "stopSequences", "seed"]
-            : ["temperature", "topP", "minP", "topK", "topA", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"],
+          : platform === "deepseek"
+            ? ["temperature", "topP", "stopSequences", "seed"]
+            : (directReg.omitExtendedSampling || directReg.useMaxCompletionTokens)
+              ? ["temperature", "topP", "presencePenalty", "frequencyPenalty", "stopSequences", "seed"]
+              : ["temperature", "topP", "minP", "topK", "topA", "presencePenalty", "frequencyPenalty", "repetitionPenalty", "stopSequences", "seed"],
         tempMax: 2.0,
         verbositySupported: false,
         autoDisabledNote: directReg.note || (isDeepSeekReasoner ? "deepseek-reasoner → sampling 파라미터 자동 생략" : ""),
@@ -12086,7 +12120,8 @@
       modelsPath: "/models",
       urlHint: "deepseek.com",
       reasoningSpec: "deepseek",
-      note: "deepseek-reasoner 또는 thinking 활성 시 sampling 파라미터를 자동 생략하고 thinking.type=\"enabled\" 규격을 적용합니다."
+      omitExtendedSampling: true,
+      note: "공식 규격: 사고 모드가 기본이며 추론 강도 none=끄기, low, high(기본), max만 받습니다(medium·xhigh→high). 사고 중에는 temperature가 무시되고 top_p는 0.95~1.0만 유효해 자동으로 맞추며, 지원 종료된 presence·frequency 페널티와 문서에 없는 min_p·top_k·top_a·repetition_penalty는 보내지 않습니다."
     },
     kimi: {
       id: "kimi",
@@ -12505,9 +12540,15 @@
       { id: "gemma4:26b", name: "Gemma 4 26B (로컬)", owner: "로컬 Ollama", badge: "고품질 문체·비전", context: "256K", format: "ollama", flagCardId: "director-whisper", flags: [6, 4, 8, 0], params: { temperature: 0.88, topP: 0.94, minP: 0.05, topK: 64, repetitionPenalty: 1.07, maxTokens: 8192, maxContext: 32768, thinkingBudget: 0, reasoningTag: "think" } },
       { id: "gemma4:12b", name: "Gemma 4 12B (로컬)", owner: "로컬 Ollama", badge: "가벼운 균형형", context: "256K", format: "ollama", flagCardId: "director-whisper", flags: [6, 4, 8, 0], params: { temperature: 0.85, topP: 0.92, minP: 0.06, topK: 50, repetitionPenalty: 1.08, maxTokens: 4096, maxContext: 32768, thinkingBudget: 0, reasoningTag: "think" } }
     ],
+    // DeepSeek 공식 API (2026-12-14 기준): deepseek-chat·deepseek-reasoner는 2026-07-24 지원 종료.
+    //  - deepseek-flash → DeepSeek-V4.1-Flash-1214 (사고 모드 기본 · 비전 · 1M 문맥 · 최대 출력 384K)
+    //  - deepseek-v4-pro → DeepSeek-V4-Pro-0813 (텍스트 전용)
+    //  사고 모드에선 temperature가 무시되고 top_p는 0.95~1.0만 유효 → top_p 0.95(공식 평가 설정)로 꼬리 토큰을 자른다.
+    //  temperature 1.3은 추론 강도 none(비사고)으로 바꿨을 때만 쓰인다 — 공식 권장표의 '일반 대화' 값(소설형 서술은 1.5).
+    //  max_tokens는 생각 토큰을 포함하므로(사고 기본값 64K) 롤플 응답이 생각에 잘리지 않게 32K를 준다.
     deepseek: [
-      { id: "deepseek-chat", name: "DeepSeek V3.2 Chat", owner: "DeepSeek", badge: "일상·서사 주력", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.85, topP: 0.95, maxTokens: 8192, reasoningEffort: "none", reasoningTag: "think" } },
-      { id: "deepseek-reasoner", name: "DeepSeek R1 / Reasoner", owner: "DeepSeek", badge: "추론 전용 · sampling 생략", context: "128K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { maxTokens: 16384, reasoningEffort: "high", reasoningTag: "think" } }
+      { id: "deepseek-flash", name: "DeepSeek V4.1 Flash-1214", owner: "DeepSeek", badge: "1214 최신 · 사고 기본 · 비전", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 1.3, topP: 0.95, maxTokens: 32768, reasoningEffort: "high", reasoningTag: "think" } },
+      { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro-0813", owner: "DeepSeek", badge: "깊은 추론 · 텍스트 전용", context: "1M", format: "openai", flagCardId: "director-whisper", flags: [6, 8], params: { temperature: 1.3, topP: 0.95, maxTokens: 32768, reasoningEffort: "high", reasoningTag: "think" } }
     ],
     kimi: [
       { id: "kimi-k2.5", name: "Kimi K2.5", owner: "Moonshot AI", badge: "균형 · thinking 토글 가능", context: "256K", format: "openai", flagCardId: "director-whisper", flags: [6, 8, 0], params: { temperature: 0.9, topP: 0.95, maxTokens: 16384, reasoningEffort: "medium", reasoningTag: "think" } },
@@ -12608,6 +12649,15 @@
           maxTokens: isAstra ? 32768 : isLuna ? 8192 : 16384,
           reasoningEffort: isAstra ? "high" : isLuna ? "low" : "medium"
         }
+      };
+    }
+    if (platform === "deepseek") {
+      // 공식 API는 min_p·top_k·repetition_penalty를 받지 않고 thinking + reasoning_effort(low·high·max)로 추론을 고른다.
+      return {
+        format: "openai",
+        flagCardId: "director-whisper",
+        flags: id.includes("flash") ? [6, 8, 0] : [6, 8],
+        params: { temperature: 1.3, topP: 0.95, maxTokens: 32768, reasoningEffort: "high", reasoningTag: "think" }
       };
     }
     if (id.includes("deepseek") || id.includes("glm-5") || id.includes("kimi") || id.includes("mimo") || id.includes("minimax") || id.includes("qwen4") || id.includes("mistral-large-4") || id.includes("gemma4")) {
