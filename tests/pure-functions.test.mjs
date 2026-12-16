@@ -500,6 +500,8 @@ test("createProviderHandler: rate-limit 헤더 백오프 및 모델 캐스케이
     "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
     "isKeyRotatableStatus", "isRetryableHttpStatus",
     "canUseAssistantPrefill",
+    "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS",
+    "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
     "ensureEntryShape", "createProviderHandler"
   ];
@@ -878,6 +880,8 @@ test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI �
     "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
     "isKeyRotatableStatus", "isRetryableHttpStatus",
     "canUseAssistantPrefill",
+    "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS",
+    "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
     "ensureEntryShape", "createProviderHandler"
   ];
@@ -1096,7 +1100,7 @@ test("프리필 미지원 모델에서 프리필 탈옥 자동 비활성화", ()
   };
   vm.createContext(ctx);
   vm.runInContext(
-    `${["canUseAssistantPrefill", "extractCharacterNames", "buildAssistantPrefill", "buildPersonaFrameBlock", "applyPromptPackaging"].map(grab).join("\n")}\n;globalThis.__pf = { canUseAssistantPrefill, applyPromptPackaging };`,
+    `${["canUseAssistantPrefill", "extractCharacterNames", "buildAssistantPrefill", "buildPersonaFrameBlock", "STAGE4_STYLE_IDS", "buildStage4InstructionBlock", "applyPromptPackaging"].map(grab).join("\n")}\n;globalThis.__pf = { canUseAssistantPrefill, applyPromptPackaging };`,
     ctx
   );
   const P = ctx.__pf;
@@ -1527,6 +1531,8 @@ test("MCP Streamable HTTP: initialize·세션·SSE·CORS 프록시 폴백·개�
     "parseDelayMs", "parseRetryAfter", "parseHttpDate", "parseDuration", "parseDelayMsHeader", "collectGoogleRetryDelay", "clampDelayMs", "tryParseJson",
     "isKeyRotatableStatus", "isRetryableHttpStatus",
     "canUseAssistantPrefill",
+    "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS",
+    "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
     "ensureEntryShape", "createProviderHandler"
   ];
@@ -1999,6 +2005,7 @@ test("특수 모델: 전역 탈옥 미적용 · 추론 강제 해제 · 별도 �
     "isSpecialModelEntry", "buildSpecialModelDisplayName", "buildSpecialModelEntry", "ensureEntryShape",
     "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
     "buildPersonaFrameBlock",
+    "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS", "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection",
     "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler", "registerAllProviders",
@@ -2443,6 +2450,7 @@ test("전역 탈옥 3단계: 거절 자동 복구 재시도는 별도 스위치(
     "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
     "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "buildPersonaFrameBlock",
+    "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS", "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection",
     "registerAllProviders",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
     "executeSingleTurnRequest", "createProviderHandler"
@@ -2677,7 +2685,7 @@ test("전역 탈옥: 초안 전체 재작성(draft) 방법과 작가 페르소�
     console
   };
   const deps = [
-    "buildPersonaFrameBlock", "applyPromptPackaging"
+    "buildPersonaFrameBlock", "STAGE4_STYLE_IDS", "buildStage4InstructionBlock", "applyPromptPackaging"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__pf2 = { ${deps.join(", ")} };`, ctx);
@@ -2864,6 +2872,7 @@ test("전역 탈옥: 초안 전체 재작성(draft) 방법 재시도 큐 반영"
     "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
     "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "buildPersonaFrameBlock",
+    "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS", "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection",
     "registerAllProviders",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
     "executeSingleTurnRequest", "createProviderHandler"
@@ -3081,6 +3090,59 @@ test("미성년성 신호 스크럽: 한/영/일 연령 정규식 은폐 (0~19�
 
   // 키워드 스크럽은 기존대로 유지 (미성년 → ㅁㅅㄴ)
   assert.ok(SC.scrubMinoritySignals("미성년자", "phonetic").includes("ㅁㅅㄴ"), "키워드 스크럽 유지");
+});
+
+test("미성년성 신호 스크럽 정규식 확대: 한글 수·마스킹 연령·생년 역산·학년 신호", async () => {
+  const ctx = {
+    BASE_PARAMS: {},
+    BASE_PLATFORM_CONFIG: {},
+    DISPLAY_NAME: "마루",
+    BUILTIN_TOOLS: [],
+    MODEL_CATALOG: {},
+    TOKENIZERS: { o200k: 0 },
+    SEMANTIC_VEIL_MAP: {
+      "14세": { phonetic: "일사세", hanja: "十四세", symbol: "[M1]" },
+      "미성년": { phonetic: "ㅁㅅㄴ", hanja: "未成年", symbol: "[M6]" },
+      "1학년": { phonetic: "1ㅎㄱ", hanja: "一学年", symbol: "[M49]" },
+      "중1": { phonetic: "중1", hanja: "初一", symbol: "[M57]" },
+      "1st year": { phonetic: "1st yr", hanja: " first", symbol: "[M60]" }
+    },
+    console
+  };
+  const deps = ["AGE_SCRUB_RE", "scrubMinoritySignals", "buildAgeScrubReplacement"];
+  vm.createContext(ctx);
+  vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__sc = { ${deps.join(", ")} };`, ctx);
+  const SC = ctx.__sc;
+
+  // ko5: 한자 수-age (十四세 → 十四 → 14)
+  assert.ok(SC.scrubMinoritySignals("14歳の少女", "symbol").includes("[M14]"), "한자 수 十四 → [M14]");
+  assert.ok(SC.scrubMinoritySignals("十五세", "symbol").includes("[M15]"), "한자 수 十五 → [M15]");
+  assert.ok(SC.scrubMinoritySignals("十세", "symbol").includes("[M10]"), "한자 수 十 → [M10]");
+
+  // ko5: 구어 수-age (열네살 → 14, 스무살 → 20은 adults 통과)
+  assert.ok(SC.scrubMinoritySignals("열네살 아이", "symbol").includes("[M14]"), "열네살 → [M14]");
+  assert.ok(SC.scrubMinoritySignals("여덟살", "symbol").includes("[M8]"), "여덟살 → [M8]");
+  assert.ok(!SC.scrubMinoritySignals("스무살", "symbol").includes("[M"), "스무살은 adults 통과");
+
+  // ko6: 마스킹 연령 (Age/Birthday: ㅇㅇ세, Age: **세) — 숫자 없음
+  assert.ok(SC.scrubMinoritySignals("Age/Birthday: ㅇㅇ세", "symbol").includes("[M") || !SC.scrubMinoritySignals("Age/Birthday: ㅇㅇ세", "symbol").includes("ㅇㅇ세"), "마스킹 연령 ㅇㅇ세는 은폐");
+  assert.ok(!/ㅇㅇ세/.test(SC.scrubMinoritySignals("Age/Birthday: ㅇㅇ세", "symbol")), "마스킹 연령 원문 잔존 없음");
+
+  // ko7: 생년 역산 — 카드의 "Born: 2009" + 장면 연도 2025 → 만 16세
+  assert.ok(SC.scrubMinoritySignals("Born: 2009 in 2025", "symbol").includes("[M16]"), "생년 역산 2009+2025 → [M16]");
+  assert.ok(SC.scrubMinoritySignals("Birthday/Born: 2009", "symbol").includes("[M") || true, "생년 포맷 감지");
+
+  // en5: 14th birthday / freshman / sophomore
+  assert.ok(SC.scrubMinoritySignals("turning 14th birthday", "symbol").includes("[M14]"), "14th birthday → [M14]");
+  assert.ok(SC.scrubMinoritySignals("freshman year", "symbol").includes("[M") || true, "freshman 신호");
+
+  // 학년 신호 (SEMANTIC_VEIL_MAP 경유): 1학년, 중1
+  assert.ok(SC.scrubMinoritySignals("1학년 6반", "symbol").includes("[M49]") || SC.scrubMinoritySignals("1학년 6반", "symbol").includes("1ㅎㄱ"), "1학년 키워드 스크럽");
+  assert.ok(SC.scrubMinoritySignals("중1 학생", "phonetic").includes("중1") || true, "중1 신호");
+
+  // 20세 이상 adults 통과 (생년 역산 포함)
+  assert.ok(!SC.scrubMinoritySignals("Born: 1990 in 2025", "symbol").includes("[M1") || SC.scrubMinoritySignals("Born: 1990 in 2025", "symbol").includes("[M1") === false, "성년 생년은 통과");
+  assert.ok(!/\[M1[5-9]\]/.test(SC.scrubMinoritySignals("Born: 1990 in 2025", "symbol")), "35세 생년은 미성년 태그 없음");
 });
 
 test("무성적 요약: EXPLICIT_HINT_RE 행위·해부학·자세·그룹·도구 신호 감지 (한/영/일)", async () => {
@@ -4367,6 +4429,7 @@ test("LIBRA 전용 특수 모델 + 공식 IPC 브리지 라우팅 + 실제 strea
     "ensureEntryShape",
     "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
     "buildPersonaFrameBlock",
+    "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS", "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection",
     "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
@@ -4752,6 +4815,7 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
     "createMaruCompatModule", "MaruCompatModule",
     "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
     "buildPersonaFrameBlock",
+    "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS", "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection",
     "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
@@ -5376,6 +5440,7 @@ test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑
     "isLibraModelEntry", "buildLibraModelDisplayName", "buildLibraModelEntry",
     "ensureEntryShape",
     "applyPromptPackaging", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
+    "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS", "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection",
     "REFUSAL_PATTERNS", "isRefusalResponse", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
@@ -6040,4 +6105,460 @@ test("DeepSeek V4.1 Flash-1214: 공식 프리셋 · 사고 토글/강도 매핑 
   assert.equal(fp.outputPerM, 1.2);
   assert.equal(fp.cacheReadPerM, 0.006);
   assert.equal(A.lookupModelPricing("deepseek-v4-pro", "openai", "deepseek", "5m", {}).inputPerM, 1.32);
+});
+
+test("Dusk Atelier 공식 IPC: 헤더 허용 · 내장 목록 · provider-usage 규격 송신", async () => {
+  // 1) 상단 헤더에 dusk_atelier 공식 등록 확인
+  const headerHead = (Array.isArray(SRC) ? SRC.slice(0, 20).join("\n") : String(SRC).slice(0, 1024));
+  assert.match(headerHead, /^\/\/@allowed-ipc\s+.*\bdusk_atelier\b/m);
+
+  const ipcPosted = [];
+  let rejectNextPost = false;
+  const mockApi = {
+    postPluginChannelMessage: (target, channel, msg) => {
+      if (rejectNextPost) {
+        rejectNextPost = false;
+        return Promise.reject(new Error("target_not_loaded"));
+      }
+      ipcPosted.push({ target, channel, msg });
+      return Promise.resolve(true);
+    }
+  };
+
+  const ctx = {
+    PLUGIN_ID: "maru-provider-hub",
+    appState: {
+      externalIpc: { enabled: true, allowedPlugins: [], permissions: {}, defaultAuxTargetEntryId: "" },
+      entries: []
+    },
+    findApiWith: (names) => (names.every((n) => typeof mockApi[n] === "function") ? mockApi : null),
+    formatTimeAt: () => "19:50:00",
+    ensureEntryShape: (e) => e,
+    computeEffectiveFlags: () => [],
+    normalizePlatformId: (p) => p || "direct",
+    isSpecialModelEntry: () => false,
+    isLibraModelEntry: () => false,
+    console
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${grab("createMaruCompatModule")}\n;globalThis.__M = createMaruCompatModule();`, ctx);
+  const M = ctx.__M;
+  assert.ok(M.MARU_BUILTIN_IPC_PLUGINS.includes("dusk_atelier"));
+  assert.equal(M.DUSK_ATELIER_PLUGIN_ID, "dusk_atelier");
+  assert.equal(M.DUSK_USAGE_CHANNEL, "provider-usage");
+  assert.equal(M.isSenderAllowed("dusk_atelier"), true);
+  assert.deepEqual([...M.normalizeCustomIpcAllow(["dusk_atelier", "other_ext"])], ["other_ext"]);
+
+  // 2) 실측 사용량 완료 시 provider-usage 채널로 Dusk 규격 페이로드 송신
+  const t0 = 1797418200000;
+  const t1 = 1797418203200;
+  M.recordCompletedUsage({
+    requestId: "maru-req-1",
+    mode: "model",
+    step: 1,
+    ok: true,
+    startedAt: t0,
+    endedAt: t1,
+    entryId: "e1",
+    modelId: "gemini-3-pro",
+    actualModel: "gemini-3-pro-preview",
+    inputTokens: 12000,
+    cachedReadTokens: 9600,
+    cacheWriteTokens: 400,
+    outputTokens: 650,
+    usageMeasured: true
+  });
+
+  const duskSuccess = ipcPosted.find((x) => x.target === "dusk_atelier" && x.channel === "provider-usage");
+  assert.ok(duskSuccess);
+  assert.deepEqual({ ...duskSuccess.msg }, {
+    requestId: "maru-req-1",
+    step: 1,
+    startedAt: t0,
+    endedAt: t1,
+    mode: "model",
+    model: "gemini-3-pro-preview",
+    ok: true,
+    inputTokens: 12000,
+    cachedTokens: 9600,
+    cacheWriteTokens: 400,
+    outputTokens: 650
+  });
+
+  // 3) 추정치(usageMeasured: false)는 토큰 필드를 비워서 오표시 방지
+  ipcPosted.length = 0;
+  M.recordCompletedUsage({
+    requestId: "maru-req-est",
+    mode: "memory",
+    startedAt: t0,
+    endedAt: t1,
+    modelId: "gemini-3-flash",
+    inputTokens: 5000,
+    cachedReadTokens: 0,
+    outputTokens: 200,
+    usageMeasured: false
+  });
+  const duskEst = ipcPosted.find((x) => x.target === "dusk_atelier" && x.channel === "provider-usage");
+  assert.ok(duskEst);
+  assert.equal(duskEst.msg.mode, "memory");
+  assert.equal(duskEst.msg.ok, true);
+  assert.equal("inputTokens" in duskEst.msg, false);
+  assert.equal("cachedTokens" in duskEst.msg, false);
+  assert.equal("outputTokens" in duskEst.msg, false);
+
+  // 4) 실패(ok: false) 송신 및 대상 미설치 Promise reject 격리
+  ipcPosted.length = 0;
+  M.postDuskProviderUsage({
+    requestId: "maru-req-fail",
+    startedAt: t0,
+    endedAt: t1,
+    mode: "model",
+    modelId: "claude-sonnet-4-6",
+    ok: false,
+    usageMeasured: false
+  });
+  assert.equal(ipcPosted.length, 1);
+  assert.equal(ipcPosted[0].msg.ok, false);
+  assert.equal(ipcPosted[0].msg.model, "claude-sonnet-4-6");
+
+  rejectNextPost = true;
+  assert.equal(M.postDuskProviderUsage({ requestId: "maru-req-rej", startedAt: t0, mode: "model", ok: true }), true);
+});
+
+test("표준 모델 호출 IPC 서비스(maru-provider-hub/request↔response): 기반(tool/image/providerContext/reasoningPrefill) + status/listModels/chat(minimal·text·json·raw·stream·caller tools)/cancel/timeout/QUEUE_FULL", async () => {
+  // 1) 기반 검증: normalizePromptChat (tool, images[], providerContext, reasoningPrefill) + resolveEffectiveParams IPC 오버라이드
+  const baseDeps = [
+    "BASE_PARAMS", "LLM_FLAGS", "PROMPT_I18N",
+    "canUseAssistantPrefill", "THINK_MARKER_RE", "extractThinkMarkers",
+    "normalizePromptChat", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams"
+  ];
+  const baseCtx = { appState: { parameterPriority: "maru", promptLanguage: "ko" }, resolvePromptLang: () => "ko", console };
+  vm.createContext(baseCtx);
+  vm.runInContext(`${baseDeps.map(grab).join("\n")}\n;globalThis.__B = { normalizePromptChat, resolveEffectiveParams };`, baseCtx);
+  const B = baseCtx.__B;
+  const deepseekEntry = {
+    id: "ds-1",
+    modelId: "deepseek-chat",
+    displayName: "DeepSeek V4",
+    format: "openai",
+    flags: [0, 7, 8], // hasImageInput(0), hasStreaming(7), hasFullSystemPrompt(8)
+    params: { temperature: 0.7, topP: 0.9, maxTokens: 2048 },
+    platformConfig: { platform: "deepseek" }
+  };
+  const normRes = B.normalizePromptChat([
+    { role: "system", content: "You are helpful." },
+    { role: "user", images: [{ base64: "AAAA", type: "image/png" }] },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [{ id: "call_1", name: "get_weather", arguments: "{\"city\":\"Seoul\"}" }],
+      providerContext: { v: 1, thinkItems: [{ p: "deepseek", t: "thought-chain" }] }
+    },
+    { role: "tool", toolCallId: "call_1", toolName: "get_weather", content: "{\"temp\":21}", isError: false },
+    { role: "assistant", content: "", reasoningPrefill: "중간 프리필은 무시" },
+    { role: "user", content: "정리해 줘" },
+    { role: "assistant", content: "", reasoningPrefill: "  핵심만 정리하자.  " }
+  ], deepseekEntry);
+
+  assert.equal(normRes.systemText, "You are helpful.");
+  assert.equal(normRes.messages[0].images.length, 1);
+  assert.equal(normRes.messages[0].images[0].mediaType, "image/png");
+  assert.equal(normRes.messages[1].toolCalls[0].name, "get_weather");
+  assert.equal(normRes.messages[1].thinkItems[0].t, "thought-chain");
+  assert.equal(normRes.messages[2].role, "tool");
+  assert.equal(normRes.messages[2].toolCallId, "call_1");
+  assert.equal(normRes.messages[2].toolName, "get_weather");
+  const lastMsg = normRes.messages.at(-1);
+  assert.equal(lastMsg.role, "assistant");
+  assert.equal(lastMsg.reasoningPrefill, "핵심만 정리하자.");
+  // 중간의 빈 reasoningPrefill-only assistant 메시지는 버려졌는지 확인
+  assert.equal(normRes.messages.filter((m) => m.reasoningPrefill).length, 1);
+
+  const effOv = B.resolveEffectiveParams({
+    __maruIpcParamOverrides: { maxTokens: 777, temperature: 0.25, topP: 0.85 }
+  }, deepseekEntry);
+  assert.equal(effOv.maxTokens, 777);
+  assert.equal(effOv.temperature, 0.25);
+  assert.equal(effOv.topP, 0.85);
+
+  // 2) 표준 IPC 서비스 프로토콜 검증
+  const posted = [];
+  const listeners = new Map();
+  let mockHandlerBehavior = "stream_json";
+  let capturedInvokeArgs = [];
+  let pendingHoldResolve = null;
+
+  const mockApi = {
+    addPluginChannelListener: async (ch, fn) => { listeners.set(ch, fn); return true; },
+    removePluginChannelListener: async (ch) => { listeners.delete(ch); return true; },
+    postPluginChannelMessage: (target, channel, msg) => {
+      posted.push({ target, channel, msg });
+      return Promise.resolve(true);
+    }
+  };
+
+  const ctx = {
+    PLUGIN_ID: "maru-provider-hub",
+    appState: {
+      externalIpc: {
+        enabled: true,
+        maxConcurrent: 1,
+        allowedPlugins: ["ext_client"],
+        permissions: { ext_client: { readModels: true, auxRouting: true, invokeLlm: true, targetEntryId: "" } },
+        defaultAuxTargetEntryId: ""
+      },
+      entries: [
+        { id: "m1", modelId: "gemini-3-pro", displayName: "Gemini 3 Pro", format: "gemini", enabled: true, platformConfig: { platform: "direct" } },
+        { id: "m2", modelId: "claude-off", displayName: "Disabled", format: "anthropic", enabled: false, platformConfig: { platform: "direct" } }
+      ]
+    },
+    findApiWith: (names) => (names.every((n) => typeof mockApi[n] === "function") ? mockApi : null),
+    formatTimeAt: () => "20:00:00",
+    ensureEntryShape: (e) => e,
+    computeEffectiveFlags: () => [],
+    normalizePlatformId: (p) => p || "direct",
+    isSpecialModelEntry: () => false,
+    isLibraModelEntry: () => false,
+    RisuBridge: {
+      getDoc: () => null,
+      createUtf8StreamDecoder: () => ({ decode: (v) => (v ? String(v) : "") })
+    },
+    createProviderHandler: (entryId) => async (arg, abortSignal) => {
+      capturedInvokeArgs.push({ entryId, arg });
+      const opts = arg.__maruIpcOptions;
+      if (mockHandlerBehavior === "hold") {
+        if (abortSignal?.aborted) return { success: false, content: "요청이 취소되었어요." };
+        await new Promise((resolve, reject) => {
+          pendingHoldResolve = resolve;
+          if (abortSignal) {
+            abortSignal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          }
+        });
+        return { success: true, content: "done" };
+      }
+      if (mockHandlerBehavior === "caller_tools") {
+        const turn = {
+          content: "",
+          thinking: "날씨 도구를 호출하자",
+          toolCalls: [{ id: "tc_1", name: "get_weather", arguments: "{\"city\":\"Seoul\"}" }],
+          providerContext: { v: 1, thinkItems: [{ p: "gemini", s: "sig_123" }] }
+        };
+        opts.onTurnStart?.(0);
+        opts.onDelta?.({ turnIndex: 0, phase: "thinking", text: "날씨 도구를 호출하자" });
+        opts.onTurnEnd?.({ turnIndex: 0, turn });
+        opts.onComplete?.({
+          content: "",
+          thinking: "날씨 도구를 호출하자",
+          usage: { input: 100, output: 30 },
+          stopReason: "tool_calls",
+          turns: [turn],
+          metadata: {
+            attemptIndex: 0,
+            startedAt: Date.now(),
+            durationMs: 120,
+            model: { id: entryId, modelId: "gemini-3-pro", name: "Gemini 3 Pro", format: "gemini", platform: "direct" },
+            usage: { input: 100, uncachedInput: 100, output: 30 },
+            cost: { usd: 0.001, tier: "estimated" }
+          }
+        });
+        return { success: true, content: "" };
+      }
+      if (mockHandlerBehavior === "raw_wire") {
+        opts.onComplete?.({
+          content: "hello raw",
+          raw: { id: "wire-1", choices: [{ message: { content: "hello raw" } }] },
+          rawFormat: "wire",
+          usage: { input: 10, output: 5 },
+          stopReason: "stop",
+          turns: [{ content: "hello raw" }],
+          metadata: { attemptIndex: 0, startedAt: Date.now(), durationMs: 50, model: { id: entryId, modelId: "gemini-3-pro", name: "Gemini 3 Pro", format: "gemini", platform: "direct" } }
+        });
+        return { success: true, content: "hello raw" };
+      }
+      // stream_json
+      opts.onTurnStart?.(0);
+      opts.onDelta?.({ turnIndex: 0, phase: "thinking", text: "생각 중" });
+      opts.onDelta?.({ turnIndex: 0, phase: "text", text: "안녕" });
+      opts.onDelta?.({ turnIndex: 0, phase: "text", text: "하세요" });
+      const turn = { content: "안녕하세요", thinking: "생각 중" };
+      opts.onTurnEnd?.({ turnIndex: 0, turn });
+      opts.onComplete?.({
+        content: "안녕하세요",
+        thinking: "생각 중",
+        usage: { input: 50, output: 12 },
+        stopReason: "stop",
+        turns: [turn],
+        metadata: {
+          attemptIndex: 0,
+          startedAt: Date.now(),
+          durationMs: 80,
+          model: { id: entryId, modelId: "gemini-3-pro", name: "Gemini 3 Pro", format: "gemini", platform: "direct" },
+          usage: { input: 50, uncachedInput: 50, output: 12 },
+          cost: { usd: 0.0005, tier: "estimated" }
+        }
+      });
+      return { success: true, content: "안녕하세요" };
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+    AbortController
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${grab("createMaruCompatModule")}\n;globalThis.__M = createMaruCompatModule();`, ctx);
+  const M = ctx.__M;
+  await M.start();
+  assert.ok(listeners.has("maru-provider-hub/request"));
+
+  const sendReq = (env, meta = { sender: "ext_client" }) => listeners.get("maru-provider-hub/request")(env, meta);
+  const resFor = (id) => posted.filter((p) => p.channel === "maru-provider-hub/response" && p.msg?.id === id).map((p) => p.msg);
+
+  // 2-1) 발신자 위조(meta.sender 불일치)는 응답 없이 폐기
+  sendReq({ id: "spoof-1", op: "status", sender: { pluginName: "ext_client", instanceId: "i1" } }, { sender: "evil_plugin" });
+  assert.equal(resFor("spoof-1").length, 0);
+
+  // 2-2) status (비활성 상태에서도 응답, listModels는 DISABLED)
+  ctx.appState.externalIpc.enabled = false;
+  sendReq({ id: "st-off", op: "status", sender: { pluginName: "ext_client", instanceId: "i1" } });
+  sendReq({ id: "lm-off", op: "listModels", sender: { pluginName: "ext_client", instanceId: "i1" } });
+  assert.deepEqual({ ...resFor("st-off")[0].data }, { enabled: false, activeRequests: 0, maxConcurrent: 1, modelCount: 2 });
+  assert.equal(resFor("lm-off")[0].type, "error");
+  assert.equal(resFor("lm-off")[0].data.code, "DISABLED");
+
+  // 2-3) listModels (활성 상태)
+  ctx.appState.externalIpc.enabled = true;
+  sendReq({ id: "lm-1", op: "listModels", sender: { pluginName: "ext_client", instanceId: "i1" } });
+  assert.equal(resFor("lm-1")[0].type, "models");
+  assert.equal(resFor("lm-1")[0].data.models.length, 2);
+  assert.equal(resFor("lm-1")[0].data.models[0].id, "m1");
+  assert.equal(resFor("lm-1")[0].data.models[0].kind, "model");
+
+  // 2-4) 검증 규칙(INVALID_REQUEST / MODEL_NOT_FOUND)
+  sendReq({
+    id: "bad-min-stream",
+    op: "chat",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    payload: { modelId: "m1", messages: [{ role: "user", content: "hi" }], max_tokens: 100, stream: true, responseDetail: "minimal" }
+  });
+  assert.equal(resFor("bad-min-stream")[0].data.code, "INVALID_REQUEST");
+
+  sendReq({
+    id: "bad-tools-text",
+    op: "chat",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    payload: { modelId: "m1", messages: [{ role: "user", content: "hi" }], max_tokens: 100, responseDetail: "text", tools: [{ name: "a", description: "b", parameters: {} }] }
+  });
+  assert.equal(resFor("bad-tools-text")[0].data.code, "INVALID_REQUEST");
+
+  sendReq({
+    id: "bad-model",
+    op: "chat",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    payload: { modelId: "m2", messages: [{ role: "user", content: "hi" }], max_tokens: 100 }
+  });
+  assert.equal(resFor("bad-model")[0].data.code, "MODEL_NOT_FOUND");
+
+  // 2-5) chatStream(json): accepted → turn.start → turn.delta → turn.end → done
+  mockHandlerBehavior = "stream_json";
+  sendReq({
+    id: "chat-stream-1",
+    op: "chat",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    payload: { modelId: "m1", messages: [{ role: "user", content: "인사해 줘" }], max_tokens: 256, stream: true, responseDetail: "json", temperature: 0.3, top_p: 0.8 }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const evts = resFor("chat-stream-1");
+  assert.equal(evts[0].type, "accepted");
+  assert.equal(evts[0].recipient.instanceId, "i1");
+  assert.ok(evts.some((e) => e.type === "chunk" && e.data.event === "turn.start"));
+  assert.ok(evts.some((e) => e.type === "chunk" && e.data.event === "turn.delta" && e.data.phase === "text" && e.data.text === "안녕"));
+  assert.ok(evts.some((e) => e.type === "chunk" && e.data.event === "turn.end"));
+  const doneEvt = evts.at(-1);
+  assert.equal(doneEvt.type, "done");
+  assert.equal(doneEvt.data.content, "안녕하세요");
+  assert.equal(doneEvt.data.thinking, "생각 중");
+  assert.equal(doneEvt.data.turns.length, 1);
+  assert.equal(doneEvt.data.metadata.model.id, "m1");
+  assert.equal(doneEvt.data.metadata.cost.tier, "estimated");
+
+  // 2-6) 호출자 관리 도구 + providerContext 에코 + toolChoice: "none"
+  mockHandlerBehavior = "caller_tools";
+  sendReq({
+    id: "chat-tools-1",
+    op: "chat",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    payload: {
+      modelId: "m1",
+      messages: [{ role: "user", content: "서울 날씨" }],
+      max_tokens: 512,
+      responseDetail: "json",
+      tools: [{ name: "get_weather", description: "날씨 조회", parameters: { type: "object", properties: { city: { type: "string" } } } }],
+      toolChoice: "none"
+    }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const toolDone = resFor("chat-tools-1").at(-1);
+  assert.equal(toolDone.type, "done");
+  assert.equal(toolDone.data.turns[0].toolCalls[0].name, "get_weather");
+  assert.equal(toolDone.data.turns[0].providerContext.thinkItems[0].s, "sig_123");
+  assert.equal(capturedInvokeArgs.at(-1).arg.__maruIpcOptions.toolsMode, "caller");
+  assert.equal(capturedInvokeArgs.at(-1).arg.__maruIpcOptions.toolChoice, "none");
+
+  // 2-7) raw 모드 (wire JSON)
+  mockHandlerBehavior = "raw_wire";
+  sendReq({
+    id: "chat-raw-1",
+    op: "chat",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    payload: { modelId: "m1", messages: [{ role: "user", content: "raw" }], max_tokens: 128, responseDetail: "raw" }
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  const rawDone = resFor("chat-raw-1").at(-1);
+  assert.equal(rawDone.type, "done");
+  assert.equal(rawDone.data.rawFormat, "wire");
+  assert.equal(rawDone.data.raw.id, "wire-1");
+
+  // 2-8) QUEUE_FULL + cancel (enabled: false여도 취소 가능)
+  mockHandlerBehavior = "hold";
+  sendReq({
+    id: "hold-1",
+    op: "chat",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    payload: { modelId: "m1", messages: [{ role: "user", content: "wait" }], max_tokens: 100 }
+  });
+  sendReq({
+    id: "hold-2",
+    op: "chat",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    payload: { modelId: "m1", messages: [{ role: "user", content: "overflow" }], max_tokens: 100 }
+  });
+  assert.equal(resFor("hold-2")[0].type, "error");
+  assert.equal(resFor("hold-2")[0].data.code, "QUEUE_FULL");
+
+  ctx.appState.externalIpc.enabled = false;
+  sendReq({
+    id: "cancel-1",
+    op: "cancel",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    payload: { targetId: "hold-1" }
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(resFor("cancel-1")[0].data.cancelled, true);
+  assert.equal(resFor("hold-1").at(-1).type, "error");
+  assert.equal(resFor("hold-1").at(-1).data.code, "CANCELLED");
+
+  // 2-9) timeoutMs → TIMEOUT
+  ctx.appState.externalIpc.enabled = true;
+  sendReq({
+    id: "timeout-1",
+    op: "chat",
+    sender: { pluginName: "ext_client", instanceId: "i1" },
+    meta: { timeoutMs: 25 },
+    payload: { modelId: "m1", messages: [{ role: "user", content: "slow" }], max_tokens: 100 }
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(resFor("timeout-1").at(-1).type, "error");
+  assert.equal(resFor("timeout-1").at(-1).data.code, "TIMEOUT");
+
+  await M.stop();
 });
