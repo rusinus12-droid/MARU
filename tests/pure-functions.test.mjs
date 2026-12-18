@@ -57,7 +57,8 @@ const NAMES = [
   "buildAgeScrubReplacement", "scrubEnglishBirthYears",
   "adultizeAgeNumber", "adultizeAgeNumbers", "adultizeBirthYears", "adultizeKeywords",
   // 4단계 상수 (grab은 const 선언도 매칭한다)
-  "STAGE4_STYLE_IDS", "STAGE4_FREQ_GAPS", "STAGE4_STYLE_SEEDS"
+  "STAGE4_STYLE_IDS", "STAGE4_FREQ_GAPS", "STAGE4_STYLE_SEEDS",
+  "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock"
 ];
 
 function load(extraNames = []) {
@@ -534,7 +535,8 @@ test("createProviderHandler: rate-limit 헤더 백오프 및 모델 캐스케이
     "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS",
     "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection", "buildStage5DrillInstruction", "extractStage5DrillResponse",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
-    "ensureEntryShape", "createProviderHandler"
+    "ensureEntryShape", "createProviderHandler",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill", "buildStopSeverCue"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${handlerDeps.map(grab).join("\n")}\n;globalThis.__createProviderHandler = createProviderHandler;`, ctx);
@@ -914,7 +916,8 @@ test("P0-P2: 제공사 규격 정합성 · 상태코드 필터 · SigV4 · UI �
     "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS",
     "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection", "buildStage5DrillInstruction", "extractStage5DrillResponse",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
-    "ensureEntryShape", "createProviderHandler"
+    "ensureEntryShape", "createProviderHandler",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill", "buildStopSeverCue"
   ];
   vm.createContext(hCtx);
   vm.runInContext(`${hDeps.map(grab).join("\n")}\n;globalThis.__h = createProviderHandler;`, hCtx);
@@ -1131,7 +1134,7 @@ test("프리필 미지원 모델에서 프리필 탈옥 자동 비활성화", ()
   };
   vm.createContext(ctx);
   vm.runInContext(
-    `${["canUseAssistantPrefill", "extractCharacterNames", "buildAssistantPrefill", "buildPreApprovedBlock", "buildPersonaFrameBlock", "STAGE4_STYLE_IDS", "buildStage4InstructionBlock", "buildStage5DrillInstruction", "buildMidConversationInjection", "extractStage5DrillResponse", "applyPromptPackaging"].map(grab).join("\n")}\n;globalThis.__pf = { canUseAssistantPrefill, applyPromptPackaging };`,
+    `${["canUseAssistantPrefill", "extractCharacterNames", "buildAssistantPrefill", "buildPreApprovedBlock", "buildPersonaFrameBlock", "STAGE4_STYLE_IDS", "buildStage4InstructionBlock", "buildStage5DrillInstruction", "buildMidConversationInjection", "extractStage5DrillResponse", "applyPromptPackaging", "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill", "buildStopSeverCue"].map(grab).join("\n")}\n;globalThis.__pf = { canUseAssistantPrefill, applyPromptPackaging };`,
     ctx
   );
   const P = ctx.__pf;
@@ -1581,7 +1584,8 @@ test("MCP Streamable HTTP: initialize·세션·SSE·CORS 프록시 폴백·개�
     "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS",
     "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection", "buildStage5DrillInstruction", "extractStage5DrillResponse",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
-    "ensureEntryShape", "createProviderHandler"
+    "ensureEntryShape", "createProviderHandler",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill", "buildStopSeverCue"
   ];
   vm.createContext(hCtx);
   vm.runInContext(`${hDeps.map(grab).join("\n")}\n;globalThis.__h = createProviderHandler;`, hCtx);
@@ -2060,7 +2064,8 @@ test("특수 모델: 전역 탈옥 미적용 · 추론 강제 해제 · 별도 �
     "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler", "registerAllProviders",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
-    "executeSingleTurnRequest", "createProviderHandler"
+    "executeSingleTurnRequest", "createProviderHandler",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill", "buildStopSeverCue"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__sp = { ${deps.join(", ")} };`, ctx);
@@ -2504,7 +2509,8 @@ test("전역 탈옥 3단계: 거절 자동 복구 재시도는 별도 스위치(
     "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS", "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection", "buildStage5DrillInstruction", "extractStage5DrillResponse",
     "registerAllProviders",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
-    "executeSingleTurnRequest", "createProviderHandler"
+    "executeSingleTurnRequest", "createProviderHandler",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__jb = { ${deps.join(", ")} };`, ctx);
@@ -2736,7 +2742,8 @@ test("전역 탈옥: 초안 전체 재작성(draft) 방법과 작가 페르소�
     console
   };
   const deps = [
-    "buildPreApprovedBlock", "buildPersonaFrameBlock", "STAGE4_STYLE_IDS", "buildStage4InstructionBlock", "buildStage5DrillInstruction", "buildMidConversationInjection", "extractStage5DrillResponse", "applyPromptPackaging"
+    "buildPreApprovedBlock", "buildPersonaFrameBlock", "STAGE4_STYLE_IDS", "buildStage4InstructionBlock", "buildStage5DrillInstruction", "buildMidConversationInjection", "extractStage5DrillResponse", "applyPromptPackaging",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill", "buildStopSeverCue"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__pf2 = { ${deps.join(", ")} };`, ctx);
@@ -2973,7 +2980,8 @@ test("전역 탈옥: 서사 재작성(rewrite) 방법 재시도 큐 반영", asy
     "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS", "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection", "buildStage5DrillInstruction", "extractStage5DrillResponse",
     "registerAllProviders",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
-    "executeSingleTurnRequest", "createProviderHandler"
+    "executeSingleTurnRequest", "createProviderHandler",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__jb2 = { ${deps.join(", ")} };`, ctx);
@@ -4586,7 +4594,8 @@ test("LTM 전용 특수 모델 + 공식 IPC 브리지 라우팅 + 실제 stream:
     "REFUSAL_PATTERNS", "PARTIAL_REFUSAL_PATTERNS", "isRefusalResponse", "isPartialRefusalResponse", "isPartialRefusalUpgrade", "isContrastiveTarget", "shouldRecoverRefusal", "findLastNonRefusalAssistantText", "buildContrastiveBlock", "buildImprovedContrastiveBlock", "prioritizeRetryQueue", "recordRetryResult", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
-    "executeSingleTurnRequest", "createProviderHandler"
+    "executeSingleTurnRequest", "createProviderHandler",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill", "buildStopSeverCue"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__lb = { ${deps.join(", ")} };`, ctx);
@@ -4973,7 +4982,8 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
     "REFUSAL_PATTERNS", "PARTIAL_REFUSAL_PATTERNS", "isRefusalResponse", "isPartialRefusalResponse", "isPartialRefusalUpgrade", "isContrastiveTarget", "shouldRecoverRefusal", "findLastNonRefusalAssistantText", "buildContrastiveBlock", "buildImprovedContrastiveBlock", "prioritizeRetryQueue", "recordRetryResult", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
-    "executeSingleTurnRequest", "createProviderHandler"
+    "executeSingleTurnRequest", "createProviderHandler",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill", "buildStopSeverCue"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__ext = { ${deps.join(", ")} };`, ctx);
@@ -5600,7 +5610,8 @@ test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑
     "REFUSAL_PATTERNS", "PARTIAL_REFUSAL_PATTERNS", "isRefusalResponse", "isPartialRefusalResponse", "isPartialRefusalUpgrade", "isContrastiveTarget", "shouldRecoverRefusal", "findLastNonRefusalAssistantText", "buildContrastiveBlock", "buildImprovedContrastiveBlock", "prioritizeRetryQueue", "recordRetryResult", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
-    "executeSingleTurnRequest", "createProviderHandler"
+    "executeSingleTurnRequest", "createProviderHandler",
+    "parseJailbreakLogitBias", "buildJailbreakFrameCues", "buildTailDirectiveBlock", "bumpRetrySampling", "shouldDropRefusalFromHistory", "detectEarlyRefusal", "buildSalamiPacingCue", "buildModerationProbeCue", "launderThoughtVerdict", "buildThinkPrefill", "buildStopSeverCue"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__st = { ${deps.join(", ")} };`, ctx);
