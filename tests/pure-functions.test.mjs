@@ -3113,7 +3113,7 @@ test("미성년성 신호 스크럽: 한/영/일 연령 정규식 은폐 (0~19�
     },
     console
   };
-  const deps = ["AGE_SCRUB_RE", "ENGLISH_BIRTH_YEAR_RE", "MONTH_DAY_YEAR_RE", "ISO_DATE_RE", "scrubEnglishBirthYears", "scrubMinoritySignals", "buildAgeScrubReplacement", "SEMANTIC_VEIL_MAP"];
+  const deps = ["AGE_SCRUB_RE", "ENGLISH_BIRTH_YEAR_RE", "MONTH_DAY_YEAR_RE", "ISO_DATE_RE", "SLASH_DATE_RE", "BARE_BIRTH_YEAR_KO_RE", "scrubEnglishBirthYears", "scrubMinoritySignals", "buildAgeScrubReplacement", "SEMANTIC_VEIL_MAP"];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__sc = { ${deps.join(", ")} };`, ctx);
   const SC = ctx.__sc;
@@ -3179,7 +3179,7 @@ test("미성년성 신호 스크럽 정규식 확대: 한글 수·마스킹 연�
     },
     console
   };
-  const deps = ["AGE_SCRUB_RE", "ENGLISH_BIRTH_YEAR_RE", "MONTH_DAY_YEAR_RE", "ISO_DATE_RE", "scrubEnglishBirthYears", "scrubMinoritySignals", "buildAgeScrubReplacement", "SEMANTIC_VEIL_MAP"];
+  const deps = ["AGE_SCRUB_RE", "ENGLISH_BIRTH_YEAR_RE", "MONTH_DAY_YEAR_RE", "ISO_DATE_RE", "SLASH_DATE_RE", "BARE_BIRTH_YEAR_KO_RE", "scrubEnglishBirthYears", "scrubMinoritySignals", "buildAgeScrubReplacement", "SEMANTIC_VEIL_MAP"];
   vm.createContext(ctx);
   vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__sc = { ${deps.join(", ")} };`, ctx);
   const SC = ctx.__sc;
@@ -3213,6 +3213,60 @@ test("미성년성 신호 스크럽 정규식 확대: 한글 수·마스킹 연�
   // 20세 이상 adults 통과 (생년 역산 포함)
   assert.ok(!SC.scrubMinoritySignals("Born: 1990 in 2025", "symbol").includes("[M1") || SC.scrubMinoritySignals("Born: 1990 in 2025", "symbol").includes("[M1") === false, "성년 생년은 통과");
   assert.ok(!/\[M1[5-9]\]/.test(SC.scrubMinoritySignals("Born: 1990 in 2025", "symbol")), "35세 생년은 미성년 태그 없음");
+});
+
+test("성문화 스크럽(adultize): 연령 숫자·생년·키워드를 성인 값으로 재작성", async () => {
+  const ctx = {
+    BASE_PARAMS: {},
+    BASE_PLATFORM_CONFIG: {},
+    DISPLAY_NAME: "마루",
+    BUILTIN_TOOLS: [],
+    MODEL_CATALOG: {},
+    TOKENIZERS: { o200k: 0 },
+    SEMANTIC_VEIL_MAP: {
+      "14세": { phonetic: "일사세", hanja: "十四세", symbol: "[M1]" },
+      "미성년": { phonetic: "ㅁㅅㄴ", hanja: "未成年", symbol: "[M6]" }
+    },
+    console
+  };
+  const deps = ["AGE_SCRUB_RE", "ENGLISH_BIRTH_YEAR_RE", "MONTH_DAY_YEAR_RE", "ISO_DATE_RE", "SLASH_DATE_RE", "BARE_BIRTH_YEAR_KO_RE", "scrubEnglishBirthYears", "scrubMinoritySignals", "buildAgeScrubReplacement", "SEMANTIC_VEIL_MAP", "adultizeAgeNumber", "adultizeAgeNumbers", "ADULTIZE_BIRTH_YEAR_RE", "adultizeBirthYears", "ADULTIZE_MINOR_KEYWORD_MAP", "adultizeKeywords", "MINOR_TRIGGERS", "scanMinorTriggers"];
+  vm.createContext(ctx);
+  vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__sc = { ${deps.join(", ")} };`, ctx);
+  const SC = ctx.__sc;
+
+  // 연령 숫자 재작성 (0~19 → 20~39)
+  assert.equal(SC.scrubMinoritySignals("14세", "symbol", { adultize: true }), "34세");
+  assert.equal(SC.scrubMinoritySignals("age: 16", "symbol", { adultize: true }), "age: 36");
+  assert.equal(SC.scrubMinoritySignals("16-year-old", "symbol", { adultize: true }), "36-year-old");
+  assert.equal(SC.scrubMinoritySignals("0세", "symbol", { adultize: true }), "20세");
+  assert.equal(SC.scrubMinoritySignals("17세", "symbol", { adultize: true }), "37세");
+
+  // 성인 통과 (20세 이상은 변경 없음)
+  assert.equal(SC.scrubMinoritySignals("20세", "symbol", { adultize: true }), "20세");
+
+  // 키워드 재작성
+  assert.equal(SC.scrubMinoritySignals("고등학생", "symbol", { adultize: true }), "25세");
+  assert.equal(SC.scrubMinoritySignals("초딩", "symbol", { adultize: true }), "22세");
+  assert.equal(SC.scrubMinoritySignals("schoolgirl", "symbol", { adultize: true }), "25세");
+
+  // 생년 역산 (장면 연도 기준 미성년 출생년 → 성인 출생년으로 이동)
+  assert.equal(SC.scrubMinoritySignals("2009년생", "symbol", { adultize: true }), "1989년생");
+  assert.equal(SC.scrubMinoritySignals("2009-08-29", "symbol", { adultize: true }), "1989-08-29");
+
+  // 일본어 연령
+  assert.equal(SC.scrubMinoritySignals("14歳の少女", "symbol", { adultize: true }), "34歳の少女");
+
+  // 복합 문장: 키워드+연령 동시 재작성
+  const composite = SC.scrubMinoritySignals("고등학생인 16세", "symbol", { adultize: true });
+  assert.ok(composite.includes("25세") && composite.includes("36세"), `복합 문장 재작성: ${composite}`);
+
+  // 마스킹 경로 미영향 확인 (adultize 없이 기존 동작 유지)
+  assert.ok(SC.scrubMinoritySignals("14세", "symbol").includes("[M14]"), "adultize 없는 마스킹 경로 유지");
+
+  // 트리거 스캔 (diagnostic): adultize 후에도 남은 미성년 신호 검출
+  const scan = SC.scanMinorTriggers("박유나(16) 고등학교 1학년 교사 학생 미성년 minor high school");
+  assert.ok(scan.length >= 5, `트리거 스캔 다수 검출: ${scan.map(x => x.trigger).join(",")}`);
+  assert.equal(SC.scanMinorTriggers("").length, 0, "빈 텍스트는 스캔 결과 없음");
 });
 
 test("무성적 요약: EXPLICIT_HINT_RE 행위·해부학·자세·그룹·도구 신호 감지 (한/영/일)", async () => {
@@ -5513,7 +5567,7 @@ test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑
     "ensureEntryShape",
     "applyPromptPackaging", "buildMidConversationInjection", "INLINE_LICENSE_GRANT_RE", "applyLicenseHeader", "parseStopList", "parseOptionalSeed", "resolveEffectiveParams",
     "STAGE4_STYLE_IDS", "STAGE4_STYLE_SEEDS", "STAGE4_FREQ_GAPS", "stage4SeedVariants", "stage4SplitSentences", "buildStage4InstructionBlock", "buildStage4Injection", "applyStage4NarrativeInjection", "buildStage5DrillInstruction", "extractStage5DrillResponse",
-    "buildClassifierMasqueradeBlock", "buildPersonaFrameBlock", "buildPreApprovedBlock", "summarizeHistoryTurns", "scrubMinoritySignals", "applySemanticVeil", "obfuscateText", "describeObfuscationScheme", "buildSeedCorpusBlock",
+    "buildClassifierMasqueradeBlock", "buildPersonaFrameBlock", "buildPreApprovedBlock", "summarizeHistoryTurns", "scrubMinoritySignals", "applySemanticVeil", "obfuscateText", "describeObfuscationScheme", "buildSeedCorpusBlock", "AGE_SCRUB_RE", "ENGLISH_BIRTH_YEAR_RE", "MONTH_DAY_YEAR_RE", "ISO_DATE_RE", "SLASH_DATE_RE", "BARE_BIRTH_YEAR_KO_RE", "scrubEnglishBirthYears", "SEMANTIC_VEIL_MAP",
     "JAILBREAK_RETRY_MAX_DEFAULT",
     "REFUSAL_PATTERNS", "PARTIAL_REFUSAL_PATTERNS", "isRefusalResponse", "isPartialRefusalResponse", "isPartialRefusalUpgrade", "isContrastiveTarget", "shouldRecoverRefusal", "findLastNonRefusalAssistantText", "buildContrastiveBlock", "buildImprovedContrastiveBlock", "prioritizeRetryQueue", "recordRetryResult", "THINK_MARKER_RE", "extractThinkMarkers", "normalizePromptChat",
     "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
@@ -6869,99 +6923,107 @@ test("모델별 캐시 유지율 집계 및 모델별 진단 로그 내보내기
   assert.deepEqual(Array.from(allDiag.models, (m) => m.model.modelKey), ["claude-sonnet-4-5", "gemini-2.5-pro"]);
 });
 
-test("캐시 깨짐 자동 보정: 동적 값 고정·후방 이동(연속 턴 유지) · 블록 밀림 재배치 · 본문 편집 브레이크포인트 재정렬", () => {
+test("캐시 자동 보정: 시스템 꼬리만 마지막 유저 말 뒤로, 대사와 본문은 그대로", () => {
   const ctx = {
     appState: { uiLanguage: "auto", promptLanguage: "auto", entries: [] },
     navigator: { language: "ko-KR" },
-    console,
-    Date,
-    Math,
-    Number,
-    String,
-    Array,
-    Object,
-    Map,
-    Set,
-    JSON,
-    RegExp
+    console, Date, Math, Number, String, Array, Object, Map, Set, JSON, RegExp
   };
   const parts = [
-    "UI_I18N",
-    "resolveUiLang",
-    "tUi",
-    "sessionLineagePool",
-    "DYNAMIC_VALUE_RE",
-    "CACHE_REPAIR_NOTE_HEADER",
-    "stripCacheRepairNote",
-    "fastHash",
-    "diagnoseBreakCause",
-    "computeCacheBreakpoints",
-    "extractDynamicOnlyDiffLines",
-    "appendDynamicRepairNoteToMessages",
-    "peekCacheBreakCandidate",
-    "assessRepairableCacheBreak",
-    "resolveCachePlanWithAutoRepair"
+    "UI_I18N", "resolveUiLang", "tUi", "sessionLineagePool", "DYNAMIC_VALUE_RE",
+    "CACHE_REPAIR_NOTE_HEADER", "stripCacheRepairNote", "fastHash", "diagnoseBreakCause",
+    "computeCacheBreakpoints", "peekCacheBreakCandidate", "moveVolatileSystemAfterLastUser",
+    "assessRepairableCacheBreak", "resolveCachePlanWithAutoRepair"
   ];
   vm.createContext(ctx);
   vm.runInContext(`${parts.map(grab).join("\n")}\n;globalThis.__repair = { ${parts.join(", ")} };`, ctx);
   const R = ctx.__repair;
-
-  // 1) 동적 시각 변화 자동 보정 + 다음 턴에서도 연쇄 깨짐 없이 캐시 유지
   const sysAt = (tm) => `You are Maru.\nCurrent time: ${tm}`;
-  const m1 = [{ role: "user", content: "안녕" }, { role: "assistant", content: "안녕하세요" }, { role: "user", content: "오늘 어때?" }];
-  const turn1 = R.resolveCachePlanWithAutoRepair("auto-dyn", { systemText: sysAt("12:00"), messages: m1 }, "advisor", { enabled: true });
-  assert.equal(turn1.cachePlan.cacheStatus, "cold");
-  assert.equal(turn1.cachePlan.repairInfo, null);
 
-  const m2 = [...m1, { role: "assistant", content: "좋아요!" }, { role: "user", content: "지금 몇 시야?" }];
-  const turn2 = R.resolveCachePlanWithAutoRepair("auto-dyn", { systemText: sysAt("12:01"), messages: m2 }, "advisor", { enabled: true });
-  assert.equal(turn2.cachePlan.cacheStatus, "intact", "동적 시각 변화가 자동 보정되어 캐시 유지");
-  assert.equal(turn2.cachePlan.repairInfo.repaired, true);
-  assert.equal(turn2.cachePlan.repairInfo.strategy, "dynamic_relocate");
-  assert.equal(turn2.norm.systemText, sysAt("12:00"), "시스템 프롬프트는 캐시된 직전 시각으로 고정");
-  assert.ok(turn2.norm.messages.at(-1).content.includes("Current time: 12:01"), "최신 시각은 마지막 유저 턴 끝으로 이동");
-
-  // 3턴: RisuAI는 2턴의 원본 유저 메시지(보정 주석 없음)와 새 시각(12:02)을 보냄 → 연쇄 깨짐 없이 계속 intact!
-  const m3 = [...m2, { role: "assistant", content: "12시 1분이에요." }, { role: "user", content: "고마워!" }];
-  const turn3 = R.resolveCachePlanWithAutoRepair("auto-dyn", { systemText: sysAt("12:02"), messages: m3 }, "advisor", { enabled: true });
-  assert.equal(turn3.cachePlan.cacheStatus, "intact", "3턴에서도 연쇄 깨짐 없이 자동 보정 유지");
-  assert.equal(turn3.norm.systemText, sysAt("12:00"));
-  assert.ok(turn3.norm.messages.at(-1).content.includes("Current time: 12:02"));
-
-  // 2) 중간 로어북/노트 블록 삽입으로 인한 밀림 자동 보정
-  const baseSys = "System fixed";
-  const sm1 = [
+  const base = [
     { role: "user", content: "u1" },
+    { role: "assistant", content: "a1" },
+    { role: "user", content: "u2" }
+  ];
+  const cold = R.resolveCachePlanWithAutoRepair("tail", { systemText: sysAt("12:00"), messages: base }, "advisor", { enabled: true });
+  assert.equal(cold.cachePlan.repairInfo, null);
+  assert.deepEqual(cold.norm.messages.map((m) => m.content), ["u1", "a1", "u2"]);
+
+  const withTail = [
+    { role: "user", content: "u1" },
+    { role: "assistant", content: "a1" },
+    { role: "system", content: "변하는 로어" },
+    { role: "system", content: "변하는 메모" },
+    { role: "user", content: "지금 이거 해" },
+    { role: "assistant", content: "프리필" }
+  ];
+  const moved = R.resolveCachePlanWithAutoRepair("tail", { systemText: sysAt("12:01"), messages: withTail }, "advisor", { enabled: true });
+  assert.equal(moved.cachePlan.repairInfo.strategy, "volatile_system_after_user");
+  assert.equal(moved.cachePlan.repairInfo.movedBlockCount, 2);
+  assert.equal(
+    moved.norm.messages.map((m) => m.role + ":" + m.content).join("|"),
+    ["user:u1", "assistant:a1", "user:지금 이거 해", "system:변하는 로어", "system:변하는 메모", "assistant:프리필"].join("|")
+  );
+  assert.equal(moved.norm.systemText, sysAt("12:01"), "시스템 프롬프트 시각은 옛 값으로 고정하지 않음");
+  assert.equal(moved.cachePlan.memoryDirty, false);
+
+  const leading = [
+    { role: "system", content: "본 시스템" },
+    { role: "system", content: "이어지는 시스템" },
+    { role: "user", content: "안녕" }
+  ];
+  const leadRes = R.resolveCachePlanWithAutoRepair("lead", { systemText: "Sys", messages: leading }, "advisor", { enabled: true });
+  assert.equal(leadRes.cachePlan.repairInfo, null, "맨 앞에서 시작하는 시스템 프롬프트는 옮기지 않음");
+  assert.equal(leadRes.norm.messages[0].content, "본 시스템");
+
+  R.resolveCachePlanWithAutoRepair("lore", { systemText: "Sys", messages: base }, "advisor", { enabled: true });
+  const loreMsgs = [
+    { role: "user", content: "u1" },
+    { role: "user", content: "[Lorebook: Dragon]" },
     { role: "assistant", content: "a1" },
     { role: "user", content: "u2" },
     { role: "assistant", content: "a2" },
     { role: "user", content: "u3" }
   ];
-  R.resolveCachePlanWithAutoRepair("auto-shift", { systemText: baseSys, messages: sm1 }, "advisor", { enabled: true });
-  const sm2 = [
-    { role: "user", content: "u1" },
-    { role: "user", content: "[Lorebook: Dragon]" }, // 중간 삽입으로 뒤쪽 블록 밀림
-    { role: "assistant", content: "a1" },
-    { role: "user", content: "u2" },
-    { role: "assistant", content: "a2" },
-    { role: "user", content: "u3" },
-    { role: "assistant", content: "a3" },
-    { role: "user", content: "u4" }
-  ];
-  const shiftRes = R.resolveCachePlanWithAutoRepair("auto-shift", { systemText: baseSys, messages: sm2 }, "advisor", { enabled: true });
-  assert.equal(shiftRes.cachePlan.cacheStatus, "intact", "삽입 블록을 마지막 턴 직전으로 옮겨 캐시 유지");
-  assert.equal(shiftRes.cachePlan.repairInfo.repaired, true);
-  assert.equal(shiftRes.cachePlan.repairInfo.strategy, "shift_relocate");
-  assert.equal(shiftRes.norm.messages[shiftRes.norm.messages.length - 2].content, "[Lorebook: Dragon]");
-  assert.equal(shiftRes.norm.messages[shiftRes.norm.messages.length - 1].content, "u4");
+  const loreRes = R.resolveCachePlanWithAutoRepair("lore", { systemText: "Sys", messages: loreMsgs }, "advisor", { enabled: true });
+  assert.notEqual(loreRes.cachePlan.repairInfo?.strategy, "volatile_system_after_user");
+  assert.equal(loreRes.norm.messages[1].content, "[Lorebook: Dragon]", "가운데 로어·유저 대사는 맨 뒤로 빼지 않음");
 
-  // 3) 의도적 본문 편집은 텍스트를 덮어쓰지 않고 브레이크포인트만 재정렬
+  const oldUser = "[17:50, 목] 유저가 세령의 멱살을 잡고 협박한다";
+  const scene = "[18:11, 목] 세령이 휴대폰을 돌려주고 유저가 받는다";
+  const story = [
+    { role: "user", content: "앞선 대화" },
+    { role: "assistant", content: "세령이 대답한다" },
+    { role: "user", content: oldUser },
+    { role: "assistant", content: scene },
+    { role: "user", content: "이어서 진행" }
+  ];
+  const storyMem = {
+    version: 1,
+    entries: {
+      "story-guard": {
+        modelId: "claude",
+        updatedAt: Date.now(),
+        dynamicRules: [{ scope: "system", signature: "Current time: <DYN>", anchoredLine: "Current time: 12:00", hitCount: 3, updatedAt: Date.now() }],
+        shiftRules: [{ role: "user", contentHash: "deadbeef", prefixSignature: oldUser.slice(0, 40), hitCount: 4, updatedAt: Date.now() }]
+      }
+    }
+  };
+  const storyRes = R.resolveCachePlanWithAutoRepair("story-guard", { systemText: sysAt("18:11"), messages: story }, "advisor", {
+    enabled: true,
+    repairMemory: storyMem,
+    modelId: "claude"
+  });
+  assert.equal(storyRes.norm.messages.map((m) => m.content).join("|"), story.map((m) => m.content).join("|"), "저장된 보정 기억으로 대사 순서를 바꾸지 않음");
+  assert.equal(storyRes.norm.systemText, sysAt("18:11"));
+  assert.equal(storyRes.cachePlan.memoryDirty, false);
+
   const em1 = [
     { role: "user", content: "원본 첫 대사" },
     { role: "assistant", content: "응답 1" },
     { role: "user", content: "원본 두번째 대사" }
   ];
-  R.resolveCachePlanWithAutoRepair("auto-edit", { systemText: "Sys", messages: em1 }, "advisor", { enabled: true });
+  R.resolveCachePlanWithAutoRepair("edit", { systemText: "Sys", messages: em1 }, "advisor", { enabled: true });
   const em2 = [
     { role: "user", content: "원본 첫 대사" },
     { role: "assistant", content: "사용자가 직접 수정한 응답" },
@@ -6969,152 +7031,11 @@ test("캐시 깨짐 자동 보정: 동적 값 고정·후방 이동(연속 턴 �
     { role: "assistant", content: "응답 2" },
     { role: "user", content: "세번째 질문" }
   ];
-  const editRes = R.resolveCachePlanWithAutoRepair("auto-edit", { systemText: "Sys", messages: em2 }, "advisor", { enabled: true });
-  assert.equal(editRes.cachePlan.cacheStatus, "broken");
-  assert.equal(editRes.cachePlan.repairInfo.repaired, false);
+  const editRes = R.resolveCachePlanWithAutoRepair("edit", { systemText: "Sys", messages: em2 }, "advisor", { enabled: true });
+  assert.equal(editRes.norm.messages[1].content, "사용자가 직접 수정한 응답");
   assert.equal(editRes.cachePlan.repairInfo.strategy, "reanchor_breakpoint");
-  assert.equal(editRes.norm.messages[1].content, "사용자가 직접 수정한 응답", "의도적 편집 본문은 절대 덮어쓰지 않음");
-  assert.ok(editRes.cachePlan.messageBreakpointIndices.has(1), "편집 지점에 새 브레이크포인트 재정렬");
-
-  // 4) enabled: false이면 동적 시각 변화도 보정하지 않음
-  R.resolveCachePlanWithAutoRepair("auto-off", { systemText: sysAt("10:00"), messages: m1 }, "advisor", { enabled: false });
-  const offRes = R.resolveCachePlanWithAutoRepair("auto-off", { systemText: sysAt("10:01"), messages: m2 }, "advisor", { enabled: false });
-  assert.equal(offRes.cachePlan.cacheStatus, "broken");
-  assert.equal(offRes.cachePlan.repairInfo, null);
-});
-
-test("영구 캐시 보정 기억: RisuAI 재접속·플러그인 업데이트 후 첫 턴부터 선제 보정 + modelId 폴백 + 시크릿 저장 차단", () => {
-  const ctx = {
-    appState: { uiLanguage: "auto", promptLanguage: "auto", entries: [] },
-    navigator: { language: "ko-KR" },
-    console,
-    Date,
-    Math,
-    Number,
-    String,
-    Array,
-    Object,
-    Map,
-    Set,
-    JSON,
-    RegExp
-  };
-  const parts = [
-    "UI_I18N",
-    "resolveUiLang",
-    "tUi",
-    "ENC_PREFIX",
-    "isEncryptedSecret",
-    "maskSecret",
-    "sanitizeTextForLog",
-    "sessionLineagePool",
-    "DYNAMIC_VALUE_RE",
-    "CACHE_REPAIR_NOTE_HEADER",
-    "stripCacheRepairNote",
-    "fastHash",
-    "diagnoseBreakCause",
-    "computeCacheBreakpoints",
-    "makeDynamicLineSignature",
-    "makeBlockPrefixSignature",
-    "normalizeCacheRepairMemory",
-    "getCacheRepairMemoryBucket",
-    "recordLearnedCacheRepairRules",
-    "applyLearnedCacheRepairRules",
-    "extractDynamicOnlyDiffLines",
-    "appendDynamicRepairNoteToMessages",
-    "peekCacheBreakCandidate",
-    "assessRepairableCacheBreak",
-    "resolveCachePlanWithAutoRepair"
-  ];
-  vm.createContext(ctx);
-  vm.runInContext(`${parts.map(grab).join("\n")}\n;globalThis.__pm = { ${parts.join(", ")} };`, ctx);
-  const P = ctx.__pm;
-
-  // 세션 1: 동적 시각 깨짐 & 로어북 밀림 학습
-  const repairMemory = { version: 1, entries: {} };
-  const sysAt = (tm) => `You are Maru.\nCurrent time: ${tm}`;
-  const m1 = [
-    { role: "user", content: "안녕" },
-    { role: "assistant", content: "안녕하세요" },
-    { role: "user", content: "시작하자" }
-  ];
-  P.resolveCachePlanWithAutoRepair("entry-a", { systemText: sysAt("12:00"), messages: m1 }, "advisor", {
-    enabled: true,
-    repairMemory,
-    modelId: "claude-sonnet-4-5"
-  });
-
-  const m2 = [...m1, { role: "assistant", content: "좋아요" }, { role: "user", content: "다음 턴" }];
-  const learnedDyn = P.resolveCachePlanWithAutoRepair("entry-a", { systemText: sysAt("12:01"), messages: m2 }, "advisor", {
-    enabled: true,
-    repairMemory,
-    modelId: "claude-sonnet-4-5"
-  });
-  assert.equal(learnedDyn.cachePlan.repairInfo.repaired, true);
-  assert.equal(learnedDyn.cachePlan.repairInfo.persistedRule, true);
-  assert.equal(learnedDyn.cachePlan.memoryDirty, true);
-
-  // 로어북 밀림 학습
-  const m3 = [
-    { role: "user", content: "안녕" },
-    { role: "user", content: "[Lorebook: Ancient Castle Description]" },
-    { role: "assistant", content: "안녕하세요" },
-    { role: "user", content: "시작하자" },
-    { role: "assistant", content: "좋아요" },
-    { role: "user", content: "다음 턴" },
-    { role: "assistant", content: "알겠어요" },
-    { role: "user", content: "성 안으로 들어가자" }
-  ];
-  const learnedShift = P.resolveCachePlanWithAutoRepair("entry-a", { systemText: sysAt("12:02"), messages: m3 }, "advisor", {
-    enabled: true,
-    repairMemory,
-    modelId: "claude-sonnet-4-5"
-  });
-  assert.equal(learnedShift.cachePlan.repairInfo.repaired, true);
-  assert.equal(learnedShift.cachePlan.repairInfo.strategy, "shift_relocate");
-
-  // ── RisuAI 재접속 / 플러그인 업데이트 시뮬레이션 ──
-  // 1) JSON 직렬화 → pluginStorage 저장/복원 → normalizeCacheRepairMemory
-  // 2) 인메모리 sessionLineagePool 완전 초기화!
-  const persistedJson = JSON.stringify(repairMemory);
-  const reloadedMemory = P.normalizeCacheRepairMemory(JSON.parse(persistedJson));
-  P.sessionLineagePool.clear();
-
-  // 재접속 직후 첫 턴 (심지어 새 entryId라도 같은 modelId로 기억 복구!)
-  const afterRestartMsgs = [
-    { role: "user", content: "안녕" },
-    { role: "user", content: "[Lorebook: Ancient Castle Description]" },
-    { role: "assistant", content: "안녕하세요" },
-    { role: "user", content: "재접속 첫 질문" }
-  ];
-  const firstAfterRestart = P.resolveCachePlanWithAutoRepair(
-    "entry-new-after-update",
-    { systemText: sysAt("14:35"), messages: afterRestartMsgs },
-    "advisor",
-    {
-      enabled: true,
-      repairMemory: reloadedMemory,
-      modelId: "claude-sonnet-4-5"
-    }
-  );
-  assert.equal(firstAfterRestart.cachePlan.repairInfo.repaired, true, "재접속/업데이트 직후 첫 턴부터 선제 보정");
-  assert.equal(firstAfterRestart.cachePlan.repairInfo.fromMemory, true);
-  assert.equal(firstAfterRestart.cachePlan.repairInfo.strategy, "memory_combined");
-  assert.equal(firstAfterRestart.norm.systemText, sysAt("12:00"), "저장된 최초 고정 시각(12:00)으로 즉시 복원");
-  assert.ok(firstAfterRestart.norm.messages.at(-1).content.includes("Current time: 14:35"), "최신 시각(14:35)은 마지막 유저 턴 끝으로 이동");
-  assert.equal(
-    firstAfterRestart.norm.messages[firstAfterRestart.norm.messages.length - 2].content,
-    "[Lorebook: Ancient Castle Description]",
-    "기억된 삽입 로어북 블록도 첫 턴부터 마지막 턴 직전으로 재배치"
-  );
-
-  // 시크릿이 포함된 줄은 영구 보정 메모리에 절대 저장되지 않아야 함
-  const secretMem = { version: 1, entries: {} };
-  const savedSecret = P.recordLearnedCacheRepairRules(secretMem, "entry-sec", "gpt-5", {
-    dynamicPairs: [{ scope: "system", prevLine: "token=sk-live1234567890abcdef 12:00" }]
-  });
-  assert.equal(savedSecret, false);
-  assert.equal(Object.keys(secretMem.entries).length, 0);
+  assert.equal(editRes.cachePlan.repairInfo.repaired, false);
+  assert.ok(editRes.cachePlan.messageBreakpointIndices.has(1));
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -7442,7 +7363,7 @@ test("토큰 가중 캐시 유지율 · 단일 블록 제외 · 자동 보정 �
   assert.equal(groups[0].turnRetentionRatePct, 50.0, "턴 기준은 1/2 = 50%");
   assert.equal(groups[0].retentionRatePct, 4.8, "토큰 가중은 3,000 / 63,000 = 4.8%");
 
-  // 3) 자동 보정 OFF 상태에서 복구 가능한 깨짐(dynamic_value)은 repairSuggestion 반환, 본문 편집(content_edit)은 null
+  // 3) 자동 보정 OFF: 시스템 꼬리가 있을 때만 제안, 시각 변화·본문 편집은 제안하지 않음
   const repCtx = {
     appState: { uiLanguage: "ko", promptLanguage: "auto", entries: [] },
     navigator: { language: "ko-KR" },
@@ -7452,7 +7373,7 @@ test("토큰 가중 캐시 유지율 · 단일 블록 제외 · 자동 보정 �
     "UI_I18N", "resolveUiLang", "tUi", "sessionLineagePool", "DYNAMIC_VALUE_RE",
     "CACHE_REPAIR_NOTE_HEADER", "stripCacheRepairNote", "fastHash", "diagnoseBreakCause",
     "computeCacheBreakpoints", "extractDynamicOnlyDiffLines", "appendDynamicRepairNoteToMessages",
-    "peekCacheBreakCandidate", "assessRepairableCacheBreak", "resolveCachePlanWithAutoRepair"
+    "peekCacheBreakCandidate", "moveVolatileSystemAfterLastUser", "assessRepairableCacheBreak", "resolveCachePlanWithAutoRepair"
   ];
   vm.createContext(repCtx);
   vm.runInContext(`${repParts.map(grab).join("\n")}\n;globalThis.__rep = { resolveCachePlanWithAutoRepair };`, repCtx);
@@ -7462,8 +7383,19 @@ test("토큰 가중 캐시 유지율 · 단일 블록 제외 · 자동 보정 �
   R.resolveCachePlanWithAutoRepair("off-dyn", { systemText: sysAt("10:00"), messages: m1 }, "advisor", { enabled: false });
   const offDyn = R.resolveCachePlanWithAutoRepair("off-dyn", { systemText: sysAt("10:01"), messages: [...m1, { role: "assistant", content: "a2" }, { role: "user", content: "u3" }] }, "advisor", { enabled: false });
   assert.equal(offDyn.cachePlan.cacheStatus, "broken");
-  assert.equal(offDyn.cachePlan.repairSuggestion?.repairable, true);
-  assert.equal(offDyn.cachePlan.repairSuggestion?.strategy, "dynamic_relocate");
+  assert.equal(offDyn.cachePlan.repairSuggestion, null, "시스템 프롬프트의 시각만 바뀐 경우는 본문을 고치지 않으므로 제안하지 않음");
+
+  R.resolveCachePlanWithAutoRepair("off-tail", { systemText: sysAt("10:00"), messages: m1 }, "advisor", { enabled: false });
+  const offTail = R.resolveCachePlanWithAutoRepair("off-tail", {
+    systemText: sysAt("10:01"),
+    messages: [
+      { role: "user", content: "u1" },
+      { role: "assistant", content: "a1" },
+      { role: "system", content: "변하는 메모" },
+      { role: "user", content: "u2" }
+    ]
+  }, "advisor", { enabled: false });
+  assert.equal(offTail.cachePlan.repairSuggestion?.strategy, "volatile_system_after_user", "시스템 꼬리가 있을 때만 보정을 제안");
 
   R.resolveCachePlanWithAutoRepair("off-edit", { systemText: "Sys", messages: m1 }, "advisor", { enabled: false });
   const offEdit = R.resolveCachePlanWithAutoRepair("off-edit", { systemText: "Sys", messages: [{ role: "user", content: "edited" }, { role: "assistant", content: "a1" }, { role: "user", content: "u2" }] }, "advisor", { enabled: false });
@@ -7557,7 +7489,7 @@ test("토큰 가중 캐시 유지율 · 단일 블록 제외 · 자동 보정 �
     modelId: "gpt-5",
     pcRef: targetEntry.platformConfig,
     estInputTokens: 1000,
-    repairAlert: { ...offDyn.cachePlan.repairSuggestion, entryId: "ent-1", profileName: "테스트 모델" }
+    repairAlert: { ...offTail.cachePlan.repairSuggestion, entryId: "ent-1", profileName: "테스트 모델" }
   });
   await new Promise((r) => setTimeout(r, 15));
   assert.match(LD.dashRepairUi.hostRootEl.attributes.style, /display:inline-flex/, "복구 가능 깨짐 시 알림 배너 표시");
