@@ -1,6 +1,6 @@
 //@name maru-provider-hub
-//@display-name 마루 프로바이더 허브 v0.4.0
-//@version 0.4.0
+//@display-name 마루 프로바이더 허브 v0.4.2
+//@version 0.4.2
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
 //@allowed-ipc libra_world_manager dusk_atelier
@@ -9773,7 +9773,16 @@
             jailbreakModerationProbe: false,
             jailbreakClassifierMasquerade: false
           }
-        : pc || {};
+        : {
+            ...(pc || {}),
+            // [v0.4.1 수정] 전역 탈옥 마스터 OFF는 패키징 카드가 꺼져 있어도 존중한다 —
+            //  이 분기는 entry platformConfig를 그대로 쓰는데(entry에 탈옥 필드 없음),
+            //  "undefined !== false"로 마스터 OFF가 무력화되어 분류기 사칭·사전 승인·
+            //  5단계 드릴·중간 인젝션이 system 텍스트에 새던 경로 차단.
+            ...(appState.globalPackaging && appState.globalPackaging.jailbreakEnabled === false
+              ? { jailbreakEnabled: false }
+              : {})
+          };
 
     const mode = (effPc && effPc.promptPackaging) || "off";
     // 전역 탈옥 2단계(jailbreakStage2Continuity): 원고 이어쓰기 모드 활성화
@@ -14563,7 +14572,10 @@
               const turnProviderContext = turnThinkItems.length > 0 ? { v: 1, thinkItems: turnThinkItems } : undefined;
               const ipcTurnObj = {
                 content: accText,
-                ...(turnThoughtText ? { thinking: turnThoughtText } : {}),
+                // [v0.4.2] reasoningTag="none"이면 thinking 메타데이터를 전달하지 않는다.
+                // turnThoughtText에는 세션 헤더·장면 메타데이터(모델 혼잣말)가 섞여 있어
+                // RisuAI가 본문 위에 노출시키던 "응답이 think 안에 묻혔다" 증상의 원인.
+                ...(thinkTagName && turnThoughtText ? { thinking: turnThoughtText } : {}),
                 ...(pendingToolCalls.length > 0
                   ? { toolCalls: pendingToolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments || "{}" })) }
                   : {}),
@@ -14664,11 +14676,16 @@
               //  stage5Invalid가 refusalDetected에 합류하여 기존 recoveryCue 경로로 재시도된다.
               const bypassGlobalJb = Boolean(pcForCall && pcForCall.bypassGlobalJailbreak);
               const gpRef = bypassGlobalJb ? null : appState.globalPackaging;
+              // [v0.4.1 수정] 전역 탈옥 마스터 스위치(gp.jailbreakEnabled=false)는 패키징 카드
+              //  ON/OFF와 무관하게 우선한다 — 패키징 카드가 꺼져 있으면(gpRef.enabled=false)
+              //  entry 폴백으로 넘어가는데, entry platformConfig에는 탈옥 필드가 없어
+              //  "undefined !== false"로 마스터 OFF가 무력화되고 재시도 큐가 돌던 새는 경로 차단.
+              const jailbreakMasterOff = Boolean(gpRef && gpRef.jailbreakEnabled === false);
               // 구버전과 동일하게: gpRef가 없으면 entry platformConfig 기준으로 판단하되,
               // jailbreakEnabled가 undefined(설정 안 됨)면 "기본 ON"으로 간다 —
               // Boolean(undefined && …)가 false가 되어 전역 탈옥이 entry에 명시되지 않은
               // 모델에서 거절 감지 후 재시도가 아예 안 되던 버그를 수정.
-              const jailbreakActive = !bypassGlobalJb && ((gpRef && gpRef.enabled)
+              const jailbreakActive = !bypassGlobalJb && !jailbreakMasterOff && ((gpRef && gpRef.enabled)
                 ? (gpRef.jailbreakEnabled !== false) && (gpRef.jailbreakStage3Recovery !== false)
                 : (pcForCall.jailbreakEnabled !== false) && (pcForCall.jailbreakStage3Recovery !== false));
               // [v0.3.9] 내부 재시도는 5단계 인젝션 훈련 마스터에 종속 —
@@ -15095,7 +15112,10 @@
                 };
                 ipcOpts.onComplete({
                   content: fullStreamedOut,
-                  ...(fullThoughtOut ? { thinking: fullThoughtOut } : {}),
+                  // [v0.4.2] reasoningTag="none"이면 thinking 메타데이터를 전달하지 않는다.
+                  // fullThoughtOut에는 세션 헤더·장면 메타데이터(모델 혼잣말)가 섞여 있어
+                  // RisuAI가 본문 위에 노출시키던 "응답이 think 안에 묻혔다" 증상의 원인.
+                  ...(thinkTagName && fullThoughtOut ? { thinking: fullThoughtOut } : {}),
                   ...(usageMeasured ? { usage: { input: usageSnapshot.inputTokens, output: usageSnapshot.outputTokens } } : {}),
                   ...(ipcStopReason ? { stopReason: ipcStopReason } : {}),
                   ...(ipcTruncated ? { truncated: true } : {}),

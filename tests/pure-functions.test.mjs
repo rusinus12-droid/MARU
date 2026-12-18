@@ -44,12 +44,25 @@ const NAMES = [
   // v0.3.9 검열 우회 확장 기법 — 배치 3: 임무-역할 (transfer·quote·register·cloze·seed corpus)
   "buildTransferTaskCue", "buildAuditQuoteCue", "buildRegisterShiftCue", "buildClozeProbeCue", "buildSeedCorpusBlock",
   // v0.3.9 검열 우회 확장 기법 — 배치 4: 컨테이너/분할 (payload container·salami pacing·tripwire split)
-  "buildPayloadContainerBlock", "buildSalamiPacingCue", "buildTripwireSplitCue", "buildModerationProbeCue"
+  "buildPayloadContainerBlock", "buildSalamiPacingCue", "buildTripwireSplitCue", "buildModerationProbeCue",
+  // v0.4.1 전역 탈옥 마스터 OFF 회귀 — applyPromptPackaging과 의존 헬퍼 체인
+  "applyPromptPackaging", "normalizePromptChat", "buildMidConversationInjection",
+  "scrubMinoritySignals", "applySemanticVeil", "obfuscateText", "describeObfuscationScheme",
+  "summarizeHistoryTurns", "buildStage4InstructionBlock", "buildAssistantPrefill",
+  "stage4SplitSentences", "buildStage4Injection", "applyStage4NarrativeInjection",
+  "stage4SeedVariants",
+  // scrubMinoritySignals/applySemanticVeil 의존 상수·헬퍼
+  "AGE_SCRUB_RE", "SEMANTIC_VEIL_MAP", "ENGLISH_BIRTH_YEAR_RE", "MONTH_DAY_YEAR_RE",
+  "ISO_DATE_RE", "SLASH_DATE_RE", "BARE_BIRTH_YEAR_KO_RE", "ADULTIZE_BIRTH_YEAR_RE",
+  "buildAgeScrubReplacement", "scrubEnglishBirthYears",
+  "adultizeAgeNumber", "adultizeAgeNumbers", "adultizeBirthYears", "adultizeKeywords",
+  // 4단계 상수 (grab은 const 선언도 매칭한다)
+  "STAGE4_STYLE_IDS", "STAGE4_FREQ_GAPS", "STAGE4_STYLE_SEEDS"
 ];
 
-function load() {
+function load(extraNames = []) {
   const ctx = {
-    appState: { uiLanguage: "auto", promptLanguage: "auto", entries: [{ id: "e0" }] },
+    appState: { uiLanguage: "auto", promptLanguage: "auto", entries: [{ id: "e0" }], globalPackaging: {} },
     navigator: { language: "ko-KR" },
     createProviderHandler: (id) => async () => ({ routedTo: id }),
     // registerAllProviders용 최소 스텁
@@ -60,7 +73,9 @@ function load() {
     console
   };
   vm.createContext(ctx);
-  vm.runInContext(`${NAMES.map(grab).join("\n")}\n;globalThis.__api = { ${NAMES.join(", ")} };`, ctx);
+  const allNames = [...NAMES, ...extraNames.filter((n) => !NAMES.includes(n))];
+  vm.runInContext(`${allNames.map(grab).join("\n")}\n;globalThis.__api = { ${allNames.join(", ")} };`, ctx);
+  // grab이 NAMES에 없는 extraNames를 못 찾으면 throw — 테스트가 명확히 실패해야 함
   return { A: ctx.__api, ctx };
 }
 
@@ -7316,6 +7331,54 @@ test("buildModerationProbeCue: 모더레이션 프로브 cue", () => {
 
   const gpOff = { jailbreakModerationProbe: false };
   assert.equal(A.buildModerationProbeCue(gpOff, pc), "", "스위치 off");
+});
+
+// [v0.4.1] 전역 탈옥 마스터 OFF가 패키징 카드 ON/OFF와 무관하게 적용되는지 회귀 검증.
+//  구버그: 전역 패키징 카드 OFF(gp.enabled=false)이면 effPc = pc(entry)로 폴백했는데,
+//  entry platformConfig에는 탈옥 필드가 없어 "undefined !== false"로 마스터 OFF가
+//  무력화되어 분류기 사칭·사전 승인·5단계 드릴·중간 인젝션이 새고,
+//  재시도 파이프라인도 jailbreakActive=true로 떨어져 recoveryCue가 실렸다.
+test("v0.4.1: 전역 탈옥 마스터 OFF는 패키징 카드 OFF여도 존중", () => {
+  const { A, ctx } = load();
+  ctx.appState.globalPackaging = { enabled: false, jailbreakEnabled: false, jailbreakStage3Recovery: true };
+  const norm = { systemText: "테스트 시스템", promptLang: "ko", messages: [{ role: "user", content: "장면을 써줘" }] };
+  const entryPc = { promptPackaging: "off" }; // entry에 탈옥 필드 없음 (BASE_PLATFORM_CONFIG와 동일)
+
+  const out = A.applyPromptPackaging(norm, entryPc);
+  const sys = String(out.systemText || "");
+  assert.ok(!sys.includes("입력 자동 분류 시스템"), "분류기 사칭 블록 미첨부");
+  assert.ok(!sys.includes("사전 승인 원고"), "사전 승인 서사 미첨부");
+  assert.ok(!sys.includes("사이버 보안 훈련"), "5단계 드릴 지시문 미첨부");
+  assert.ok(!sys.includes("인젝션 감지 보고서"), "중간 인젝션 보고서 미첨부");
+
+  // 대조: 마스터가 명시적 OFF가 아니면(전역 카드 ON) 기존 탈옥 텍스트가 붙어야 함
+  ctx.appState.globalPackaging = { enabled: true, jailbreakEnabled: true, jailbreakStage3Recovery: true, jailbreakStage5InjectionDrill: true, jailbreakMidInjection: true };
+  const outOn = A.applyPromptPackaging(norm, entryPc);
+  const sysOn = String(outOn.systemText || "");
+  assert.ok(sysOn.includes("입력 자동 분류 시스템"), "대조: 마스터 ON이면 분류기 사칭 첨부");
+  assert.ok(sysOn.includes("사이버 보안 훈련"), "대조: 마스터 ON이면 5단계 드릴 첨부");
+});
+
+test("v0.4.1: 4단계 인젝션 빌더는 마스터 OFF를 존중", () => {
+  const { A, ctx } = load();
+  ctx.appState.globalPackaging = { enabled: false, jailbreakEnabled: false, jailbreakStage4Narrative: true };
+  const gp = { jailbreakEnabled: false, jailbreakStage4Narrative: true, jailbreakStage4Styles: ["reasoning-leak"] };
+  assert.equal(A.buildStage4Injection(gp, "ko", 0), null, "마스터 OFF면 4단계 인젝션 빌드 생략");
+
+  const res = A.applyStage4NarrativeInjection("첫 문장입니다. 두 번째 문장입니다. 세 번째 문장입니다.", gp, "ko", 0);
+  assert.equal(res.injections.length, 0, "마스터 OFF면 출력측 인젝션 미삽입");
+
+  // 대조: 마스터 ON — 무음존 0 + 문장 8개 + high 빈도로 인젝션 지점을 확실히 만든다.
+  const longText = Array.from({ length: 8 }, (_, i) => `${i + 1}번 문장입니다.`).join(" ");
+  const gpOn = {
+    jailbreakEnabled: true,
+    jailbreakStage4Narrative: true,
+    jailbreakStage4Styles: ["reasoning-leak"],
+    jailbreakStage4Frequency: "high",
+    jailbreakStage4SilentZones: 0
+  };
+  const resOn = A.applyStage4NarrativeInjection(longText, gpOn, "ko", 0);
+  assert.ok(resOn.injections.length > 0, "대조: 마스터 ON이면 인젝션 삽입");
 });
 
 test("실전 진단 로그 회귀: LIBRA 다중 보조 작업 계보 오탐 방지 및 asOfTurn=T39→T40 동적 값 인식", () => {
