@@ -26,3 +26,6 @@ desktop.ini
 !.vscode/settings.json
 !.vscode/extensions.json
 .idea/
+
+# 작업 문서 (패치 내러티브·TODO 등 개인 기록)
+docs/arca/
