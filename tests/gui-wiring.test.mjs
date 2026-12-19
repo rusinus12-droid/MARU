@@ -178,7 +178,7 @@ function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// ── v0.4.4/v0.4.5 의미 은폐 — 카드 안내·적용 범위 정적 회귀 ──
+// ── v0.4.4–v0.4.6 의미 은폐 — 카드 안내·적용 범위·오탐 보호 정적 회귀 ──
 // 감사 결과: v0.4.4 이전에는 applySemanticVeil 호출이 base64/rot47 분기에만 있어
 // 기본값(promptPackaging:"off" + veil ON) 사용자는 체크박스가 ON이어도 은폐가 전혀
 // 작동하지 않았다. v0.4.5에서 off·xml·markdown으로 확장 — 카드 안내가 이 범위와
@@ -212,4 +212,10 @@ test("의미 은폐 카드는 적용 범위(전 포장 모드)와 오탐 보호�
   // 치환 토큰 설명 없이 규칙 번호가 8→10으로 도약 — pure-functions에서 동작 검증)
   assert.ok(SRC.includes("한자·자모 혼용 토큰"), "hanja 모드 rule 9 문구 없음");
   assert.ok(SRC.includes("[V1]·[M6] 같은 대괄호 태그"), "symbol 모드 rule 9 문구 없음");
+
+  // v0.4.6 오탐 보호 2차 — [M*](나이·학년) 조건부와 '치환 0회이면 문장부호 불변'을 카드가 명시
+  assert.ok(SRC.includes("v0.4.6 오탐 보호 2차"), "카드에 [M*] 조건부(v0.4.6) 안내 없음");
+  assert.match(SRC, /나이·학년 신호[^<]{0,120}다른 성적 신호가 있을 때만/, "카드에 나이·학년 조건부 문구 없음");
+  // 엔진이 minority 집합을 노출해야 조건부가 판정할 수 있다 (동작 검증은 pure-functions)
+  assert.match(SRC, /return \{ pattern: new RegExp\(parts\.join\("\|"\), "g"\), vals, minority, n: keys\.length \};/, "buildVeilEngine이 minority 집합을 반환하지 않음");
 });

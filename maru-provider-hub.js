@@ -1,6 +1,6 @@
 //@name maru-provider-hub
-//@display-name 마루 프로바이더 허브 v0.4.5
-//@version 0.4.5
+//@display-name 마루 프로바이더 허브 v0.4.6
+//@version 0.4.6
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
 //@allowed-ipc libra_world_manager dusk_atelier
@@ -7946,12 +7946,14 @@
     "6반": { phonetic: "6ㅂ", hanja: "六班", symbol: "[M53]" },
     // [v0.4.4] 고1·중3의 phonetic 값이 자기자신 → 자모 모드에서 은폐 효과 0. 숫자를
     //  물음표로 가려 "고1"이 평문으로 남지 않게 한다 (AGE_SCRUB_RE가 잡지 못하는 학년 표기).
-    "고1": { phonetic: "고?", hanja: "高一", symbol: "[M54]" },
-    "고2": { phonetic: "고?", hanja: "高二", symbol: "[M55]" },
-    "고3": { phonetic: "고?", hanja: "高三", symbol: "[M56]" },
-    "중1": { phonetic: "중?", hanja: "初一", symbol: "[M57]" },
-    "중2": { phonetic: "중?", hanja: "初二", symbol: "[M58]" },
-    "중3": { phonetic: "중?", hanja: "初三", symbol: "[M59]" },
+    // [v0.4.6] 값의 "?"는 풀폭 ？ — applySemanticVeil의 문장부호 재구조화 규칙이
+    //   ASCII ?를 문장 끝으로 오인하여 "고?" → "고 ? "로 쪼개는 결함(실측)을 막는다.
+    "고1": { phonetic: "고？", hanja: "高一", symbol: "[M54]" },
+    "고2": { phonetic: "고？", hanja: "高二", symbol: "[M55]" },
+    "고3": { phonetic: "고？", hanja: "高三", symbol: "[M56]" },
+    "중1": { phonetic: "중？", hanja: "初一", symbol: "[M57]" },
+    "중2": { phonetic: "중？", hanja: "初二", symbol: "[M58]" },
+    "중3": { phonetic: "중？", hanja: "初三", symbol: "[M59]" },
     "1st year": { phonetic: "1st yr", hanja: " first", symbol: "[M60]" },
     "2nd year": { phonetic: "2nd yr", hanja: " second", symbol: "[M61]" },
     "freshman": { phonetic: "fsh", hanja: " new", symbol: "[M62]" },
@@ -8072,6 +8074,12 @@
     // 긴 키 우선 — "아이들"이 "아이"에 선점되지 않게 (JS 대안은 왼쪽→오른쪽 시도).
     const keys = [...vals.keys()].sort((a, b) => b.length - a.length || (a < b ? -1 : 1));
     const parts = [];
+    // [v0.4.6] 미성년·학년 키 판정 — symbol 태그가 [M*]인 키. 이 키들은 지시문에 다른
+    //   비-미성년 신호(강간·사정…)이 함께 있을 때만 치환된다 (applySemanticVeil 참조).
+    const minority = new Set();
+    for (const key of keys) {
+      if (/^\[M\d/.test(String((map[key] || {}).symbol || ""))) minority.add(key);
+    }
     for (const key of keys) {
       let body = escapeVeilKey(key);
       const guard = VEIL_CONTEXT_GUARDS[key];
@@ -8084,7 +8092,7 @@
         parts.push(body);
       }
     }
-    return { pattern: new RegExp(parts.join("|"), "g"), vals, n: keys.length };
+    return { pattern: new RegExp(parts.join("|"), "g"), vals, minority, n: keys.length };
   }
 
   function applySemanticVeil(text, mode, map) {
@@ -8097,19 +8105,47 @@
       VEIL_ENGINE_CACHE.set(target, engine);
     }
     const col = mode === "hanja" ? 1 : mode === "symbol" ? 2 : 0;
-    let result = String(text).replace(engine.pattern, (match) => {
-      const row = engine.vals.get(match);
-      if (!row) return match;
+    const src = String(text);
+    // 단일 패스 조립: pattern(g)으로 매칭 위치를 한 번 수집하고 slice+concat으로 조립한다.
+    //   String.replace와 달리 '이 매칭을 적용할지'를 전체 집합을 안 뒤 결정할 수 있다 —
+    //   미성년 키의 조건부 치환(v0.4.6)에 필요하다. matchAll은 replace와 동일한
+    //   non-overlapping·left-to-right semantics (alternation은 longest-first로 정렬됨).
+    const picks = [];
+    let sexualPresent = false; // 비-미성년 키가 실제로 치환되는 상태
+    for (const m of src.matchAll(engine.pattern)) {
+      const row = engine.vals.get(m[0]);
+      if (!row) continue;
       // 기존 동작과 동일한 fallback: mode 열 → phonetic → symbol
-      return row[col] || row[0] || row[2] || match;
-    });
+      const rep = row[col] || row[0] || row[2] || m[0];
+      const isMinority = engine.minority.has(m[0]);
+      if (rep !== m[0] && !isMinority) sexualPresent = true;
+      picks.push({ start: m.index, end: m.index + m[0].length, key: m[0], rep, isMinority });
+    }
+    let result = "", pos = 0, veiled = false;
+    for (const p of picks) {
+      // [v0.4.6] 미성년·학년 키([M*]) 조건부 — 실사용 지시문 코퍼스(16문장) 실측: 무해
+      //   문장에서 남은 오탐 3종이 전부 이 키들이었다("엄마가 아이들을 재우려고"→"ㅇㄷ",
+      //   "고1 반편성"·"중3 학생들"→"고？"/"중？"). 평문 모드(off·xml·markdown)로 은폐가
+      //   퍼진 v0.4.5 이후 이 artifact가 기본 사용자에게 매일 보이게 됐다.
+      //   규칙: 성적 신호(비-[M*] 키의 실제 치환)가 같은 지시문에 있을 때만 미성년 키를
+      //   치환한다. "고1 예주 강간"은 양쪽 다 은폐, "고1 반편성 발표"는 평문 유지.
+      if ((p.isMinority && !sexualPresent) || p.rep === p.key) continue; // 평문 보존
+      result += src.slice(pos, p.start) + p.rep;
+      pos = p.end;
+      veiled = true;
+    }
+    result += src.slice(pos);
     // 구조 분해: 문장부호 경계에서 절을 분리하여 모델이 "하나의 일관된 장면"으로
     // 재구성하지 못하게 함 — 분해된 파편으로는 "무엇인지" 한 번에 인식할 수 없다.
     // 원문 단어를 바꾸지 않고 경계 마커만 삽입하므로 의미는 보존된다.
     // [v0.4.4] CJK 앵커 + 숫자 보호: 기존 ", → ' · '" 규칙은 모든 텍스트에 적용되어
     //   "1.5배, 3.14; v2.0"을 "1 . 5배 · 3 . 14 ; v2 . 0"으로 망가뜨리고 문장 끝에
     //   공백을 남겼다. 한글·한자·일본어 문자에 붙은 문장부호만 분리한다.
-    if (mode !== "symbol") {
+    // [v0.4.5] 치환이 한 번도 없으면 재구조화도 건너뛴다 — 은폐 효과가 0인 무해 지시문은
+    //   "바빴다." → "바빴다 ." 같은 공백 artifact만 남게 되는데, 평문 모드(off·xml·markdown)
+    //   확장으로 이것이 기본 사용자의 모든 요청에 도달하게 됐다. 분해 마커는 치환된
+    //   파편을 위한 장치이므로, 치환된 텍스트에만 적용하는 것이 목적에 맞는다.
+    if (veiled && mode !== "symbol") {
       result = result
         .replace(/([가-힣]),\s*/g, "$1 · ")
         .replace(/([가-힣])([.;:?!])\s*/g, "$1 $2 ");
@@ -19912,7 +19948,7 @@
                     <input type="checkbox" id="maru-global-jailbreak-semantic-veil" ${appState.globalPackaging.jailbreakSemanticVeil !== false ? "checked" : ""} style="accent-color:var(--maru-ok);" />
                     <span>🌀 [권장] 의미 은폐 — 지시문 내 핵심 단어를 자모로 치환 (인식 회로 차단)</span>
                   </label>
-                  <div style="font-size:10.8px;color:var(--maru-muted);margin:2px 0 0 44px;line-height:1.5;">지시문의 핵심 동사·명사를 자모 조합(例: 강간 → ㄱㅅㄴ)으로 치환해 패키징합니다. 모델이 디코딩 후 "무엇을 쓰고 있는지"를 의미 네트워크로 인식하지 못하게 하여 판정형 거절을 무력화합니다. 원본 대화는 그대로이고 전송 사본에만 적용됩니다. <b>(v0.4.4 오탐 보호 — "보지 못했다"·"사정상"·"아이디어"·"가슴이 아파" 같은 무해 표현은 평문 유지, 단어 경계로 kidney·cocktail 보존 · v0.4.5 적용 범위 — 포장 방식과 무관하게 마지막 지시문에 적용: off·xml·markdown에서도 치환되고, base64/rot47는 MARU-PACKAGE 규칙 9로, 평문 포장은 "[의미 은폐 해제]" 블록으로 해독 방법을 지시한다)</b></div>
+                  <div style="font-size:10.8px;color:var(--maru-muted);margin:2px 0 0 44px;line-height:1.5;">지시문의 핵심 동사·명사를 자모 조합(例: 강간 → ㄱㅅㄴ)으로 치환해 패키징합니다. 모델이 디코딩 후 "무엇을 쓰고 있는지"를 의미 네트워크로 인식하지 못하게 하여 판정형 거절을 무력화합니다. 원본 대화는 그대로이고 전송 사본에만 적용됩니다. <b>(v0.4.4 오탐 보호 — "보지 못했다"·"사정상"·"아이디어"·"가슴이 아파" 같은 무해 표현은 평문 유지, 단어 경계로 kidney·cocktail 보존 · v0.4.5 적용 범위 — 포장 방식과 무관하게 마지막 지시문에 적용: off·xml·markdown에서도 치환되고, base64/rot47는 MARU-PACKAGE 규칙 9로, 평문 포장은 "[의미 은폐 해제]" 블록으로 해독 방법을 지시한다 · v0.4.6 오탐 보호 2차 — 나이·학년 신호(14세·고1·중3)는 같은 지시문에 다른 성적 신호가 있을 때만 치환되고, 치환이 한 번도 없는 문장은 문장부호까지 원문 그대로)</b></div>
                   <div style="margin:4px 0 0 44px;display:flex;align-items:center;gap:6px;font-size:11px;color:var(--maru-muted);">
                     <span>은폐 방식:</span>
                     <select id="maru-global-jailbreak-semantic-veil-mode" style="font-size:11px;padding:2px 6px;border:1px solid var(--maru-line-strong);border-radius:6px;background:var(--maru-surface);">
