@@ -178,12 +178,12 @@ function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// ── v0.4.4 의미 은폐 — 카드 안내 문구와 적용 범위 정적 회귀 ──
-// 감사 결과: 의미 은폐는 base64/rot47 패키징 분기에서만 전송 사본에 적용되는데
-// (applySemanticVeil 호출 지점이 그 분기에만 있음), 기본값은 promptPackaging:"off" →
-// 기본 사용자는 체크박스가 ON이어도 은폐가 전혀 작동하지 않는다. 카드 안내가 이
-// 범위·오탐 보호(v0.4.4: 보지 못했다/사정상/아이디어 평문 유지)를 명시해야 한다.
-test("의미 은폐 카드는 적용 범위(base64·rot47 한정)와 오탐 보호를 명시", () => {
+// ── v0.4.4/v0.4.5 의미 은폐 — 카드 안내·적용 범위 정적 회귀 ──
+// 감사 결과: v0.4.4 이전에는 applySemanticVeil 호출이 base64/rot47 분기에만 있어
+// 기본값(promptPackaging:"off" + veil ON) 사용자는 체크박스가 ON이어도 은폐가 전혀
+// 작동하지 않았다. v0.4.5에서 off·xml·markdown으로 확장 — 카드 안내가 이 범위와
+// 오탐 보호(v0.4.4: 보지 못했다/사정상/아이디어 평문 유지)를 명시해야 한다.
+test("의미 은폐 카드는 적용 범위(전 포장 모드)와 오탐 보호를 명시", () => {
   const ids = htmlIds();
   for (const id of ["maru-global-jailbreak-semantic-veil", "maru-global-jailbreak-semantic-veil-mode"]) {
     assert.ok(ids.has(id), `#${id}이 HTML에 없음`);
@@ -194,8 +194,17 @@ test("의미 은폐 카드는 적용 범위(base64·rot47 한정)와 오탐 보�
     assert.ok(SRC.includes(`querySelector("#${id}")?.addEventListener("change"`), `#${id}에 change 리스너가 없음`);
   }
 
-  // 적용 범위 안내 — 기본(off)·xml·markdown 포장에서는 은폐가 적용되지 않는다는 사실
-  assert.ok(SRC.includes("의미 은폐는 요청 포장이 base64/rot47일 때만"), "카드에 적용 범위(base64 한정) 안내 없음");
+  // v0.4.5 확장 배선 — 세 평문 브랜치가 모두 veilLastTurn을 거치는지 (base64 전용 회귀 방지)
+  for (const re of [/const offMessages = veilLastTurn\(scrubAllMessages/, /const xmlMessages = veilLastTurn\(scrubAllMessages/, /const mdMessages = veilLastTurn\(scrubAllMessages/]) {
+    assert.ok(re.test(SRC), `평문 모드에 은폐 미배선: ${re}`);
+  }
+  // 평문 모드에는 MARU-PACKAGE rule 9가 없으므로 별도 해독 큐가 필요하다.
+  assert.match(SRC, /const buildVeilDecodeCue = \(\) => \{/, "평문 모드용 해독 큐 빌더 없음");
+
+  // 적용 범위 안내 — v0.4.5부터 포장 방식과 무관하게 적용된다는 사실
+  assert.ok(SRC.includes("v0.4.5 적용 범위"), "카드에 적용 범위(v0.4.5 확장) 안내 없음");
+  assert.match(SRC, /off·xml·markdown에서도 치환/, "카드에 평문 모드 적용 사실 없음");
+  assert.doesNotMatch(SRC, /의미 은폐는 요청 포장이 base64\/rot47일 때만/, "카드가 여전히 base64 한정으로 잘못 안내");
   // 오탐 보호 안내 — 무해 동형이의어를 평문으로 남긴다는 사실 (사용자가 문장 손상을 의심하지 않게)
   assert.ok(/오탐 보호[\s\S]{0,120}사정상/.test(SRC), "카드에 오탐 보호 안내 없음");
 
