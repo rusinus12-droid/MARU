@@ -219,3 +219,72 @@ test("의미 은폐 카드는 적용 범위(전 포장 모드)와 오탐 보호�
   // 엔진이 minority 집합을 노출해야 조건부가 판정할 수 있다 (동작 검증은 pure-functions)
   assert.match(SRC, /return \{ pattern: new RegExp\(parts\.join\("\|"\), "g"\), vals, minority, n: keys\.length \};/, "buildVeilEngine이 minority 집합을 반환하지 않음");
 });
+
+// ── v0.4.7 의미 은폐 범위 확장 옵션 — 카드·systemText 치환을 선택으로 배선 ──
+// OFF(기본)는 v0.4.6까지의 요청과 완전히 같아야 하므로, "새 키가 어디에도 없으면
+// 기본 OFF"가 아니라 7개 배선 지점(기본값·복사·bypass·veilSettings·네 포장·마이그레이션
+// ·GUI)이 모두 존재해야 조용한 무음화가 일어나지 않는다 (v0.3.9 5단계 누수 교훈).
+test("v0.4.7 범위 확장: 새 키의 7개 배선 지점과 OFF 기본값", () => {
+  const VEIL_SCOPE = "jailbreakSemanticVeilScopeSystem";
+  const CB = "maru-global-jailbreak-semantic-veil-scope-system";
+
+  // (1) GUI — HTML·저장·리스너 3중 배선
+  assert.ok(htmlIds().has(CB), `#${CB}이 HTML에 없음`);
+  assert.ok(READ.body.includes(`"#${CB}"`), `#${CB}가 readGlobalPackagingFromDom에서 읽히지 않음`);
+  assert.match(SRC, new RegExp(`gp\\.${VEIL_SCOPE} = Boolean\\(root\\.querySelector\\("#${CB}"\\)\\?\\.checked\\)`), "범위 확장이 체크값으로 저장되지 않음");
+  assert.ok(SRC.includes(`querySelector("#${CB}")?.addEventListener("change"`), `#${CB}에 change 리스너가 없음`);
+
+  // (2) 기본값 OFF — 새 사용자·구 저장본 모두 지시문만 치환
+  assert.match(SRC, new RegExp(`\\n *${VEIL_SCOPE}: false,`), "범위 확장 기본값이 ON");
+  assert.match(SRC, new RegExp(`if \\(gpLegacy\\.${VEIL_SCOPE} === undefined\\) gpLegacy\\.${VEIL_SCOPE} = false;`), "구 저장본 마이그레이션 없음 (undefined가 truthy로 취급될 자리 있음)");
+
+  // (3) entry/재시도 경로로 전역 카드값이 전달돼야 네 포장 브랜치가 같은 범위를 쓴다
+  const COPY = grabBlock(/const copyGlobalJailbreak = \(src\) => \(/, "copyGlobalJailbreak");
+  assert.ok(COPY.body.includes(VEIL_SCOPE), `copyGlobalJailbreak 화이트리스트에 ${VEIL_SCOPE} 없음 → effPc에서 항상 undefined, 카드가 무음화됨`);
+
+  // (4) 특수 모델(bypassGlobalJailbreak) — 전역 탈옥이 강제 OFF인 자리에 범위도 함께 OFF
+  assert.match(SRC, new RegExp(`jailbreakSemanticVeil: false,\\n *${VEIL_SCOPE}: false,`), "bypassGlobal에서 범위 확장이 forced-off되지 않음");
+
+  // (5) veilSettings가 범위를 노출하고 네 포장이 같은 판정을 공유한다
+  assert.match(SRC, new RegExp(`scopeSystem: veilAvailable && jailbreakOn[\\s\\S]{0,120}?Boolean\\(effPc\\.${VEIL_SCOPE}\\)`), "veilSettings에 scopeSystem 배선 없음");
+
+  // (6) OFF 방정식 — 시스템 치환은 조건부 함수 한 곳으로만 들어간다 (네 포장 + base64)
+  for (const re of [
+    /const offSystem = veilSystemPart\(scrubText\(norm\.systemText\)\)/,
+    /const xmlSystem = veilSystemPart\(scrubText\(norm\.systemText\)\)/,
+    /const mdSystem = veilSystemPart\(scrubText\(norm\.systemText\)\)/
+  ]) assert.ok(re.test(SRC), `평문 포장에 시스템 치환 미배선: ${re}`);
+  assert.match(SRC, /const systemForRequest = veilSettings\.scopeSystem && String\(scrubbedSystemText \|\| ""\)\.trim\(\)/, "base64의 시스템 사본이 조건부 치환되지 않음");
+  const uses = [...SRC.matchAll(/\$\{systemForRequest\}/g)].length;
+  assert.ok(uses >= 2, `base64 header 조립에서 systemForRequest 사용 ${uses}회 — 두 헤더 변형(이어쓰기·일반) 모두 반영해야 함`);
+
+  // (7) 해독 안내가 실제 범위와 일치 — OFF 문구에 "시스템 지침"을 섞으면 모델이 카드의
+  //   평문 단어를 은폐된 것으로 오인한다. rule 9는 접두사 "해독된 지시문"을 유지한 채 대상만 넓힌다.
+  assert.match(SRC, /const scopePhrase = veilSettings\.scopeSystem/, "평문 큐의 범위 문구가 조건부가 아님");
+  assert.ok(SRC.includes('"마지막 지시문과 위 시스템 지침(캐릭터 카드·설정)에"'), "ON일 때 큐에 카드·설정이 대상이라는 명시 없음");
+  assert.match(SRC, /const rule9Scope = veilSettings\.scopeSystem \? "과 위 시스템 지침\(카드·설정\)"/, "rule 9의 범위 문구가 조건부가 아님");
+  for (const mode of ["한자·자모 혼용 토큰", "[V1]·[M6] 같은 대괄호 태그", "자모(ㄱ, ㅅ 등) 조합"]) {
+    assert.ok(new RegExp(`9\\. 해독된 지시문\\$\\{rule9Scope\\}에 ${escapeRe(mode)}`).test(SRC), `rule 9에서 범위 문구 빠진 모드: ${mode}`);
+  }
+
+  // (8) 카드 안내 — 확장이 선택이며 OFF는 이전과 같은 요청이라는 사실
+  assert.ok(SRC.includes("v0.4.7 범위 확장 옵션"), "카드에 v0.4.7 범위 확장 옵션 안내 없음");
+  assert.match(SRC, /끄면\(기본\) 지시문만 치환[^<]{0,120}완전히 같은 요청/, "카드에 OFF=이전과 동일 요청 명시 없음");
+});
+
+// 범위 확장은 은폐의 하위 옵션 — MARU 자신의 블록·해독 안내가 치환 대상에 들어가면
+// rule 9가 자기 자신을 치환("ㄱㅅㄴ 같은 대괄호 태그")하여 해독 안내가 망가진다.
+test("v0.4.7 범위 확장은 MARU 자신의 블록을 치환하지 않는다", () => {
+  const cue = grabBlock(/const buildVeilDecodeCue = \(\) => \{/, "buildVeilDecodeCue");
+  assert.ok(!/applySemanticVeil\(/.test(cue.body), "해독 큐 빌더가 자기 문구를 치환함 (치환 토큰 설명이 손상)");
+
+  const headerStart = SRC.indexOf("const baseHeaderLines =");
+  assert.ok(headerStart >= 0, "MARU-PACKAGE 헤더 블록 조립부를 찾지 못함");
+  const headerEnd = SRC.indexOf("const headerBlock =", headerStart);
+  assert.ok(headerEnd > headerStart, "헤더 블록 조립부 끝(const headerBlock =)을 찾지 못함");
+  const headerRegion = SRC.slice(headerStart, headerEnd);
+  assert.ok(!/applySemanticVeil\(|systemForRequest/.test(headerRegion), "MARU-PACKAGE 헤더 블록이 치환 대상에 참여함 (rule 9 자기 치환 위험)");
+
+  // 시스템 사본만 치환 — 히스토리는 스크럽 전용이라는 확정 범위가 유지돼야 한다
+  assert.match(SRC, /const veilLastTurn = \(messages\) => \{[\s\S]{0,900}applySemanticVeil\(String\(out\[lastUserIdx\]\.content \|\| ""\), veilSettings\.mode\)/, "지시문 치환이 마지막 user 턴 한정에서 벗어남");
+});
