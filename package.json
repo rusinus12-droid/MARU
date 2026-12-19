@@ -1,6 +1,6 @@
 {
   "name": "maru-provider-hub",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "private": true,
   "license": "SEE LICENSE IN LICENSE.txt",
   "description": "마루 프로바이더 허브 — RisuAI 플러그인 (API 3.0 / 2.1)",

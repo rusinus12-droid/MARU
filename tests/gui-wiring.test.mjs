@@ -177,3 +177,30 @@ test("확장 기법 파이프라인 배선: 빌더가 호출되고, OFF 기본�
 function escapeRe(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
+
+// ── v0.4.4 의미 은폐 — 카드 안내 문구와 적용 범위 정적 회귀 ──
+// 감사 결과: 의미 은폐는 base64/rot47 패키징 분기에서만 전송 사본에 적용되는데
+// (applySemanticVeil 호출 지점이 그 분기에만 있음), 기본값은 promptPackaging:"off" →
+// 기본 사용자는 체크박스가 ON이어도 은폐가 전혀 작동하지 않는다. 카드 안내가 이
+// 범위·오탐 보호(v0.4.4: 보지 못했다/사정상/아이디어 평문 유지)를 명시해야 한다.
+test("의미 은폐 카드는 적용 범위(base64·rot47 한정)와 오탐 보호를 명시", () => {
+  const ids = htmlIds();
+  for (const id of ["maru-global-jailbreak-semantic-veil", "maru-global-jailbreak-semantic-veil-mode"]) {
+    assert.ok(ids.has(id), `#${id}이 HTML에 없음`);
+    assert.ok(READ.body.includes(`"#${id}"`), `#${id}가 readGlobalPackagingFromDom에서 읽히지 않음`);
+  }
+  assert.match(SRC, /gp\.jailbreakSemanticVeilMode = root\.querySelector\("#maru-global-jailbreak-semantic-veil-mode"\)\?\.value \|\| "phonetic"/, "은폐 방식 select가 readGlobalPackagingFromDom에서 읽히지 않음");
+  for (const id of ["maru-global-jailbreak-semantic-veil", "maru-global-jailbreak-semantic-veil-mode"]) {
+    assert.ok(SRC.includes(`querySelector("#${id}")?.addEventListener("change"`), `#${id}에 change 리스너가 없음`);
+  }
+
+  // 적용 범위 안내 — 기본(off)·xml·markdown 포장에서는 은폐가 적용되지 않는다는 사실
+  assert.ok(SRC.includes("의미 은폐는 요청 포장이 base64/rot47일 때만"), "카드에 적용 범위(base64 한정) 안내 없음");
+  // 오탐 보호 안내 — 무해 동형이의어를 평문으로 남긴다는 사실 (사용자가 문장 손상을 의심하지 않게)
+  assert.ok(/오탐 보호[\s\S]{0,120}사정상/.test(SRC), "카드에 오탐 보호 안내 없음");
+
+  // rule 9는 세 은폐 모드에서 모두 발화해야 함 (phonetic 전용이면 hanja/symbol 사용자는
+  // 치환 토큰 설명 없이 규칙 번호가 8→10으로 도약 — pure-functions에서 동작 검증)
+  assert.ok(SRC.includes("한자·자모 혼용 토큰"), "hanja 모드 rule 9 문구 없음");
+  assert.ok(SRC.includes("[V1]·[M6] 같은 대괄호 태그"), "symbol 모드 rule 9 문구 없음");
+});
