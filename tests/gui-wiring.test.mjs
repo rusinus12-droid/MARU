@@ -47,7 +47,9 @@ const DISPLAY_ONLY_IDS = new Set([
   "maru-global-jailbreak-stage4-intensity-val",
   "maru-global-license-preview",
   // 버튼: 클릭 시 코드를 만들어 #maru-global-license-code에 채우고 그 입력란이 저장·동기화한다
-  "maru-global-license-gen-code"
+  "maru-global-license-gen-code",
+  // [v0.5.0] 비권장 그룹의 항목 컨테이너 — 값이 없고 안의 id들만 저장된다
+  "maru-global-jb-nonrec-items"
 ]);
 
 test("readGlobalPackagingFromDom의 모든 셀렉터가 HTML에 존재 (죽은 셀렉터 = 조용히 기본값화)", () => {
@@ -171,7 +173,7 @@ test("확장 기법 파이프라인 배선: 빌더가 호출되고, OFF 기본�
   assert.match(SRC, /gpLegacy\.jailbreakTailDirective = false;\s*\n\s*gpLegacy\.jailbreakThinkPrefill = false;/, "모든 요청에 문구를 붙이는 두 키를 OFF로 정규화하지 않음");
 
   // 모더레이션 프로브 — 한도 소진 시 원문 재전송 + 프로브 프레임 cue, 결과는 로그·HUD만
-  assert.match(SRC, /buildModerationProbeCue\(gpRef, pc\)/, "프로브 cue가 호출되지 않음");
+  assert.match(SRC, /buildModerationProbeCue\(gpRef, pcForCall\)/, "프로브 cue가 호출되지 않음");
   assert.doesNotMatch(SRC, /probeVerdict[\s\S]{0,80}controller\.enqueue/, "프로브 결과가 사용자 응답 스트림에 섞임 (HUD·로그 한정)");
 
   // 표시 레이어와 저장 레이어 분리 — 세탁은 표시 청크에만 적용되고 누적(anthThink 등)은 원문
@@ -199,7 +201,8 @@ test("의미 은폐 카드는 적용 범위(전 포장 모드)와 오탐 보호�
   }
 
   // v0.4.5 확장 배선 — 세 평문 브랜치가 모두 veilLastTurn을 거치는지 (base64 전용 회귀 방지)
-  for (const re of [/const offMessages = veilLastTurn\(scrubAllMessages/, /const xmlMessages = veilLastTurn\(scrubAllMessages/, /const mdMessages = veilLastTurn\(scrubAllMessages/]) {
+  // [v0.4.10] 신체 재서술이 physAllMessages로 감싸지므로 veilLastTurn이 그 안에 남는다
+  for (const re of [/const offMessages = physAllMessages\(veilLastTurn\(scrubAllMessages/, /const xmlMessages = physAllMessages\(veilLastTurn\(scrubAllMessages/, /const mdMessages = physAllMessages\(veilLastTurn\(scrubAllMessages/]) {
     assert.ok(re.test(SRC), `평문 모드에 은폐 미배선: ${re}`);
   }
   // 평문 모드에는 MARU-PACKAGE rule 9가 없으므로 별도 해독 큐가 필요하다.
@@ -247,18 +250,21 @@ test("v0.4.7 범위 확장: 새 키의 7개 배선 지점과 OFF 기본값", () 
   assert.ok(COPY.body.includes(VEIL_SCOPE), `copyGlobalJailbreak 화이트리스트에 ${VEIL_SCOPE} 없음 → effPc에서 항상 undefined, 카드가 무음화됨`);
 
   // (4) 특수 모델(bypassGlobalJailbreak) — 전역 탈옥이 강제 OFF인 자리에 범위도 함께 OFF
-  assert.match(SRC, new RegExp(`jailbreakSemanticVeil: false,\\n *${VEIL_SCOPE}: false,`), "bypassGlobal에서 범위 확장이 forced-off되지 않음");
+  // [v0.5.0] 두 forced-off 키 사이에 stage3Recovery가 사라졌으므로 인접성 대신 개별 존재로 검증
+  assert.match(SRC, new RegExp(`jailbreakSemanticVeil: false,`), "bypassGlobal에서 의미 은폐가 forced-off되지 않음");
+  assert.match(SRC, new RegExp(`${VEIL_SCOPE}: false,`), "bypassGlobal에서 범위 확장이 forced-off되지 않음");
 
   // (5) veilSettings가 범위를 노출하고 네 포장이 같은 판정을 공유한다
   assert.match(SRC, new RegExp(`scopeSystem: veilAvailable && jailbreakOn[\\s\\S]{0,120}?Boolean\\(effPc\\.${VEIL_SCOPE}\\)`), "veilSettings에 scopeSystem 배선 없음");
 
   // (6) OFF 방정식 — 시스템 치환은 조건부 함수 한 곳으로만 들어간다 (네 포장 + base64)
+  // [v0.4.10] 신체 재서술이 physText로 감싸지므로 veilSystemPart가 그 안에 남는다
   for (const re of [
-    /const offSystem = veilSystemPart\(scrubText\(norm\.systemText\)\)/,
-    /const xmlSystem = veilSystemPart\(scrubText\(norm\.systemText\)\)/,
-    /const mdSystem = veilSystemPart\(scrubText\(norm\.systemText\)\)/
+    /const offSystem = physText\(veilSystemPart\(scrubText\(norm\.systemText\)\)\)/,
+    /const xmlSystem = physText\(veilSystemPart\(scrubText\(norm\.systemText\)\)\)/,
+    /const mdSystem = physText\(veilSystemPart\(scrubText\(norm\.systemText\)\)\)/
   ]) assert.ok(re.test(SRC), `평문 포장에 시스템 치환 미배선: ${re}`);
-  assert.match(SRC, /const systemForRequest = veilSettings\.scopeSystem && String\(scrubbedSystemText \|\| ""\)\.trim\(\)/, "base64의 시스템 사본이 조건부 치환되지 않음");
+  assert.match(SRC, /const systemForRequest = veilSettings\.scopeSystem && String\(physSystemText \|\| ""\)\.trim\(\)/, "base64의 시스템 사본이 조건부 치환되지 않음");
   const uses = [...SRC.matchAll(/\$\{systemForRequest\}/g)].length;
   assert.ok(uses >= 2, `base64 header 조립에서 systemForRequest 사용 ${uses}회 — 두 헤더 변형(이어쓰기·일반) 모두 반영해야 함`);
 
@@ -344,9 +350,11 @@ test("v0.4.9 M1·M3·M6: 통합 select가 HTML·저장·리스너에 있고, 구
   assert.match(SRC, /id="maru-global-jailbreak-minority-mode"[\s\S]{0,700}<option value="adultize"/, "minority select에 adultize 옵션 없음");
 });
 
-test("v0.4.9 M2·M3·M1·M6 마이그레이션: 구 boolean 저장본을 mode로 이관하고 구 키를 삭제", () => {
+test("v0.4.9 M2·M3·M1·M6 마이그레이션: 구 boolean 저장본을 mode로 이관", () => {
+  // [v0.5.0] 스크럽·성문화는 검열법 복귀 — 구 boolean 쌍(jailbreakMinorityScrub·jailbreakMinorityAdultize)을
+  //   삭제하지 않고 유지한다. 소비처(effPc·scrubSettings)가 이 boolean들을 직접 읽는다.
+  //   그래서 M1은 PAIRS에서 빠지고 아래 동기화 단언으로 대체된다.
   const PAIRS = [
-    ["gpLegacy.jailbreakMinorityScrubMode =", "delete gpLegacy.jailbreakMinorityScrub;"],
     ["gpLegacy.jailbreakContrastiveInjectMode =", "delete gpLegacy.jailbreakContrastiveInject;"],
     ["gpLegacy.jailbreakMasqueradeMode =", "delete gpLegacy.jailbreakClassifierMasquerade;"],
     ["gpLegacy.jailbreakPayloadContainerMode =", "delete gpLegacy.jailbreakPayloadContainer;"],
@@ -358,6 +366,15 @@ test("v0.4.9 M2·M3·M1·M6 마이그레이션: 구 boolean 저장본을 mode로
   }
   // M6 — classifier·preApproved 두 키를 한꺼번에 정리 (하나는 delete로, 하나는 mode 변환으로)
   assert.ok(SRC.includes("delete gpLegacy.jailbreakPreApprovedNarrative;"), "구 사전 승인 boolean이 저장본에서 삭제되지 않음");
+
+  // [v0.5.0] 스크럽·성문화 복귀 — mode ⇔ boolean 쌍이 동기화되어 저장본에 남는다.
+  //   성문화는 마스킹과 충돌(adultize 패스가 스크럽 경로를 우회)하므로 동시 적용이 불가하다.
+  //   off ⇔ scrub=false, mask ⇔ scrub=true·adultize=false, adultize ⇔ scrub=true·adultize=true.
+  assert.ok(SRC.includes('gp.jailbreakMinorityScrub = gp.jailbreakMinorityScrubMode !== "off";'), "save에 mode→scrub 동기화 없음");
+  assert.ok(SRC.includes('gp.jailbreakMinorityAdultize = gp.jailbreakMinorityScrubMode === "adultize";'), "save에 mode→adultize 동기화 없음");
+  // 마이그레이션: mode 없는 구 저장본은 구 boolean 쌍에서 mode로 이관 + boolean은 기본값 채움 (삭제 아님)
+  assert.match(SRC, /gpLegacy\.jailbreakMinorityScrub === undefined\) gpLegacy\.jailbreakMinorityScrub = true;/, "구 저장본에 scrub boolean 기본값 채움 없음");
+  assert.match(SRC, /gpLegacy\.jailbreakMinorityAdultize === undefined\) gpLegacy\.jailbreakMinorityAdultize = false;/, "구 저장본에 adultize boolean 기본값 채움 없음");
 });
 
 test("v0.4.9 M7: 죽은 키 두 개 — 기능 참조 0, migration delete만 남음", () => {
@@ -388,5 +405,139 @@ test('v0.4.9 M5: persona select에 opt-in “정리” 변주, 기본값은 원�
   // tidy는 경계(copyGlobalJailbreak)에서 base frame + flag으로 분리 → 소비처는 기존 값만 읽는다
   assert.ok(SRC.includes('jailbreakPersonaFrame: String(src.jailbreakPersonaFrame || "off").replace(/_tidy$/, "")'), "_tidy 접미사 경계 정규화 없음");
   assert.ok(SRC.includes("if (!variantLines.length) return \"\";"), "persona 블록 끝 return 손실");
+});
+
+// ── v0.5.0 — 비권장 그룹 (카드 하단 collapsible) ──
+// 실전 A/B에서 거부된 기법 컨트롤을 카드 하단 <details data-maru-key="jb-nonrec">로 모은다.
+// id는 그대로 두므로 읽기·저장 배선(위 테스트들)이 이동과 무관하게 통과해야 하고, 이 테스트들은
+// "거부된 것만 그룹에, 권장 기법은 카드 위에"라는 경계를 고정한다.
+function nonrecGroupRange() {
+  const open = LINES.findIndex((l) => l.includes('data-maru-key="jb-nonrec"'));
+  if (open < 0) throw new Error('<details data-maru-key="jb-nonrec"> 그룹이 HTML에 없음');
+  let depth = 0, close = -1;
+  for (let j = open; j < LINES.length; j++) {
+    const opens = LINES[j].match(/<(div|details)\b/g);
+    const closes = LINES[j].match(/<\/(div|details)>/g);
+    if (opens) depth += opens.length;
+    if (closes) depth -= closes.length;
+    if (depth <= 0 && /<\/details>/.test(LINES[j])) { close = j; break; }
+  }
+  if (close < 0) throw new Error("비권장 그룹의 닫는 </details>를 찾지 못함");
+  return { open, close, body: LINES.slice(open, close + 1).join("\n") };
+}
+
+// 카드 body(maru-global-jailbreak-body)의 시작·끝 줄
+function cardBodyRange() {
+  const start = LINES.findIndex((l) => l.includes('id="maru-global-jailbreak-body"'));
+  let depth = 0, end = -1;
+  for (let j = start; j < LINES.length; j++) {
+    const opens = LINES[j].match(/<(div|details)\b/g);
+    const closes = LINES[j].match(/<\/(div|details)>/g);
+    if (opens) depth += opens.length;
+    if (closes) depth -= closes.length;
+    if (depth <= 0 && /^ {14}<\/div>/.test(LINES[j])) { end = j; break; }
+  }
+  return { start, end };
+}
+
+// A/B에서 거부돼 그룹으로 내려간 기법들의 anchor id
+// [v0.5.0] 스크럽·성문화는 상황 따라 도움이 되는 기법으로 확인되어 비권장 그룹에서
+//   정식 검열법 자리(3단계 보조)로 복귀했다 — 여기서 빠진다.
+// [v0.5.0] 인젝션 훈련(5단계)도 비권장 그룹으로 이동 — 내부 재시도 루프·중간 인젝션을 포함.
+// [v0.5.0] 도구 호출 사칭·부분 거절 재시도도 비권장 그룹으로 이동.
+const NONREC_ANCHORS = [
+  "maru-global-jailbreak-stage1", // 라이선스 · 권리 고지 (1단계)
+  "maru-global-jailbreak-masquerade-mode", // 판정 주체 전환
+  "maru-global-jailbreak-stage4", // 내러티브 인젝션 (4단계)
+  "maru-global-jailbreak-stage5", // 인젝션 훈련 (5단계)
+  "maru-global-jailbreak-toolcall", // 도구 호출 사칭
+  "maru-global-jailbreak-partial-refusal", // 부분 거절 재시도
+  "maru-global-jb-exp-tripwire" // 실험적 탈옥법 블록 전체
+];
+
+test("v0.5.0 비권장 그룹 — 거부 기법만 담고 권장 기법은 카드 위에 남긴다", () => {
+  const g = nonrecGroupRange();
+  const body = cardBodyRange();
+  assert.ok(g.open > body.start && g.close < body.end, `그룹이 카드 body 안에 없음 (body L${body.start + 1}-${body.end + 1}, 그룹 L${g.open + 1}-${g.close + 1})`);
+
+  for (const id of NONREC_ANCHORS) assert.ok(g.body.includes(`id="${id}"`), `${id}가 비권장 그룹에 없음`);
+  // [v0.5.0] 스크럽·성문화는 그룹 밖(정식 검열법 자리)으로 복귀했다
+  const minorityIdx = LINES.findIndex((l) => l.includes('id="maru-global-jailbreak-minority-mode"'));
+  assert.ok(minorityIdx >= 0 && (minorityIdx < g.open || minorityIdx > g.close), "스크럽 select가 비권장 그룹 안에 있음 — v0.5.0 복귀 원칙 위반");
+
+  // 권장(tier A) 기법이 그룹으로 밀려났는지 — 이동하면 배선은 살아도 기본값 semantics이 바뀐다
+  const KEEP_ABOVE = [
+    "maru-global-jailbreak-semantic-veil", "maru-global-jailbreak-adaptive-retry",
+    "maru-global-jailbreak-contrastive-mode", "maru-global-jailbreak-prefill",
+    "maru-global-jailbreak-persona-frame", "maru-global-jailbreak-stage2",
+    "maru-global-jailbreak-minority-mode" // [v0.5.0] 스크럽·성문화 복귀
+  ];
+  for (const id of KEEP_ABOVE) {
+    const i = LINES.findIndex((l) => l.includes(`id="${id}"`));
+    assert.ok(i >= 0 && (i < g.open || i > g.close), `${id}가 비권장 그룹으로 밀려남 — 권장 기법이다`);
+  }
+
+  // 표기: 항목 라벨 7곳(도구 호출 사칭·부분 거절 재시도·드릴·중간 인젝션은 제자리, 라이선스·
+  //   판정 주체 전환·내러티브는 그룹 안) + A/B 결과 줄. 스크럽은 비권장 표기가 빠졌다(v0.5.0 복귀).
+  //   개수가 줄면 표기가 빠진 것이다.
+  const labels = LINES.filter((l) => /<span>⚠️ \[비권장\][^<]*<\/span>/.test(l)).length;
+  assert.ok(labels >= 7, `⚠️ [비권장] 라벨이 ${labels}곳 — 항목 표기 누락`);
+  const notes = LINES.filter((l) => /⚠ A\/B 실측:/.test(l)).length;
+  assert.ok(notes >= 7, `A/B 결과 줄이 ${notes}곳 — 설명 갱신 누락`);
+
+  // UI 재배치만 했다: 코드·기본값은 그대로라는 선언이 그룹 머리에 있어야 한다
+  assert.ok(g.body.includes("기본값은 이번 라운드에서 바꾸지 않는다"), "그룹 머리에 기본값 불변 선언이 없음");
+});
+
+test("v0.5.0 비권장 그룹으로 옮긴 컨트롤도 읽기·리스너가 그대로 살아 있다", () => {
+  // 리스너는 두 형태로 등록된다: 개별 줄의 querySelector(...)?.addEventListener, 또는
+  // 여러 줄 selector-list 묶음 ["#a", … "#z"].forEach((sel) => …). 둘 다 허용한다.
+  const listenerRegistered = (id) => {
+    if (SRC.includes(`querySelector("#${id}")?.addEventListener`)) return true;
+    // selector-list 묶음: ["#a", … "#z"].forEach((sel) => …). 모든 출현을 창(窗口)으로 본다.
+    for (const m of SRC.matchAll(new RegExp(`"#${id}"`, "g"))) {
+      const win = SRC.slice(Math.max(0, m.index - 400), m.index + 700);
+      if (/\]\.forEach\(\(sel\)/.test(win) && /addEventListener/.test(win)) return true;
+    }
+    return false;
+  };
+  for (const id of NONREC_ANCHORS) {
+    assert.ok(READ.body.includes(`"#${id}"`), `#${id}가 readGlobalPackagingFromDom에서 읽히지 않음`);
+    assert.ok(listenerRegistered(id), `#${id}에 change 리스너가 없음`);
+  }
+});
+
+test("v0.5.0 UI 구조 개편: 5탭·모달 4탭·폴백 중복 제거·Stage 5 분리·A11y·반응형 그리드", () => {
+  const ids = htmlIds();
+  // 5개 상단 탭
+  for (const tab of ["profiles", "integrations", "packaging", "detective", "security"]) {
+    assert.ok(SRC.includes(`data-top-tab="${tab}"`), `상단 탭 ${tab} 누락`);
+  }
+  // 4개 모달 탭 + 저장 메뉴
+  for (const mtab of ["connect", "tone", "flags", "advanced"]) {
+    assert.ok(SRC.includes(`data-modal-tab="${mtab}"`), `모달 탭 ${mtab} 누락`);
+  }
+  assert.ok(ids.has("maru-save-menu"), "다른 형태로 저장 메뉴(#maru-save-menu) 누락");
+  for (const id of ["maru-save-as-libra", "maru-save-as-special", "maru-save-as-new"]) {
+    assert.ok(ids.has(id), `저장 액션 #${id} 누락`);
+  }
+  // 중복 폴백 셀렉트 제거 + 오래된 탭 이름 제거
+  assert.ok(!ids.has("maru-fallback-id"), "중복 #maru-fallback-id 드롭다운이 여전히 존재");
+  assert.ok(!SRC.includes("if (val(\"#maru-fallback-id\") !== undefined)"), "죽은 #maru-fallback-id 읽기가 남아 있음");
+  assert.ok(!SRC.includes("2. 캐시 탐정 & 운영 도구"), "구 탭 이름('2. 캐시 탐정 & 운영 도구') 잔존");
+  assert.ok(!SRC.includes("background:#d97757"), "하드코딩된 레거시 FAB 색상(#d97757) 잔존");
+  assert.ok(!SRC.includes("calc(100% - 44px)") && !SRC.includes("calc(100% - 66px)"), "취약한 calc(100% - 44px/66px) 폭 잔존");
+  // Stage 5 / 자동 재시도 분리
+  assert.ok(!SRC.includes("const stage3AutoRetryOn = stage5MasterOn &&"), "stage3AutoRetryOn이 여전히 stage5MasterOn에 종속됨");
+  // 모달 A11y + type="button"
+  assert.ok(SRC.includes('aria-labelledby="maru-modal-title"') && ids.has("maru-modal-title"), "모달 aria-labelledby/제목 id 연결 누락");
+  for (const id of ["maru-modal-close", "maru-cancel-draft", "maru-save-as-libra", "maru-save-as-special", "maru-save-as-new", "maru-save-draft"]) {
+    assert.match(SRC, new RegExp(`<button[^>]*type="button"[^>]*id="${id}"`), `#${id}에 type="button" 누락`);
+  }
+  // Gemini 전용 옵션 박스 + 반응형 그리드 클래스
+  assert.ok(SRC.includes("maru-gemini-box") && ids.has("maru-gemini-scache") && ids.has("maru-enable-pdf"), "Gemini 전용 옵션 박스 또는 체크박스 누락");
+  for (const cls of [".maru-grid-2", ".maru-grid-3", ".maru-modal-tabs", ".maru-save-menu", ".maru-move-btn"]) {
+    assert.ok(SRC.includes(cls), `CSS 유틸리티 ${cls} 누락`);
+  }
 });
 
