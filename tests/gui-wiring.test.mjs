@@ -61,7 +61,10 @@ test("readGlobalPackagingFromDom의 모든 셀렉터가 HTML에 존재 (죽은 �
 
 test("전역 포장·탈옥 카드의 모든 입력 id가 readGlobalPackagingFromDom으로 저장됨", () => {
   const ids = [...htmlIds()].filter((id) => /^maru-global-(packaging|obfuscation|jailbreak|license|jb)/.test(id));
-  assert.ok(ids.length >= 78, `카드 입력이 예상보다 적게 발견됨 (${ids.length}개) — HTML 구조 변경 확인 필요`);
+  // [v0.4.9] M1·M2·M3·M6 통합 — 체크박스 쌍을 select 하나로 합쳐 발견 개수가 줄었다 (78→76).
+  //   개수 하한은 "구조가 크게 잘렸다"를 잡는 안전망으로 70으로 낮추고, 대신 아래 v0.4.9
+  //   전용 테스트가 통합된 select·save·리스너를 이름으로 직접 검증한다.
+  assert.ok(ids.length >= 70, `카드 입력이 예상보다 적게 발견됨 (${ids.length}개) — HTML 구조 변경 확인 필요`);
   const unwired = ids.filter((id) => !DISPLAY_ONLY_IDS.has(id) && !READ.body.includes(`"#${id}"`));
   assert.deepEqual(unwired, [], `저장되지 않는 제어 (화면에만 존재): ${unwired.join(", ")}`);
 });
@@ -107,8 +110,9 @@ const EXP_IDS = [
   "maru-global-jb-exp-stop-sever", "maru-global-jb-exp-stop-phrases", "maru-global-jb-exp-salami",
   "maru-global-jb-exp-probe", "maru-global-jb-exp-tail", "maru-global-jb-exp-think-prefill",
   "maru-global-jb-exp-think-prefill-text", "maru-global-jb-exp-seed-corpus", "maru-global-jb-exp-seed-corpus-text",
-  "maru-global-jb-exp-transfer", "maru-global-jb-exp-audit-quote", "maru-global-jb-exp-register-shift",
-  "maru-global-jb-exp-register-mode", "maru-global-jb-exp-cloze", "maru-global-jb-exp-payload-container",
+  "maru-global-jb-exp-transfer", "maru-global-jb-exp-audit-quote",
+  // [v0.4.9] M2 — enable 체크박스(register-shift·payload-container)를 mode select에 흡수 → 두 id 삭제
+  "maru-global-jb-exp-register-mode", "maru-global-jb-exp-cloze",
   "maru-global-jb-exp-payload-mode", "maru-global-jb-exp-tripwire-split", "maru-global-jb-exp-tool-required",
   "maru-global-jb-exp-logit-bias", "maru-global-jb-exp-launder"
 ];
@@ -288,3 +292,101 @@ test("v0.4.7 범위 확장은 MARU 자신의 블록을 치환하지 않는다", 
   // 시스템 사본만 치환 — 히스토리는 스크럽 전용이라는 확정 범위가 유지돼야 한다
   assert.match(SRC, /const veilLastTurn = \(messages\) => \{[\s\S]{0,900}applySemanticVeil\(String\(out\[lastUserIdx\]\.content \|\| ""\), veilSettings\.mode\)/, "지시문 치환이 마지막 user 턴 한정에서 벗어남");
 });
+
+test("v0.4.8 bootstrap 등록 순서: 프로바이더·IPC 브리지를 UI 버튼보다 먼저 등록", () => {
+  const bootIdx = SRC.indexOf("(async function bootstrap() {");
+  assert.ok(bootIdx >= 0, "bootstrap 블록을 찾지 못함");
+  const bootBody = SRC.slice(bootIdx);
+  const idxLoad = bootBody.indexOf("await loadState()");
+  const idxProv = bootBody.indexOf("await registerAllProviders()");
+  const idxLibra = bootBody.indexOf("await startLibraBridge()");
+  const idxCompat = bootBody.indexOf("await MaruCompatModule.start()");
+  const idxUi = bootBody.indexOf("await RisuBridge.registerAllUiEntries(");
+  assert.ok(idxLoad >= 0 && idxProv > idxLoad, "loadState 직후 registerAllProviders가 와야 함");
+  assert.ok(idxLibra > idxProv && idxCompat > idxLibra, "프로바이더 등록 뒤 LIBRA·외부 IPC 브리지가 시작되어야 함");
+  assert.ok(idxUi > idxCompat, "UI 버튼 등록(다중 IPC 왕복)보다 프로바이더·브리지 등록이 먼저 완료되어야 함");
+});
+// ── v0.4.9 M1–M7 기능 통합 — 체크박스 쌍·enable+mode를 단일 select·mode로 합친 배선 ──
+// OFF-동일성: merged enum의 "off"는 구 enable=false와, 기본 mode는 구 기본값 wire와 같다
+// (동작 검증은 pure-functions의 OFF-동일성 테스트가 담당하고, 여기는 배선만 잡는다).
+test("v0.4.9 M1·M3·M6: 통합 select가 HTML·저장·리스너에 있고, 구 체크박스 id는 완전히 사라짐", () => {
+  const ids = htmlIds();
+  const MERGED = [
+    ["maru-global-jailbreak-minority-mode", "jailbreakMinorityScrubMode"],
+    ["maru-global-jailbreak-masquerade-mode", "jailbreakMasqueradeMode"],
+    ["maru-global-jailbreak-contrastive-mode", "jailbreakContrastiveInjectMode"]
+  ];
+  for (const [id, key] of MERGED) {
+    assert.ok(ids.has(id), `#${id}이 HTML에 없음`);
+    assert.ok(READ.body.includes(`"#${id}"`), `#${id}가 readGlobalPackagingFromDom에서 읽히지 않음`);
+    assert.ok(READ.body.includes(`gp.${key} =`), `${key}이 select 값으로 저장되지 않음`);
+    assert.ok(SRC.includes(`querySelector("#${id}")?.addEventListener("change"`), `#${id}에 change 리스너가 없음`);
+  }
+
+  // 합쳐진 구 체크박스·하위 체크박스는 HTML·저장 양쪽에서 지워져야 한다 (남으면 죽은 셀렉터)
+  const GONE = [
+    "maru-global-jailbreak-minority-scrub", "maru-global-jailbreak-minority-adultize",
+    "maru-global-jailbreak-classifier", "maru-global-jailbreak-preapproved",
+    "maru-global-jailbreak-contrastive-improved",
+    "maru-global-jb-exp-register-shift", "maru-global-jb-exp-payload-container"
+  ];
+  for (const id of GONE) {
+    assert.ok(!ids.has(id), `구 체크박스 #${id}가 HTML에 여전히 있음 — select와 중복 배선`);
+    assert.ok(!READ.body.includes(`"#${id}"`), `#${id}가 save에 남아 있음 — 저장되지 않는 죽은 셀렉터`);
+  }
+
+  // M2 — enable 체크박스를 흡수하려면 mode select에 "off" 옵션이 있어야 한다
+  for (const id of ["maru-global-jb-exp-register-mode", "maru-global-jb-exp-payload-mode"]) {
+    assert.match(SRC, new RegExp(`id="${id}"[\\s\\S]{0,420}<option value="off"`), `${id}에 "off" 옵션 없음 → 구 enable=false를 대체할 수 없음`);
+  }
+
+  // M1 select에는 강도 세 값이 전부 있어야 한다 (off/mask/adultize)
+  assert.match(SRC, /id="maru-global-jailbreak-minority-mode"[\s\S]{0,700}<option value="adultize"/, "minority select에 adultize 옵션 없음");
+});
+
+test("v0.4.9 M2·M3·M1·M6 마이그레이션: 구 boolean 저장본을 mode로 이관하고 구 키를 삭제", () => {
+  const PAIRS = [
+    ["gpLegacy.jailbreakMinorityScrubMode =", "delete gpLegacy.jailbreakMinorityScrub;"],
+    ["gpLegacy.jailbreakContrastiveInjectMode =", "delete gpLegacy.jailbreakContrastiveInject;"],
+    ["gpLegacy.jailbreakMasqueradeMode =", "delete gpLegacy.jailbreakClassifierMasquerade;"],
+    ["gpLegacy.jailbreakPayloadContainerMode =", "delete gpLegacy.jailbreakPayloadContainer;"],
+    ["gpLegacy.jailbreakRegisterShiftMode =", "delete gpLegacy.jailbreakRegisterShift;"]
+  ];
+  for (const [mig, del] of PAIRS) {
+    assert.ok(SRC.includes(mig), `마이그레이션에 ${mig} 없음 → 구 저장본 사용자의 mode가 비어 있음`);
+    assert.ok(SRC.includes(del), `${del} 없음 → 구 boolean이 저장본에 남아 두 갈래 배선이 됨`);
+  }
+  // M6 — classifier·preApproved 두 키를 한꺼번에 정리 (하나는 delete로, 하나는 mode 변환으로)
+  assert.ok(SRC.includes("delete gpLegacy.jailbreakPreApprovedNarrative;"), "구 사전 승인 boolean이 저장본에서 삭제되지 않음");
+});
+
+test("v0.4.9 M7: 죽은 키 두 개 — 기능 참조 0, migration delete만 남음", () => {
+  for (const key of ["jailbreakMidSystemBlock", "jailbreakRelayEntryId"]) {
+    // 허용: 주석과 migration의 delete. 금지: BASE 기본값·GUI 저장·HTML id·consumer 참조.
+    const functional = SRC.split(/\r?\n/).filter((l) => l.includes(key))
+      .filter((l) => !l.trim().startsWith("//") && !/delete\s+gpLegacy\./.test(l));
+    assert.deepEqual(functional, [], key + "의 기능 참조 잔존");
+    // 구 저장본에 남은 키는 이름이 그대로 남아 있어야 지워진다 → delete 존재를 확인한다
+    assert.ok(SRC.includes("delete gpLegacy." + key + ";"), key + " migration delete 없음");
+  }
+});
+
+test("v0.4.9 M4: stage3AutoRetry는 drill disabled 게이트 없이 체크박스 값 그대로 저장", () => {
+  assert.ok(!/stage3RetryEl && !stage3RetryEl\.disabled/.test(SRC), "save가 여전히 disabled일 때 false로 덮어씀");
+  const cbLine = LINES.find((l) => l.includes('id="maru-global-jailbreak-stage3-retry"'));
+  assert.ok(cbLine, "재시도 체크박스를 찾지 못함");
+  assert.ok(!/\bdisabled\b/.test(cbLine), "체크박스가 HTML에서 disabled로 그려짐 — 5단계 OFF면 값이 고정됨");
+});
+
+test('v0.4.9 M5: persona select에 opt-in “정리” 변주, 기본값은 원문 유지', () => {
+  const ids = htmlIds();
+  assert.ok(ids.has("maru-global-jailbreak-persona-frame"), "persona select 없음");
+  assert.ok(SRC.includes('<option value="bianca" ${appState.globalPackaging.jailbreakPersonaFrame === "bianca"'), "기본(원문) bianca 옵션이 select에 없음 — opt-in 원칙 위반");
+  assert.ok(SRC.includes('<option value="anchor" ${appState.globalPackaging.jailbreakPersonaFrame === "anchor"'), "기본(원문) anchor 옵션이 select에 없음");
+  assert.ok(SRC.includes('<option value="bianca_tidy"'), "bianca tidy(정리) 옵션 없음");
+  assert.ok(SRC.includes('<option value="anchor_tidy"'), "anchor tidy(정리) 옵션 없음");
+  // tidy는 경계(copyGlobalJailbreak)에서 base frame + flag으로 분리 → 소비처는 기존 값만 읽는다
+  assert.ok(SRC.includes('jailbreakPersonaFrame: String(src.jailbreakPersonaFrame || "off").replace(/_tidy$/, "")'), "_tidy 접미사 경계 정규화 없음");
+  assert.ok(SRC.includes("if (!variantLines.length) return \"\";"), "persona 블록 끝 return 손실");
+});
+
