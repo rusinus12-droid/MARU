@@ -1,6 +1,6 @@
 //@name maru-provider-hub
-//@display-name 마루 프로바이더 허브 v0.5.1
-//@version 0.5.1
+//@display-name 마루 프로바이더 허브 v0.5.2
+//@version 0.5.2
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
 //@allowed-ipc libra_world_manager dusk_atelier
@@ -14,7 +14,7 @@
 
   const PLUGIN_ID = "maru-provider-hub";
   const DISPLAY_NAME = "마루 프로바이더 허브";
-  const PLUGIN_VERSION = "0.5.1";
+  const PLUGIN_VERSION = "0.5.2";
   const STORAGE_KEY = "maru_provider_state_v2";
   const LEGACY_STORAGE_KEY = "maru_provider_state_v1";
 
