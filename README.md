@@ -41,6 +41,26 @@ npm run verify
 4. 버전을 올릴 때는 헤더의 `//@display-name …vX.Y.Z`와 `//@version X.Y.Z`를 함께 바꿉니다
    (`check.mjs`가 불일치를 잡아냅니다).
 
+## v0.5.3 변경 사항
+
+### PDF · 문서 입력
+- PDF 첨부를 **Gemini 계열 전 모델**(Argon·Carbon·Hydrogen·Neon·3.x·2.x)로 보낼 수 있습니다 — '3.8 Flash 한정'을 풀었습니다.
+- **Claude(직결·Vertex·Bedrock·Copilot)·OpenAI 호환·Responses**도 문서 파트를 지원합니다
+  (`document` / `file` / `input_file`). 로컬 Ollama·NovelAI와 Gemini 이미지·음성·실시간 계열은 제외됩니다.
+- Gemini 3.5 Flash-Lite·3.6+·4.x는 페널티를 받지 않는 모델이라 `presencePenalty`·`frequencyPenalty`를 싣지 않습니다.
+  400 `Penalty is not enabled for this model`이 나면 그 문구를 보고 페널티 필드만 걷어 1회 자동 재시도합니다.
+- PDF 토큰은 바이트 근사가 아니라 **페이지 수 × 해상도 티어**로 계산합니다
+  (Gemini 3.x·4.x: low 266 / medium 532 / high 1092, 2.x: 1페이지 1290·이후 258). 해상도 선택은 Gemini 2.x에만 전송됩니다.
+- 텍스트 없이 미디어만 2개 이상인 턴은 개별 메시지로 나눠 보냅니다.
+- (실험적) 대화 전체를 PDF로 렌더해 보내는 **텍스트 → PDF 변환** 옵션. 캔버스 이미지 PDF라 페이지 토큰으로 과금되고,
+  매 턴 PDF를 새로 만들어 접두 캐시는 사실상 동작하지 않습니다(필요한 턴에만 켜세요).
+
+### 그 외
+- 캐시: 지난 답변에서 붙었다 떨어지는 짧은 표식(예: `◈CG`)을 학습해 빼고 보냅니다. 유지율은 블록 개수가 아니라 **실제 분량 비율**로 계산합니다.
+- LIBRA: 보조 요청을 감지하면 전역 탈옥·포장·도구를 끄고 `stream: false`로만 보냅니다. 모델을 강제로 바꾸지 않고 RisuAI의 모델 선택을 따릅니다.
+- 사고만 하고 본문 없이 끝난 턴을 본문으로 승격하지 않고 thinking으로 표시합니다(로그에 `reasoningOnly` 기록). GLM·Qwen의 `reasoning` 필드도 누적합니다.
+
+
 ## Google Cloud(Vertex AI) 설정
 
 구글 모델은 플랫폼 세 가지로 나뉩니다. GCP 프로젝트로 쓰려면 **Google Vertex AI**를 고릅니다.

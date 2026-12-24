@@ -68,7 +68,7 @@ const NAMES = [
   "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
   "lookupModelPricing", "computeDiscountReceipt", "formatUsd", "sessionLineagePool", "DYNAMIC_VALUE_RE", "CACHE_REPAIR_NOTE_HEADER", "stripCacheRepairNote", "fastHash",
   "SERVICE_TIER_META", "getServiceTierCapabilities", "getServiceTierOptionLabel", "normalizeServiceTierForPlatform", "normalizeReportedServiceTier", "getServiceTierPricingMultiplier", "applyServiceTierToRequest",
-  "diagnoseBreakCause", "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "fmtTok",
+  "diagnoseBreakCause", "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "fmtTok",
   "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
   "LLM_FLAGS", "flagSet", "PROVIDER_DEFAULTS", "MODEL_FAMILY_RE", "localMcpUrl", "UI_TIMING", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
   "registerAllProviders",
@@ -1361,7 +1361,7 @@ test("파라미터·플래그 자동 활성/비활성 및 프리셋 정합성", 
   };
   vm.createContext(execCtx);
   vm.runInContext(
-    `${["LLM_FLAGS", "flagSet", "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest", "executeSingleTurnRequest", "PLATFORM_MODEL_PRESETS"].map(grab).join("\n")}\n;globalThis.__x = { executeSingleTurnRequest, PLATFORM_MODEL_PRESETS };`,
+    `${["geminiModelSupportsPenalty", "LLM_FLAGS", "flagSet", "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest", "executeSingleTurnRequest", "PLATFORM_MODEL_PRESETS"].map(grab).join("\n")}\n;globalThis.__x = { executeSingleTurnRequest, PLATFORM_MODEL_PRESETS };`,
     execCtx
   );
 
@@ -1410,6 +1410,246 @@ test("파라미터·플래그 자동 활성/비활성 및 프리셋 정합성", 
     assert.ok(typeof o.params.reasoningEffort === "string", `OpenRouter OpenAI 프리셋(${o.id})은 reasoningEffort 사용`);
     assert.equal("thinkingBudget" in o.params, false);
   }
+});
+
+// [v0.5.3] Gemini 페널티 미지원 모델 게이트 — 400 "Penalty is not enabled for this model" 회귀 방지.
+//   PDF 첨부는 Gemini 3.8 Flash로 고정되므로, 이 게이트가 없으면 PDF 전송이 항상 400으로 죽는다.
+test("v0.5.3 Gemini 페널티 게이트: 미지원 모델엔 페널티 미전송 + 400이면 페널티만 걷고 재시도", async () => {
+  const fetchCalls = [];
+  let nextProbeText = "";
+  let failNextWith = "";
+  const execCtx = {
+    BASE_PLATFORM_CONFIG: { platform: "direct" },
+    appState: { useRisuProxyFallback: false },
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    RisuBridge: {
+      smartFetch: async (url, init) => {
+        fetchCalls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        if (failNextWith) {
+          const text = failNextWith;
+          failNextWith = "";
+          return { ok: false, status: 400, __probe: text, clone: () => ({ __probe: text, text: async () => text }), text: async () => text };
+        }
+        return { ok: true, status: 200, __probe: "", clone: () => ({ text: async () => "" }), text: async () => "" };
+      },
+      safeReadResponseText: async (res) => String(res?.__probe ?? nextProbeText ?? "")
+    },
+    estimateTokensUniversal: () => 10,
+    applyServiceTierToRequest: () => {},
+    buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
+    buildVertexBaseUrl: () => "",
+    getVertexAccessToken: async () => ({ token: "", projectId: "" }),
+    tryPrepareGeminiServerCache: async () => null,
+    recordApiRequestLog: () => {},
+    safePayloadJsonForLog: () => "",
+    fullPayloadJsonForLog: () => "",
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => s,
+    console
+  };
+  vm.createContext(execCtx);
+  vm.runInContext(
+    `${["geminiModelSupportsPenalty", "LLM_FLAGS", "flagSet", "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest", "executeSingleTurnRequest", "PLATFORM_MODEL_PRESETS"].map(grab).join("\n")}\n;globalThis.__p = { geminiModelSupportsPenalty, executeSingleTurnRequest, PLATFORM_MODEL_PRESETS };`,
+    execCtx
+  );
+  const T = execCtx.__p;
+
+  // (1) 모델 판정 — 사고 상시 계열(3.5 Flash-Lite·3.6+·4.x)만 페널티 off
+  for (const id of ["gemini-3.8-flash", "models/gemini-3.8-flash-preview", "google/gemini-3.8-flash-001", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.5-flash-lite"]) {
+    assert.equal(T.geminiModelSupportsPenalty(id), false, `${id}: 페널티 미지원이어야 함`);
+  }
+  for (const id of ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash", "gemini-3.1-pro-preview", "claude-sonnet-5-5", "z-ai/glm-5.4"]) {
+    assert.equal(T.geminiModelSupportsPenalty(id), true, `${id}: 페널티 지원이어야 함`);
+  }
+
+  const eff = {
+    temperature: 0.9, topP: 0.95, minP: 0, topK: 0, topA: 0,
+    presencePenalty: 0.05, frequencyPenalty: 0.1, repetitionPenalty: 1.0,
+    verbosity: "balanced", maxTokens: 4096, maxContext: 32768,
+    thinkingBudget: 0, reasoningEffort: "none", reasoningTag: "Thoughts",
+    thinking: "off", stops: [], seed: undefined
+  };
+  const emptyCache = { cacheSystem: false, messageBreakpointIndices: new Set() };
+  const call = (modelId) => T.executeSingleTurnRequest({
+    entry: { id: "g:" + modelId, format: "gemini", modelId, platformConfig: { platform: "gemini" } },
+    activeKey: "g-key",
+    norm: { systemText: "", messages: [{ role: "user", content: "hi" }] },
+    eff,
+    cachePlan: emptyCache,
+    clientTools: []
+  });
+
+  // (2) PDF 전용 모델(3.8 Flash) — 페널티를 아예 싣지 않는다
+  fetchCalls.length = 0;
+  await call("gemini-3.8-flash");
+  const pdfModelCfg = fetchCalls[0].body.generationConfig;
+  assert.equal("presencePenalty" in pdfModelCfg, false, "3.8 Flash에 presencePenalty를 보내면 400(Penalty is not enabled)");
+  assert.equal("frequencyPenalty" in pdfModelCfg, false, "3.8 Flash에 frequencyPenalty를 보내면 400(Penalty is not enabled)");
+  assert.equal(pdfModelCfg.temperature, 0.9, "온도 등 나머지 샘플링은 그대로 유지");
+
+  // (3) 2.5 계열은 기존대로 전송(회귀 없음)
+  fetchCalls.length = 0;
+  await call("gemini-2.5-pro");
+  assert.equal(fetchCalls[0].body.generationConfig.presencePenalty, 0.05);
+  assert.equal(fetchCalls[0].body.generationConfig.frequencyPenalty, 0.1);
+
+  // (4) 판정이 빗나간 모델은 400 문구를 보고 페널티만 걷어 1회 재시도
+  fetchCalls.length = 0;
+  failNextWith = JSON.stringify({ error: { code: 400, message: "Penalty is not enabled for this model", status: "INVALID_ARGUMENT" } });
+  await call("gemini-3-pro-preview");
+  assert.equal(fetchCalls.length, 2, "400이면 1회 재시도");
+  assert.equal("presencePenalty" in fetchCalls[0].body.generationConfig, true, "첫 요청엔 페널티가 실린다");
+  assert.equal("presencePenalty" in fetchCalls[1].body.generationConfig, false, "재시도 본문엔 페널티가 없다");
+  assert.equal("frequencyPenalty" in fetchCalls[1].body.generationConfig, false, "재시도 본문엔 페널티가 없다");
+  assert.equal(fetchCalls[1].body.generationConfig.temperature, 0.9, "재시도에서 다른 파라미터는 보존");
+
+  // (5) 프리셋도 미지원 모델에 페널티 값을 남기지 않는다 (GUI 표기와 실제 전송 일치)
+  for (const r of T.PLATFORM_MODEL_PRESETS.gemini) {
+    if (!T.geminiModelSupportsPenalty(r.id)) {
+      assert.equal(r.params.presencePenalty, 0, `${r.id} 프리셋 presencePenalty는 0`);
+      assert.equal(r.params.frequencyPenalty, 0, `${r.id} 프리셋 frequencyPenalty는 0`);
+    }
+  }
+});
+
+// [v0.5.3] 유미 PDF 레이어 포팅 회귀: 페이지 토큰 · 미디어 분할 · 타 제공사 문서 파트 · 텍스트→PDF 조립
+test("v0.5.3 PDF 확장: 페이지 토큰·미디어 분할·타 제공사 문서·텍스트→PDF", async () => {
+  const sampleB64 = Buffer.from("%PDF-1.4\n%%EOF").toString("base64");
+  const threePageB64 = Buffer.from("%PDF-1.4\n1 0 obj << /Type /Pages /Count 3 >>\n%%EOF").toString("base64");
+
+  // (1) 순수 함수: 페이지 수 파싱 · 해상도 티어 · 줄바꿈 · 이미지 PDF 조립 · 직렬화
+  const pureCtx = { atob: globalThis.atob, btoa: globalThis.btoa, console, Math, Number, String, Array, Object, JSON, Uint8Array, Buffer };
+  vm.createContext(pureCtx);
+  const pureDeps = [
+    "GEMINI_PDF_PAGE_TOKENS", "countPdfPages", "estimatePdfTokens", "wrapTextLines",
+    "buildImagePdfBytes", "serializeContextForTextPdf", "splitMediaOnlyGeminiContents", "isMediaOnlyGeminiPart"
+  ];
+  vm.runInContext(`${pureDeps.map(grab).join("\n")}\n;globalThis.__p2 = { ${pureDeps.join(", ")} };`, pureCtx);
+  const Q = pureCtx.__p2;
+
+  assert.equal(Q.countPdfPages(threePageB64), 3, "/Count N 파싱");
+  assert.equal(Q.countPdfPages(sampleB64), 0, "페이지 수 없는 PDF는 0");
+  assert.equal(Q.estimatePdfTokens({ data: threePageB64, pageCount: 3 }), 532 * 3, "기본(medium) 티어");
+  assert.equal(Q.estimatePdfTokens({ data: threePageB64, pageCount: 3 }, { mediaResolution: "low" }), 266 * 3);
+  assert.equal(Q.estimatePdfTokens({ data: threePageB64, pageCount: 3 }, { mediaResolution: "high" }), 1092 * 3);
+  assert.equal(Q.estimatePdfTokens({ data: threePageB64, pageCount: 3 }, { legacyPageTokens: true }), 258 * 3, "2.x 계열");
+  assert.equal(Q.estimatePdfTokens({ data: threePageB64, pageCount: 1 }, { legacyPageTokens: true }), 1290, "2.x 1페이지");
+  assert.equal(Q.estimatePdfTokens({ fileUri: "https://x/y" }), 1024, "파일 URI는 고정 추정");
+
+  const measure = (s) => s.length * 10;
+  const lines = Q.wrapTextLines("aaaa bbbb cccc\n\nshort", 60, measure);
+  assert.deepEqual([...lines], ["aaaa", "bbbb", "cccc", "", "short"], "공백 단위 줄바꿈 + 빈 줄 보존");
+  assert.ok(Q.wrapTextLines("a".repeat(20), 50, measure).every((l) => measure(l) <= 50), "긴 단어는 글자 단위로 자름");
+
+  const fakePages = [
+    { jpeg: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), width: 100, height: 200 },
+    { jpeg: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), width: 100, height: 200 }
+  ];
+  const pdfBytes = Q.buildImagePdfBytes(fakePages);
+  const pdfText = Buffer.from(pdfBytes).toString("latin1");
+  assert.ok(pdfText.startsWith("%PDF-1.4"), "PDF 헤더");
+  assert.ok(pdfText.includes("/Count 2"), "페이지 수 기입");
+  assert.ok(pdfText.includes("/Filter /DCTDecode"), "JPEG 이미지 XObject");
+  assert.ok(pdfText.trimEnd().endsWith("%%EOF"), "trailer 종료");
+
+  const serialized = Q.serializeContextForTextPdf({
+    systemText: "지침",
+    messages: [
+      { role: "user", content: "첫 발화" },
+      { role: "assistant", content: "첫 응답" },
+      { role: "user", content: "" }
+    ]
+  });
+  assert.ok(serialized.startsWith("<system>\n지침\n</system>"), "시스템 블록");
+  assert.ok(serialized.includes("<user>\n첫 발화\n</user>"), "유저 블록");
+  assert.ok(serialized.includes("<char>\n첫 응답\n</char>"), "어시스턴트 블록");
+  assert.ok(!serialized.includes("<user>\n\n</user>"), "빈 턴은 버린다");
+
+  const mediaOnly = { role: "user", parts: [{ inlineData: { mimeType: "application/pdf", data: sampleB64 } }, { inlineData: { mimeType: "image/png", data: "x" } }] };
+  const mixed = { role: "user", parts: [{ text: "요약" }, { inlineData: { mimeType: "application/pdf", data: sampleB64 } }] };
+  const split = Q.splitMediaOnlyGeminiContents([mediaOnly, mixed]);
+  assert.equal(split.length, 3, "미디어-only 2파트는 2개 메시지로 분리");
+  assert.equal(split[0].parts.length, 1);
+  assert.equal(split[2].parts.length, 2, "텍스트가 섞인 턴은 그대로");
+
+  // (2) 전송로별 문서 파트 본문
+  const fetchCalls = [];
+  const execCtx = {
+    BASE_PLATFORM_CONFIG: { platform: "direct" },
+    appState: { useRisuProxyFallback: false },
+    enc: new TextEncoder(),
+    crypto: globalThis.crypto,
+    URL,
+    RisuBridge: {
+      smartFetch: async (url, init) => {
+        fetchCalls.push({ url, body: JSON.parse(init.body) });
+        return { ok: true, status: 200, clone: () => ({ text: async () => "" }), text: async () => "" };
+      },
+      safeReadResponseText: async () => ""
+    },
+    estimateTokensUniversal: () => 10,
+    applyServiceTierToRequest: () => {},
+    buildCopilotHeaders: async () => ({ apiBase: "", headers: {} }),
+    buildVertexBaseUrl: () => "",
+    getVertexAccessToken: async () => ({ token: "", projectId: "" }),
+    tryPrepareGeminiServerCache: async () => null,
+    recordApiRequestLog: () => {},
+    safePayloadJsonForLog: () => "",
+    fullPayloadJsonForLog: () => "",
+    sanitizeUrlForLog: (u) => u,
+    sanitizeHeadersForLog: (h) => h,
+    sanitizeTextForLog: (s) => s,
+    console
+  };
+  vm.createContext(execCtx);
+  const execDeps = ["geminiModelMajorVersion", "LLM_FLAGS", "flagSet", "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest", "executeSingleTurnRequest"];
+  vm.runInContext(`${execDeps.map(grab).join("\n")}\n;globalThis.__x2 = { executeSingleTurnRequest };`, execCtx);
+  const X = execCtx.__x2;
+  const eff = {
+    temperature: 0.9, topP: 0.95, minP: 0, topK: 0, topA: 0,
+    presencePenalty: 0, frequencyPenalty: 0, repetitionPenalty: 1,
+    verbosity: "balanced", maxTokens: 1024, maxContext: 32768,
+    thinkingBudget: 0, reasoningEffort: "none", reasoningTag: "Thoughts",
+    thinking: "off", stops: [], seed: undefined
+  };
+  const emptyCache = { cacheSystem: false, messageBreakpointIndices: new Set() };
+  const pdf = { mediaType: "application/pdf", data: sampleB64, byteLength: 15, pageCount: 2, name: "in.pdf" };
+  const norm = { systemText: "sys", messages: [{ role: "user", content: "요약", pdfs: [pdf] }] };
+  const run = (entry) => X.executeSingleTurnRequest({ entry, activeKey: "k", norm, eff, cachePlan: emptyCache, clientTools: [] });
+
+  fetchCalls.length = 0;
+  await run({ id: "a1", format: "anthropic", modelId: "claude-sonnet-5-5", platformConfig: { platform: "anthropic", enablePdfInput: true } });
+  const anthBlocks = fetchCalls[0].body.messages[0].content;
+  const anthDoc = anthBlocks.find((b) => b.type === "document");
+  assert.equal(anthDoc.source.type, "base64", "Anthropic document 블록");
+  assert.equal(anthDoc.source.media_type, "application/pdf");
+  assert.equal(anthDoc.source.data, sampleB64);
+
+  fetchCalls.length = 0;
+  await run({ id: "o1", format: "openai", modelId: "gpt-6.2-sol", endpoint: "https://api.openai.com/v1/chat/completions", platformConfig: { platform: "openai", enablePdfInput: true } });
+  const oaiParts = fetchCalls[0].body.messages.find((mm) => mm.role === "user").content;
+  assert.ok(Array.isArray(oaiParts), `OpenAI content 배열이어야 함: ${JSON.stringify(fetchCalls[0].body).slice(0, 400)}`);
+  const oaiFile = oaiParts.find((p) => p.type === "file");
+  assert.equal(oaiFile.file.filename, "in.pdf");
+  assert.equal(oaiFile.file.file_data, `data:application/pdf;base64,${sampleB64}`);
+
+  fetchCalls.length = 0;
+  await run({ id: "r1", format: "openai", modelId: "gpt-6.2-sol", platformConfig: { platform: "responses", enablePdfInput: true } });
+  const respItem = fetchCalls[0].body.input.find((x) => x.type === "message" && Array.isArray(x.content));
+  const respFile = respItem.content.find((p) => p.type === "input_file");
+  assert.equal(respFile.filename, "in.pdf");
+  assert.equal(respFile.file_data, `data:application/pdf;base64,${sampleB64}`);
+
+  // (3) mediaResolution — 2.x에만 실린다
+  fetchCalls.length = 0;
+  await run({ id: "g25", format: "gemini", modelId: "gemini-2.5-pro", platformConfig: { platform: "gemini", enablePdfInput: true, documentMediaResolution: "low" } });
+  assert.equal(fetchCalls[0].body.generationConfig.mediaResolution, "MEDIA_RESOLUTION_LOW", "2.x는 해상도 전송");
+  fetchCalls.length = 0;
+  await run({ id: "g38", format: "gemini", modelId: "gemini-3.8-flash", platformConfig: { platform: "gemini", enablePdfInput: true, documentMediaResolution: "low" } });
+  assert.equal("mediaResolution" in fetchCalls[0].body.generationConfig, false, "3.x는 해상도 미전송");
 });
 
 // [v0.5.1] 플래그 하드코딩 제거 — 프리셋은 숫자 배열 대신 flagSet("이름")을 쓰고,
@@ -2187,7 +2427,7 @@ test("특수 모델: 전역 탈옥 미적용 · 추론 강제 해제 · 별도 �
     "VALID_PERSONA_MODES", "buildPersonaFrameBlock",
 
     "REFUSAL_PATTERNS", "PARTIAL_REFUSAL_PATTERNS", "isRefusalResponse", "isPartialRefusalResponse","THINK_MARKER_RE", "REASONING_TAG_ANY_RE", "REASONING_TAG_PAIRED_RE", "REASONING_TAG_MISMATCHED_RE", "REASONING_TAG_UNCLOSED_LINE_RE", "REASONING_TAG_ORPHAN_CLOSE_LINE_RE", "REASONING_TAG_LEADING_CLOSE_RE", "scrubReasoningTags", "extractThinkMarkers", "normalizePromptChat",
-    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
+    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler", "registerAllProviders",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
     "executeSingleTurnRequest", "createProviderHandler",
@@ -4244,7 +4484,7 @@ test("Google 3개 제공사(AIS·Vertex·Express) Gemini 추론 옵션: thinking
   assert.equal(spGem35Special.params.thinkingBudget, 0);
 });
 
-test("LTM 전용 특수 모델 + 공식 IPC 브리지 라우팅 + 실제 stream:false / 오탐 제거 / ollama-cloud 추론 해제", async () => {
+test("LTM 전용 특수 모델 + 공식 IPC 브리지 플레인 처리(모델 강제 없음) + 실제 stream:false / 오탐 제거 / ollama-cloud 추론 해제", async () => {
   const fetchCalls = [];
   const ipcPosted = [];
   const ctx = {
@@ -4258,7 +4498,7 @@ test("LTM 전용 특수 모델 + 공식 IPC 브리지 라우팅 + 실제 stream:
       promptLanguage: "ko",
       parameterPriority: "maru",
       useRisuProxyFallback: false,
-      libraBridge: { enabled: true, targetEntryId: "", autoPickDedicated: true },
+      libraBridge: { enabled: true },
       entries: [],
       globalPackaging: {
         enabled: true,
@@ -4367,8 +4607,8 @@ test("LTM 전용 특수 모델 + 공식 IPC 브리지 라우팅 + 실제 stream:
     "LLM_FLAGS", "flagSet", "PROVIDER_DEFAULTS", "MODEL_FAMILY_RE", "localMcpUrl", "UI_TIMING", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
     "PLUGIN_VERSION", "MARU_LIBRA_CHANNEL", "LIBRA_CORE_PLUGIN_ID", "LIBRA_INFLIGHT_TTL_MS", "libraInFlightMap", "libraBridgeState",
-    "normalizeLibraPromptKey", "extractLibraMsgText", "pruneExpiredLibraInFlight", "postLibraBridgeMessage",
-    "handleLibraBridgeMessage", "detectLibraAuxRequest", "resolveLibraRoutingTarget",
+    "normalizeLibraPromptKey", "normalizeLibraRequestMode", "LIBRA_REQUEST_MODES", "extractLibraMsgText", "pruneExpiredLibraInFlight", "postLibraBridgeMessage",
+    "handleLibraBridgeMessage", "detectLibraAuxRequest",
     "isSpecialModelEntry", "buildSpecialModelDisplayName", "buildSpecialModelEntry",
     "isLibraModelEntry", "buildLibraModelDisplayName", "buildLibraModelEntry",
     "ensureEntryShape",
@@ -4376,7 +4616,7 @@ test("LTM 전용 특수 모델 + 공식 IPC 브리지 라우팅 + 실제 stream:
     "VALID_PERSONA_MODES", "buildPersonaFrameBlock",
 
     "REFUSAL_PATTERNS", "PARTIAL_REFUSAL_PATTERNS", "isRefusalResponse", "isPartialRefusalResponse","THINK_MARKER_RE", "REASONING_TAG_ANY_RE", "REASONING_TAG_PAIRED_RE", "REASONING_TAG_MISMATCHED_RE", "REASONING_TAG_UNCLOSED_LINE_RE", "REASONING_TAG_ORPHAN_CLOSE_LINE_RE", "REASONING_TAG_LEADING_CLOSE_RE", "scrubReasoningTags", "extractThinkMarkers", "normalizePromptChat",
-    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
+    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
     "executeSingleTurnRequest", "createProviderHandler",
     "parseJailbreakLogitBias", "resolveJailbreakLogitBias",
@@ -4547,7 +4787,7 @@ test("LTM 전용 특수 모델 + 공식 IPC 브리지 라우팅 + 실제 stream:
   assert.equal(fetchCalls[0].body.stream, true, "메인 RP 요청은 stream:true로 전송");
   assert.equal(fetchCalls[0].body.max_tokens, 16384, "메인 RP 요청은 메인 프로필 파라미터 유지");
 
-  // LIBRA aux request hitting mainEntry automatically routes to libraEntry (LTM 전용) with stream:false & no tools!
+  // LIBRA aux request hitting mainEntry: 모델은 그대로 두고(mainEntry), 요청만 플레인 처리(비스트리밍·도구 없음)한다.
   fetchCalls.length = 0;
   ctx.__smartResponder = async () => ({
     ok: true,
@@ -4565,11 +4805,128 @@ test("LTM 전용 특수 모델 + 공식 IPC 브리지 라우팅 + 실제 stream:
   assert.equal(libraAuxRes.success, true);
   assert.equal(libraAuxRes.content, "S: 요약 완료", "LIBRA 요청은 완성 문자열 반환");
   assert.equal(fetchCalls.length, 1);
-  assert.equal(fetchCalls[0].body.stream, false, "LTM 전용 프로필로 라우팅되어 stream:false 전송");
-  assert.equal(fetchCalls[0].body.max_tokens, 2048, "LTM 전용 max_tokens=2048 적용");
-  assert.equal(fetchCalls[0].body.temperature, 0.25, "LTM 전용 temperature=0.25 적용");
-  assert.equal(fetchCalls[0].body.tools, undefined, "LTM 전용은 도구 스키마 미첨부");
-  assert.equal(fetchCalls[0].body.think, false, "LTM 전용은 추론 해제 적용");
+  assert.equal(fetchCalls[0].body.stream, false, "LIBRA 보조 요청은 비스트리밍(stream:false)으로 전송");
+  assert.equal(fetchCalls[0].body.max_tokens, 16384, "모델 라우팅을 강제하지 않고 선택된 모델(mainEntry)의 max_tokens 유지");
+  assert.equal(fetchCalls[0].body.temperature, 0.85, "선택된 모델의 temperature 유지");
+  assert.equal(fetchCalls[0].body.tools, undefined, "LIBRA 보조 요청에는 도구 스키마를 붙이지 않는다");
+
+  // [v0.5.3] 번역(translate)·감정(emotion) 모드 보조 요청도 모델이 강제로 바뀌지 않는다.
+
+  const transSys = "You are LIBRA Translation Bridge, translating the player's roleplay turn from English into Korean.";
+  const transUsr = "Hello there, traveler. The road ahead is long.";
+  assert.equal(L.handleLibraBridgeMessage({
+    p: L.MARU_LIBRA_CHANNEL,
+    type: "aux-start",
+    id: "la-tr",
+    sysKey: L.normalizeLibraPromptKey(transSys, false),
+    userKey: L.normalizeLibraPromptKey(transUsr, true),
+    task: "ext:libra_translation_bridge",
+    label: "Translation Bridge",
+    mode: "translate"
+  }, { sender: L.LIBRA_CORE_PLUGIN_ID }), true);
+
+  fetchCalls.length = 0;
+  ctx.__smartResponder = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({ choices: [{ message: { content: "TRANSLATED_OK" } }], usage: { prompt_tokens: 50, completion_tokens: 8 } })
+  });
+  const transRes = await L.createProviderHandler(mainEntry.id)({
+    mode: "translate",
+    prompt_chat: [
+      { role: "system", content: transSys },
+      { role: "user", content: transUsr }
+    ]
+  });
+  assert.equal(transRes.success, true);
+  assert.equal(transRes.content, "TRANSLATED_OK");
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].body.max_tokens, 16384, "번역 모드는 LTM 전용 max_tokens(2048)로 덮어쓰지 않는다");
+  assert.equal(fetchCalls[0].body.temperature, 0.85, "번역 모드는 LTM 전용 temperature(0.25)로 덮어쓰지 않는다");
+  assert.equal(L.handleLibraBridgeMessage({ p: L.MARU_LIBRA_CHANNEL, type: "aux-end", id: "la-tr" }, { sender: L.LIBRA_CORE_PLUGIN_ID }), true);
+
+  const emoSys = "You are LIBRA Voice Director. Assign speaker, emotion, toneTag for each segment.";
+  const emoUsr = "Segment 1: She looked away, voice trembling.";
+  assert.equal(L.handleLibraBridgeMessage({
+    p: L.MARU_LIBRA_CHANNEL,
+    type: "aux-start",
+    id: "la-emo",
+    sysKey: L.normalizeLibraPromptKey(emoSys, false),
+    userKey: L.normalizeLibraPromptKey(emoUsr, true),
+    task: "ext:libra_voice_director",
+    label: "Voice Director",
+    mode: "emotion"
+  }, { sender: L.LIBRA_CORE_PLUGIN_ID }), true);
+
+  fetchCalls.length = 0;
+  ctx.__smartResponder = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({ choices: [{ message: { content: "[]" } }], usage: { prompt_tokens: 30, completion_tokens: 2 } })
+  });
+  const emoRes = await L.createProviderHandler(mainEntry.id)({
+    mode: "emotion",
+    prompt_chat: [
+      { role: "system", content: emoSys },
+      { role: "user", content: emoUsr }
+    ]
+  });
+  assert.equal(emoRes.content, "[]");
+  assert.equal(fetchCalls[0].body.max_tokens, 16384, "감정 모드도 LTM 전용 파라미터로 덮어쓰지 않는다");
+  assert.equal(L.handleLibraBridgeMessage({ p: L.MARU_LIBRA_CHANNEL, type: "aux-end", id: "la-emo" }, { sender: L.LIBRA_CORE_PLUGIN_ID }), true);
+
+  // 모드가 다르면 in-flight 기록이 섞이지 않는다: 기억 기록(la-1)이 남아 있어도
+  // 같은 키를 가진 번역 요청(mode=translate)은 그 기록에 붙지 않아야 한다.
+  fetchCalls.length = 0;
+  ctx.__smartResponder = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({ choices: [{ message: { content: "MIXED_OK" } }], usage: { prompt_tokens: 30, completion_tokens: 2 } })
+  });
+  const mixedRes = await L.createProviderHandler(mainEntry.id)({
+    mode: "translate",
+    prompt_chat: [
+      { role: "system", content: libraSys },
+      { role: "user", content: libraUsr }
+    ]
+  });
+  assert.equal(mixedRes.content, "MIXED_OK");
+  assert.equal(fetchCalls[0].body.max_tokens, 16384, "모드가 다른 기록에 붙으면 안 된다");
+
+  // 기억(memory) 모드도 모델은 바뀌지 않고, 플레인 처리만 적용된다.
+  assert.equal(L.handleLibraBridgeMessage({
+    p: L.MARU_LIBRA_CHANNEL,
+    type: "aux-start",
+    id: "la-m1",
+    sysKey: L.normalizeLibraPromptKey("You are a narrative memory archivist condensing an episode.", false),
+    userKey: L.normalizeLibraPromptKey("Episode batch summarization request.", true),
+    task: "memoryL1",
+    label: "DB-Sync L1",
+    mode: "memory"
+  }, { sender: L.LIBRA_CORE_PLUGIN_ID }), true);
+
+  fetchCalls.length = 0;
+  ctx.__smartResponder = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({ choices: [{ message: { content: "S: episode ok" } }], usage: { prompt_tokens: 80, completion_tokens: 10 } })
+  });
+  const memRes = await L.createProviderHandler(mainEntry.id)({
+    mode: "memory",
+    prompt_chat: [
+      { role: "system", content: "You are a narrative memory archivist condensing an episode." },
+      { role: "user", content: "Episode batch summarization request." }
+    ]
+  });
+  assert.equal(memRes.content, "S: episode ok");
+  assert.equal(fetchCalls[0].body.stream, false, "기억 요청은 플레인 처리(비스트리밍) 유지");
+  assert.equal(fetchCalls[0].body.max_tokens, 16384, "기억 요청도 선택된 모델(mainEntry)의 max_tokens 유지");
+  assert.equal(fetchCalls[0].body.temperature, 0.85, "기억 요청도 선택된 모델의 temperature 유지");
+  assert.equal(L.handleLibraBridgeMessage({ p: L.MARU_LIBRA_CHANNEL, type: "aux-end", id: "la-m1" }, { sender: L.LIBRA_CORE_PLUGIN_ID }), true);
 
   // aux-end removes in-flight entry
   assert.equal(L.handleLibraBridgeMessage({ p: L.MARU_LIBRA_CHANNEL, type: "aux-end", id: "la-1" }, { sender: L.LIBRA_CORE_PLUGIN_ID }), true);
@@ -4639,7 +4996,7 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
       useRisuProxyFallback: false,
       parameterPriority: "maru",
       mcpServers: [],
-      libraBridge: { enabled: true, targetEntryId: "", autoPickDedicated: true },
+      libraBridge: { enabled: true },
       externalIpc: {
         enabled: true,
         allowedPlugins: [],
@@ -4748,8 +5105,8 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
     "LLM_FLAGS", "flagSet", "PROVIDER_DEFAULTS", "MODEL_FAMILY_RE", "localMcpUrl", "UI_TIMING", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
     "PLUGIN_VERSION", "MARU_LIBRA_CHANNEL", "LIBRA_CORE_PLUGIN_ID", "LIBRA_INFLIGHT_TTL_MS", "libraInFlightMap", "libraBridgeState",
-    "normalizeLibraPromptKey", "extractLibraMsgText", "pruneExpiredLibraInFlight", "postLibraBridgeMessage",
-    "handleLibraBridgeMessage", "detectLibraAuxRequest", "resolveLibraRoutingTarget",
+    "normalizeLibraPromptKey", "normalizeLibraRequestMode", "LIBRA_REQUEST_MODES", "extractLibraMsgText", "pruneExpiredLibraInFlight", "postLibraBridgeMessage",
+    "handleLibraBridgeMessage", "detectLibraAuxRequest",
     "ENC_PREFIX", "vaultSessionPassphrase", "isEncryptedSecret", "maskSecret", "sanitizeTextForLog",
     "deriveVaultKey", "encryptSecretWithPassphrase", "decryptSecretWithPassphrase",
     "hasLockedSecretsInState", "encryptStateCopyForStorage", "unlockVaultWithPassphrase", "buildSafeConfigBackup",
@@ -4761,7 +5118,7 @@ test("1단계 외부 IPC 동적 헤더 패치 · 드리프트 감지 · maru-hub
     "VALID_PERSONA_MODES", "buildPersonaFrameBlock",
 
     "REFUSAL_PATTERNS", "PARTIAL_REFUSAL_PATTERNS", "isRefusalResponse", "isPartialRefusalResponse","THINK_MARKER_RE", "REASONING_TAG_ANY_RE", "REASONING_TAG_PAIRED_RE", "REASONING_TAG_MISMATCHED_RE", "REASONING_TAG_UNCLOSED_LINE_RE", "REASONING_TAG_ORPHAN_CLOSE_LINE_RE", "REASONING_TAG_LEADING_CLOSE_RE", "scrubReasoningTags", "extractThinkMarkers", "normalizePromptChat",
-    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
+    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
     "executeSingleTurnRequest", "createProviderHandler",
     "parseJailbreakLogitBias", "resolveJailbreakLogitBias",
@@ -5389,7 +5746,7 @@ test("서비스 티어(좌석 등급) 지원 매트릭스 · 페이로드 매핑
     "VALID_PERSONA_MODES", "buildPersonaFrameBlock", "summarizeHistoryTurns", "scrubMinoritySignals", "applySemanticVeil", "obfuscateText", "describeObfuscationScheme", "AGE_SCRUB_RE", "ENGLISH_BIRTH_YEAR_RE", "MONTH_DAY_YEAR_RE", "ISO_DATE_RE", "SLASH_DATE_RE", "BARE_BIRTH_YEAR_KO_RE", "scrubEnglishBirthYears", "SEMANTIC_VEIL_MAP", "EXPLICIT_HINT_RE", "VEIL_OPEN_RIGHT_KEYS", "VEIL_CONTEXT_GUARDS", "escapeVeilKey", "VEIL_ENGINE_CACHE", "buildVeilEngine",
 
     "REFUSAL_PATTERNS", "PARTIAL_REFUSAL_PATTERNS", "isRefusalResponse", "isPartialRefusalResponse","THINK_MARKER_RE", "REASONING_TAG_ANY_RE", "REASONING_TAG_PAIRED_RE", "REASONING_TAG_MISMATCHED_RE", "REASONING_TAG_UNCLOSED_LINE_RE", "REASONING_TAG_ORPHAN_CLOSE_LINE_RE", "REASONING_TAG_LEADING_CLOSE_RE", "scrubReasoningTags", "extractThinkMarkers", "normalizePromptChat",
-    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
+    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
     "executeSingleTurnRequest", "createProviderHandler",
     "parseJailbreakLogitBias", "resolveJailbreakLogitBias",
@@ -6754,7 +7111,8 @@ test("캐시 자동 보정: 시스템 꼬리만 마지막 유저 말 뒤로, 대
   const parts = [
     "UI_I18N", "resolveUiLang", "tUi", "sessionLineagePool", "DYNAMIC_VALUE_RE",
     "CACHE_REPAIR_NOTE_HEADER", "stripCacheRepairNote", "fastHash", "diagnoseBreakCause",
-    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints", "peekCacheBreakCandidate", "moveVolatileSystemAfterLastUser",
+    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints", "peekCacheBreakCandidate", "moveVolatileSystemAfterLastUser",
+    "isVolatileMarkerToken", "findVolatileMarkerDiff", "escapeRegExpLiteral", "stripVolatileMarkerText", "stripVolatileMarkers", "getVolatileMarkerTokens", "recordVolatileMarker",
     "assessRepairableCacheBreak", "resolveCachePlanWithAutoRepair"
   ];
   vm.createContext(ctx);
@@ -7141,7 +7499,8 @@ test("토큰 가중 캐시 유지율 · 단일 블록 제외 · 자동 보정 �
   const repParts = [
     "UI_I18N", "resolveUiLang", "tUi", "sessionLineagePool", "DYNAMIC_VALUE_RE",
     "CACHE_REPAIR_NOTE_HEADER", "stripCacheRepairNote", "fastHash", "diagnoseBreakCause",
-    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints",
+    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints",
+    "isVolatileMarkerToken", "findVolatileMarkerDiff", "escapeRegExpLiteral", "stripVolatileMarkerText", "stripVolatileMarkers", "getVolatileMarkerTokens", "recordVolatileMarker",
     "peekCacheBreakCandidate", "moveVolatileSystemAfterLastUser", "assessRepairableCacheBreak", "resolveCachePlanWithAutoRepair"
   ];
   vm.createContext(repCtx);
@@ -7337,12 +7696,13 @@ test("추론 태그 스크럽 — scrubReasoningTags · extractThinkMarkers · n
     "THINK_MARKER_RE",
     "REASONING_TAG_ANY_RE", "REASONING_TAG_PAIRED_RE", "REASONING_TAG_MISMATCHED_RE",
     "REASONING_TAG_UNCLOSED_LINE_RE", "REASONING_TAG_ORPHAN_CLOSE_LINE_RE", "REASONING_TAG_LEADING_CLOSE_RE",
-    "scrubReasoningTags", "extractThinkMarkers", "normalizePromptChat", "recoverUnclosedThinkBlock"
+    "scrubReasoningTags", "extractThinkMarkers", "normalizePromptChat", "recoverUnclosedThinkBlock",
+    "DELIVERABLE_BODY_MIN_CHARS", "looksLikeDeliverableBody"
   ];
   const ctx = { appState: { promptLanguage: "ko" }, resolvePromptLang: () => "ko", atob, console };
   vm.createContext(ctx);
-  vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__S = { scrubReasoningTags, extractThinkMarkers, normalizePromptChat, recoverUnclosedThinkBlock };`, ctx);
-  const { scrubReasoningTags, extractThinkMarkers, normalizePromptChat, recoverUnclosedThinkBlock } = ctx.__S;
+  vm.runInContext(`${deps.map(grab).join("\n")}\n;globalThis.__S = { scrubReasoningTags, extractThinkMarkers, normalizePromptChat, recoverUnclosedThinkBlock, looksLikeDeliverableBody };`, ctx);
+  const { scrubReasoningTags, extractThinkMarkers, normalizePromptChat, recoverUnclosedThinkBlock, looksLikeDeliverableBody } = ctx.__S;
 
   // 기본 짝 태그 (think / thought / Thoughts / thinking / reasoning / scratchpad 등)
   assert.equal(scrubReasoningTags("<think>이전 사고</think>\n\n본문입니다."), "본문입니다.");
@@ -7404,6 +7764,24 @@ test("추론 태그 스크럽 — scrubReasoningTags · extractThinkMarkers · n
   // 빈 닫힌 태그는 그대로 둔다
   assert.equal(recoverUnclosedThinkBlock("<think>   \n  </think>"), "<think>   \n  </think>");
   assert.equal(recoverUnclosedThinkBlock("정상 본문"), "정상 본문");
+
+  // v0.5.3 — 사고 채널 승격 가드: 계획문은 본문이 아니다.
+  //   (본문 0자 + reasoning만 온 턴에 사고문을 본문으로 붙이면 "추론만 출력" 증상이 된다)
+  assert.equal(
+    looksLikeDeliverableBody("Settling this turn's decisions as Bianca at the desk. User locks: … plan, clock math, register, tags. " + "x".repeat(700)),
+    false,
+    "계획·판단문은 본문으로 승격하지 않는다"
+  );
+  assert.equal(
+    looksLikeDeliverableBody("<sceneheader>2027.01.17 (Sun) · 15:06 · officetel · Puding, Jiwon</sceneheader>\n\n" + "The room was quiet. ".repeat(40)),
+    true,
+    "sceneheader로 시작하는 실제 본문은 승격한다"
+  );
+  assert.equal(
+    looksLikeDeliverableBody("<thinking>짧은 사고</thinking>"),
+    false,
+    "짧은 사고 블록은 승격하지 않는다"
+  );
 
   // extractThinkMarkers: maru:think 마커 보존 + 추론 태그 제거
   const markerB64 = Buffer.from(JSON.stringify({ p: "anthropic", t: "t", s: "sig" })).toString("base64");
@@ -7694,7 +8072,7 @@ test("v0.4.8 프로바이더 예외 경계: API v3(mode='v3') 본문 에러·내
     "VALID_PERSONA_MODES", "buildPersonaFrameBlock",
 
     "REFUSAL_PATTERNS", "PARTIAL_REFUSAL_PATTERNS", "isRefusalResponse", "isPartialRefusalResponse","THINK_MARKER_RE", "REASONING_TAG_ANY_RE", "REASONING_TAG_PAIRED_RE", "REASONING_TAG_MISMATCHED_RE", "REASONING_TAG_UNCLOSED_LINE_RE", "REASONING_TAG_ORPHAN_CLOSE_LINE_RE", "REASONING_TAG_LEADING_CLOSE_RE", "scrubReasoningTags", "extractThinkMarkers", "normalizePromptChat",
-    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
+    "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "sessionLineagePool", "DYNAMIC_VALUE_RE", "fastHash", "diagnoseBreakCause",
     "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
     "awsEncode", "sha256Hex", "hmacSha256", "signBedrockRequest",
     "executeSingleTurnRequest", "createProviderHandler",
@@ -8019,10 +8397,10 @@ test("v0.5.0 redescriptionPhysicalSignals: 복합어 접미사 오탐 보호", (
   assert.equal(A.redescriptionPhysicalSignals("얇은 팔을 올렸다"), "슬림한 팔을 올렸다");
 });
 
-test("v0.5.0 Gemini 3.8 Flash PDF 옵션: 모델 게이트·검증·normalizePromptChat·토큰 추정·캐시 해시", () => {
+test("v0.5.0 Gemini PDF 옵션: 모델 게이트·검증·normalizePromptChat·토큰 추정·캐시 해시", () => {
   const pdfDeps = [
-    "MAX_PDF_INLINE_BYTES", "GEMINI_38_FLASH_MODEL_RE",
-    "isGemini38FlashModel", "isGemini38FlashPdfEligible", "canSendPdfForEntry",
+    "MAX_PDF_INLINE_BYTES", "GEMINI_PDF_EXCLUDE_RE",
+    "isGeminiPdfModelId", "isGeminiPdfEligible", "pdfTransportForEntry", "canSendPdfForEntry",
     "estimatePdfTokens", "computeBase64ByteLength", "isSafeGeminiPdfFileUri",
     "normalizePdfAttachment", "isPdfCandidateObject", "extractPdfAttachmentsFromItem",
     "extractTextFromContent", "attachTopLevelPdfsToChat", "validatePromptChatPdfs",
@@ -8033,7 +8411,7 @@ test("v0.5.0 Gemini 3.8 Flash PDF 옵션: 모델 게이트·검증·normalizePro
     "REASONING_TAG_ORPHAN_CLOSE_LINE_RE", "REASONING_TAG_LEADING_CLOSE_RE",
     "normalizePromptChat", "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens",
     "sessionLineagePool", "DYNAMIC_VALUE_RE", "CACHE_REPAIR_NOTE_HEADER", "stripCacheRepairNote",
-    "fastHash", "diagnoseBreakCause", "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints"
+    "fastHash", "diagnoseBreakCause", "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints"
   ];
   const ctx = {
     appState: { uiLanguage: "ko", promptLanguage: "ko", entries: [] },
@@ -8044,23 +8422,51 @@ test("v0.5.0 Gemini 3.8 Flash PDF 옵션: 모델 게이트·검증·normalizePro
   vm.runInContext(`${pdfDeps.map(grab).join("\n")}\n;globalThis.__pdf = { ${pdfDeps.join(", ")} };`, ctx);
   const P = ctx.__pdf;
 
-  // (1) 모델 한정 게이트
-  assert.equal(P.isGemini38FlashModel("gemini-3.8-flash"), true);
-  assert.equal(P.isGemini38FlashModel("models/gemini-3.8-flash"), true);
-  assert.equal(P.isGemini38FlashModel("google/gemini-3.8-flash-preview"), true);
-  assert.equal(P.isGemini38FlashModel("gemini-3.8-flash-001"), true);
-  assert.equal(P.isGemini38FlashModel("gemini-3.8-flash-lite"), false);
-  assert.equal(P.isGemini38FlashModel("gemini-3.5-flash-lite"), false);
-  assert.equal(P.isGemini38FlashModel("gemini-3.8-pro"), false);
-  assert.equal(P.isGemini38FlashModel("gemini-4-neon"), false);
+  // (1) 모델 게이트 — Gemini 계열 텍스트 모델 전체(3.8 Flash 한정이 아니다), 이미지·음성·실시간만 제외
+  for (const id of [
+    "gemini-3.8-flash", "models/gemini-3.8-flash", "google/gemini-3.8-flash-preview", "gemini-3.8-flash-001",
+    "gemini-3.8-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-pro",
+    "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon",
+    "gemini-3.1-pro-preview", "gemini-2.5-pro", "publishers/google/models/gemini-3-pro-preview"
+  ]) {
+    assert.equal(P.isGeminiPdfModelId(id), true, `${id}: PDF 전송 가능해야 함`);
+  }
+  for (const id of [
+    "gemini-3.1-flash-image", "gemini-3-pro-image", "gemini-3.8-flash-tts", "gemini-3.1-flash-live",
+    "gemini-nano-banana-2.1", "text-embedding-004", "claude-sonnet-5-5", "gpt-6.2-sol", ""
+  ]) {
+    assert.equal(P.isGeminiPdfModelId(id), false, `${id}: PDF 대상이 아니어야 함`);
+  }
 
   const eligibleOff = { format: "gemini", modelId: "gemini-3.8-flash", flags: [7, 5, 8, 9, 0], platformConfig: { enablePdfInput: false } };
   const eligibleOn = { format: "gemini", modelId: "gemini-3.8-flash", flags: [7, 5, 8, 9, 0], platformConfig: { enablePdfInput: true } };
-  const wrongFmt = { format: "openai", modelId: "google/gemini-3.8-flash", flags: [6, 5, 8, 0], platformConfig: { enablePdfInput: true } };
-  assert.equal(P.isGemini38FlashPdfEligible(eligibleOff), true);
+  const argonOn = { format: "gemini", modelId: "gemini-4-argon", flags: [7, 5, 8, 9, 0], platformConfig: { enablePdfInput: true } };
+  const carbonOn = { format: "gemini", modelId: "gemini-4-carbon", flags: [7, 5, 8, 9, 0], platformConfig: { enablePdfInput: true } };
+  const hydrogenOn = { format: "gemini", modelId: "gemini-4-hydrogen", flags: [7, 5, 8, 9, 0], platformConfig: { enablePdfInput: true } };
+  const neonOn = { format: "gemini", modelId: "gemini-4-neon", flags: [7, 5, 8, 9, 0], platformConfig: { enablePdfInput: true } };
+  const imageOn = { format: "gemini", modelId: "gemini-3-pro-image", flags: [7, 5, 8, 9, 0], platformConfig: { enablePdfInput: true } };
+  const claudeOn = { format: "anthropic", modelId: "claude-sonnet-5-5", flags: [7, 5, 8, 0], platformConfig: { platform: "anthropic", enablePdfInput: true } };
+  const gptOn = { format: "openai", modelId: "gpt-6.2-sol", flags: [6, 5, 8, 0], platformConfig: { platform: "openai", enablePdfInput: true } };
+  const respOn = { format: "openai", modelId: "gpt-6.2-sol", flags: [6, 5, 8, 0], platformConfig: { platform: "responses", enablePdfInput: true } };
+  const orGeminiOn = { format: "openai", modelId: "google/gemini-4-carbon", flags: [6, 5, 8, 0], platformConfig: { platform: "openrouter", enablePdfInput: true } };
+  const ollamaOn = { format: "ollama", modelId: "gemma4:31b", flags: [6, 5, 8, 0], platformConfig: { platform: "ollama", enablePdfInput: true } };
+  assert.equal(P.isGeminiPdfEligible(eligibleOff), true);
   assert.equal(P.canSendPdfForEntry(eligibleOff), false, "옵션 OFF면 전송 불가");
   assert.equal(P.canSendPdfForEntry(eligibleOn), true);
-  assert.equal(P.canSendPdfForEntry(wrongFmt), false, "gemini 포맷이 아니면 불가");
+  for (const e of [argonOn, carbonOn, hydrogenOn, neonOn]) {
+    assert.equal(P.canSendPdfForEntry(e), true, `${e.modelId}: Gemini 4 계열도 PDF 전송 가능`);
+  }
+  // [v0.5.3] 다른 제공사도 문서 파트를 지원한다(유미와 동일 범위).
+  assert.equal(P.pdfTransportForEntry(claudeOn), "anthropic");
+  assert.equal(P.pdfTransportForEntry(gptOn), "openai");
+  assert.equal(P.pdfTransportForEntry(respOn), "responses");
+  assert.equal(P.pdfTransportForEntry(orGeminiOn), "openai", "게이트웨이는 OpenAI 호환 file 파트");
+  assert.equal(P.canSendPdfForEntry(claudeOn), true);
+  assert.equal(P.canSendPdfForEntry(gptOn), true);
+  assert.equal(P.canSendPdfForEntry(respOn), true);
+  assert.equal(P.canSendPdfForEntry(imageOn), false, "이미지 생성 모델은 PDF 불가");
+  assert.equal(P.pdfTransportForEntry(ollamaOn), "", "로컬 Ollama 네이티브는 문서 파트 미지원");
+  assert.equal(P.canSendPdfForEntry(ollamaOn), false);
 
   // (2) 첨부 검증 (유효 base64/dataUrl/fileUri vs 거부 케이스)
   const sampleB64 = Buffer.from("%PDF-1.4\nhello world\n%%EOF").toString("base64");
@@ -8381,7 +8787,7 @@ test("v0.5.0 외부 플러그인 IPC PDF 지원 (maru-hub-ipc & service chat) + 
     id: "claude-1", displayName: "Claude", enabled: true, format: "anthropic", modelId: "claude-sonnet-4-5",
     endpoint: "https://api.anthropic.com/v1/messages", apiKey: "ak", flags: [7, 5, 8, 0],
     autoCache: true, params: { maxTokens: 1024 },
-    platformConfig: { platform: "anthropic", enablePdfInput: true, bypassGlobalJailbreak: true, promptPackaging: "off" }
+    platformConfig: { platform: "anthropic", enablePdfInput: false, bypassGlobalJailbreak: true, promptPackaging: "off" }
   };
   const mockApi = {
     postPluginChannelMessage: (target, ch, env) => {
@@ -8471,15 +8877,15 @@ test("v0.5.0 외부 플러그인 IPC PDF 지원 (maru-hub-ipc & service chat) + 
     "estimateTokensUniversal", "estimateTokenWeight", "estimateNormPromptTokens", "SUBSCRIPTION_PLATFORMS",
     "lookupModelPricing", "computeDiscountReceipt", "formatUsd", "sessionLineagePool", "DYNAMIC_VALUE_RE", "CACHE_REPAIR_NOTE_HEADER", "stripCacheRepairNote", "fastHash",
     "SERVICE_TIER_META", "getServiceTierCapabilities", "getServiceTierOptionLabel", "normalizeServiceTierForPlatform", "normalizeReportedServiceTier", "getServiceTierPricingMultiplier", "applyServiceTierToRequest",
-    "diagnoseBreakCause", "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "peekCacheBreakCandidate", "moveVolatileSystemAfterLastUser", "assessRepairableCacheBreak", "resolveCachePlanWithAutoRepair", "recordDetectiveLog", "fmtTok",
-    "MAX_PDF_INLINE_BYTES", "GEMINI_38_FLASH_MODEL_RE", "isGemini38FlashModel", "isGemini38FlashPdfEligible", "canSendPdfForEntry",
+    "diagnoseBreakCause", "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "peekCacheBreakCandidate", "moveVolatileSystemAfterLastUser", "assessRepairableCacheBreak", "isVolatileMarkerToken", "findVolatileMarkerDiff", "escapeRegExpLiteral", "stripVolatileMarkerText", "stripVolatileMarkers", "getVolatileMarkerTokens", "recordVolatileMarker", "resolveCachePlanWithAutoRepair", "recordDetectiveLog", "fmtTok",
+    "MAX_PDF_INLINE_BYTES", "GEMINI_PDF_EXCLUDE_RE", "isGeminiPdfModelId", "isGeminiPdfEligible", "pdfTransportForEntry", "canSendPdfForEntry",
     "estimatePdfTokens", "computeBase64ByteLength", "isSafeGeminiPdfFileUri", "normalizePdfAttachment", "isPdfCandidateObject",
     "extractPdfAttachmentsFromItem", "extractTextFromContent", "attachTopLevelPdfsToChat", "validatePromptChatPdfs",
     "LLM_FLAGS", "flagSet", "PROVIDER_DEFAULTS", "MODEL_FAMILY_RE", "localMcpUrl", "UI_TIMING", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
     "runHooks", "isPricingValid", "filterScheduledPricing", "normalizeModelCascade",
     "PLUGIN_VERSION", "MARU_LIBRA_CHANNEL", "LIBRA_CORE_PLUGIN_ID", "LIBRA_INFLIGHT_TTL_MS", "libraInFlightMap", "libraBridgeState",
-    "normalizeLibraPromptKey", "extractLibraMsgText", "pruneExpiredLibraInFlight", "postLibraBridgeMessage",
-    "handleLibraBridgeMessage", "detectLibraAuxRequest", "resolveLibraRoutingTarget",
+    "normalizeLibraPromptKey", "normalizeLibraRequestMode", "LIBRA_REQUEST_MODES", "extractLibraMsgText", "pruneExpiredLibraInFlight", "postLibraBridgeMessage",
+    "handleLibraBridgeMessage", "detectLibraAuxRequest",
     "ENC_PREFIX", "vaultSessionPassphrase", "isEncryptedSecret", "maskSecret", "sanitizeTextForLog",
     "hasLockedSecretsInState", "normalizePlatformId", "isSpecialModelEntry", "isLibraModelEntry", "ensureEntryShape", "makeRouterId", "normalizeEntryRouters",
     "pickRotatedKeys", "describeMisplacedGoogleCredential", "resolveVertexRegion", "normalizeVertexRegion", "buildVertexBaseUrl",
@@ -8519,8 +8925,9 @@ test("v0.5.0 외부 플러그인 IPC PDF 지원 (maru-hub-ipc & service chat) + 
   assert.equal(snapOn.capabilities.pdfModelEligible, true);
   assert.equal(snapOff.capabilities.pdf, false);
   assert.equal(snapOff.capabilities.pdfModelEligible, true);
+  // [v0.5.3] 문서 입력은 Gemini 전용이 아니다 — Claude도 후보(옵션 OFF면 전송 불가)
   assert.equal(snapClaude.capabilities.pdf, false);
-  assert.equal(snapClaude.capabilities.pdfModelEligible, false);
+  assert.equal(snapClaude.capabilities.pdfModelEligible, true);
 
   // (2) llm:invoke — 비활성/비지원 모델은 PDF_NOT_SUPPORTED, 활성 3.8 flash는 Gemini inlineData 전송
   M.handleMessage({
@@ -8560,7 +8967,7 @@ test("v0.5.0 외부 플러그인 IPC PDF 지원 (maru-hub-ipc & service chat) + 
   const svcModels = svcPosted.at(-1)?.env?.data?.models || [];
   assert.equal(svcModels.find((m) => m.id === "g38-on")?.supportsPdf, true, `svcPosted=${JSON.stringify(svcPosted)}`);
   assert.equal(svcModels.find((m) => m.id === "g38-off")?.supportsPdf, false);
-  assert.equal(svcModels.find((m) => m.id === "claude-1")?.pdfModelEligible, false);
+  assert.equal(svcModels.find((m) => m.id === "claude-1")?.pdfModelEligible, true, "Claude도 문서 입력 후보");
 
   M.handleServiceRequest({
     id: "ch-off", op: "chat", sender: { pluginName: "ext_pdf", instanceId: "i1" },
@@ -8733,6 +9140,9 @@ test("v0.5.2 LIBRA Live Context는 마지막 유저 발화 앞으로 이동한�
 // ─────────────────────────────────────────────────────────────
 const CACHE_V052_EXTRA = [
   "peekCacheBreakCandidate", "moveVolatileSystemAfterLastUser", "assessRepairableCacheBreak",
+  "isVolatileMarkerToken", "findVolatileMarkerDiff", "escapeRegExpLiteral", "stripVolatileMarkerText",
+  "stripVolatileMarkers", "getVolatileMarkerTokens", "recordVolatileMarker",
+  "normalizeCacheRepairMemory", "getCacheRepairMemoryBucket", "buildModelDiagnosticExport",
   "resolveCachePlanWithAutoRepair", "cacheTtlToMs", "assessMeasuredCacheVerdict",
   "getLogModelGroupKey", "aggregateModelCacheStats"
 ];
@@ -8871,4 +9281,155 @@ test("v0.5.2 LIBRA 주입 블록은 스크럽/성문화 대상에서 제외된�
   assert.equal(libraOn, libraOff, "LIBRA 블록이 MARU 스크럽으로 변조됨");
   assert.ok(libraOn.includes("2세"), "LIBRA 나이 표기가 손상됨");
   assert.ok(libraOn.includes("성인 생식 불가"), "LIBRA 캡 문구가 손상됨");
+});
+
+test("v0.5.2 바뀌는 표식(예: ◈CG) 판별·추출·제거와 영구 기억 정규화", () => {
+  const { A } = load(CACHE_V052_EXTRA);
+  // 허용 표식
+  assert.equal(A.isVolatileMarkerToken("◈CG"), true);
+  assert.equal(A.isVolatileMarkerToken("▣IMG1"), true);
+  assert.equal(A.isVolatileMarkerToken("※TAG"), true);
+  // 거절 (한글, 공백, 이모지, 일반 대사/괄호, 너무 긴 문자열)
+  assert.equal(A.isVolatileMarkerToken("◈장면"), false);
+  assert.equal(A.isVolatileMarkerToken("◈ CG"), false);
+  assert.equal(A.isVolatileMarkerToken("🔥CG"), false);
+  assert.equal(A.isVolatileMarkerToken("[CG]"), false);
+  assert.equal(A.isVolatileMarkerToken("◈ABCDEFGHIJKLMNOPQ"), false);
+
+  // diff 추출
+  const d1 = A.findVolatileMarkerDiff("대사 본문입니다.\n◈CG", "대사 본문입니다.");
+  assert.deepEqual({ ...d1 }, { token: "◈CG", removed: true });
+  const d2 = A.findVolatileMarkerDiff("대사 본문입니다. ", "대사 본문입니다.\n◈CG");
+  assert.deepEqual({ ...d2 }, { token: "◈CG", removed: false });
+  assert.equal(A.findVolatileMarkerDiff("대사 A", "대사 B"), null, "본문 수정은 표식으로 오인하지 않음");
+
+  // 지난 어시스턴트 답변에서만 제거, 맨 끝 프리필과 유저 메시지는 보존
+  const stripped = A.stripVolatileMarkers([
+    { role: "user", content: "안녕 ◈CG" },
+    { role: "assistant", content: "첫 답변\n◈CG" },
+    { role: "user", content: "다음" },
+    { role: "assistant", content: "프리필 ◈CG" }
+  ], ["◈CG"]);
+  assert.equal(stripped.stripped, 1);
+  assert.equal(stripped.messages[0].content, "안녕 ◈CG", "유저 메시지는 건드리지 않음");
+  assert.equal(stripped.messages[1].content, "첫 답변", "지난 답변에서 표식과 앞 줄바꿈 제거");
+  assert.equal(stripped.messages[3].content, "프리필 ◈CG", "맨 끝 프리필은 보존");
+
+  // 영구 기억 정규화에 markerRules 보존
+  const mem = { version: 1, entries: {} };
+  assert.equal(A.recordVolatileMarker(mem, "ent-1", "gpt-5", "◈CG"), true);
+  assert.equal(A.recordVolatileMarker(mem, "ent-1", "gpt-5", "◈CG"), true);
+  const norm = A.normalizeCacheRepairMemory(mem);
+  assert.equal(norm.entries["ent-1"].markerRules.length, 1);
+  assert.equal(norm.entries["ent-1"].markerRules[0].token, "◈CG");
+  assert.equal(norm.entries["ent-1"].markerRules[0].hitCount, 2);
+});
+
+test("v0.5.2 캐시 자동 보정: 바뀌는 표식 자동 학습 후 다음 턴부터 유지 + 자동 접두 캐시에서는 브레이크포인트 재정렬 억제", () => {
+  const { A } = load(CACHE_V052_EXTRA);
+  const mem = { version: 1, entries: {} };
+  const opts = { enabled: true, repairMemory: mem, modelId: "deepseek-chat", explicitBreakpoints: false };
+
+  // 1턴: 지난 답변에 ◈CG 포함
+  const t1 = A.resolveCachePlanWithAutoRepair("ent-m", {
+    systemText: "SYSTEM_PROMPT_LONG".repeat(20),
+    messages: [
+      { role: "user", content: "u1" },
+      { role: "assistant", content: "a1\n◈CG" },
+      { role: "user", content: "u2" }
+    ]
+  }, "advisor", opts);
+  assert.equal(t1.cachePlan.cacheStatus, "cold");
+  assert.equal(t1.cachePlan.memoryDirty, false);
+
+  // 2턴: RisuAI 정규식이 지난 답변 a1에서 ◈CG를 지움 + 새 답변 a2에는 ◈CG가 붙어 있음
+  const t2 = A.resolveCachePlanWithAutoRepair("ent-m", {
+    systemText: "SYSTEM_PROMPT_LONG".repeat(20),
+    messages: [
+      { role: "user", content: "u1" },
+      { role: "assistant", content: "a1" },
+      { role: "user", content: "u2" },
+      { role: "assistant", content: "a2\n◈CG" },
+      { role: "user", content: "u3" }
+    ]
+  }, "advisor", opts);
+  assert.equal(t2.cachePlan.memoryDirty, true, "표식 학습 시 저장 플래그 설정");
+  assert.equal(t2.cachePlan.repairInfo?.strategy, "volatile_marker_learn");
+  assert.equal(t2.cachePlan.repairInfo?.learnedMarker, "◈CG");
+  assert.equal(t2.norm.messages[3].content, "a2", "학습 직후 같은 턴의 a2에서도 표식을 빼고 전송");
+  assert.deepEqual(Array.from(A.getVolatileMarkerTokens(mem, "ent-m")), ["◈CG"]);
+
+  // 3턴: a2에서 ◈CG가 지워져 와도 이전 턴에 이미 뺀 채 보냈으므로 intact! a3의 ◈CG도 자동 제거
+  const t3 = A.resolveCachePlanWithAutoRepair("ent-m", {
+    systemText: "SYSTEM_PROMPT_LONG".repeat(20),
+    messages: [
+      { role: "user", content: "u1" },
+      { role: "assistant", content: "a1" },
+      { role: "user", content: "u2" },
+      { role: "assistant", content: "a2" },
+      { role: "user", content: "u3" },
+      { role: "assistant", content: "a3\n◈CG" },
+      { role: "user", content: "u4" }
+    ]
+  }, "advisor", opts);
+  assert.equal(t3.cachePlan.cacheStatus, "intact");
+  assert.equal(t3.cachePlan.repairInfo?.strategy, "volatile_marker_strip");
+  assert.equal(t3.cachePlan.repairInfo?.repaired, true);
+  assert.equal(t3.norm.messages[5].content, "a3");
+
+  // 4턴: 본문이 실제로 수정되어 깨졌을 때 explicitBreakpoints:false 면 reanchor_breakpoint 보고 안 함
+  const t4 = A.resolveCachePlanWithAutoRepair("ent-m", {
+    systemText: "SYSTEM_PROMPT_LONG".repeat(20),
+    messages: [
+      { role: "user", content: "u1 수정됨" },
+      { role: "assistant", content: "a1" },
+      { role: "user", content: "u2" },
+      { role: "assistant", content: "a2" },
+      { role: "user", content: "u3" }
+    ]
+  }, "advisor", opts);
+  assert.equal(t4.cachePlan.cacheStatus, "broken");
+  assert.equal(t4.cachePlan.repairInfo, null, "자동 접두 캐시 공급자에서는 브레이크포인트 재정렬을 보고하지 않음");
+});
+
+test("v0.5.2 분량 기준 유지율(prefixKeptRatio)과 캐시 가능 분량(reusableShare) 집계 및 진단 내보내기", () => {
+  const { A } = load(CACHE_V052_EXTRA);
+  const sys = "S".repeat(800);
+  // 1턴: sys(800) + u1(100) + a1(100) + u2(100) = 1100자, 재사용 가능 = 1000자
+  const p1 = A.computeCacheBreakpoints("ent-ratio", sys, [
+    { role: "user", content: "U".repeat(100) },
+    { role: "assistant", content: "A".repeat(100) },
+    { role: "user", content: "N".repeat(100) }
+  ], "advisor");
+  assert.equal(p1.cacheStatus, "cold");
+  assert.ok(Math.abs(p1.reusableShare - (1000 / 1100)) < 0.001);
+
+  // 2턴: a1만 수정됨 -> 앞부분 sys(800) + u1(100) = 900자 유지 / expected(1000자) = 0.9
+  const p2 = A.computeCacheBreakpoints("ent-ratio", sys, [
+    { role: "user", content: "U".repeat(100) },
+    { role: "assistant", content: "X".repeat(100) },
+    { role: "user", content: "N".repeat(100) },
+    { role: "assistant", content: "B".repeat(100) },
+    { role: "user", content: "M".repeat(100) }
+  ], "advisor");
+  assert.equal(p2.cacheStatus, "broken");
+  assert.ok(Math.abs(p2.prefixKeptRatio - 0.9) < 0.001, `expected 0.9, got ${p2.prefixKeptRatio}`);
+
+  // 집계: intact 1턴(1000tok) + broken 1턴(1000tok, prefixKeptRatio=0.9) => 토큰 가중 유지율 95.0%, 턴 유지율 50.0%
+  const logs = [
+    { modelId: "m-ratio", cacheStatus: "intact", inputTokens: 1000, cachedReadTokens: 900, prefixKeptRatio: 1, reusableShare: 0.9, receipt: {} },
+    { modelId: "m-ratio", cacheStatus: "broken", inputTokens: 1000, cachedReadTokens: 800, prefixKeptRatio: 0.9, reusableShare: 0.8, breakInfo: { causeCode: "edit" }, receipt: {} }
+  ];
+  const groups = A.aggregateModelCacheStats(logs, []);
+  assert.equal(groups[0].turnRetentionRatePct, 50.0);
+  assert.equal(groups[0].retentionRatePct, 95.0);
+  assert.equal(groups[0].reusableSharePct, 85.0);
+
+  const mem = { version: 1, entries: {} };
+  A.recordVolatileMarker(mem, "ent-ratio", "m-ratio", "◈CG");
+  const exp = A.buildModelDiagnosticExport("m-ratio", logs, [], { repairMemory: mem, pluginVersion: "0.5.2" });
+  assert.equal(exp.summary.cacheRetentionRatePct, 95.0);
+  assert.equal(exp.summary.cacheableSharePct, 85.0);
+  assert.equal(exp.cacheBreaks[0].keptPct, 90.0);
+  assert.deepEqual(Array.from(exp.learnedRepairRules.markerRules, (r) => ({ ...r })), [{ token: "◈CG", hitCount: 1 }]);
 });

@@ -31,7 +31,9 @@ const KNOWN_GLOBALS = new Set([
   "CustomEvent", "MutationObserver", "ResizeObserver", "IntersectionObserver", "Notification",
   // RisuAI 플러그인 런타임 전역 (API 2.1 / 3.0)
   "addProvider", "getArg", "setArg", "getChar", "setChar", "risuFetch", "nativeFetch", "addRisuEventHandler",
-  "addRisuScriptHandler", "removeRisuScriptHandler", "onUnload", "getDatabase", "setDatabase"
+  "addRisuScriptHandler", "removeRisuScriptHandler", "onUnload", "getDatabase", "setDatabase",
+  // [v0.5.3] 텍스트→PDF 변환(캔버스 렌더)
+  "OffscreenCanvas", "CanvasRenderingContext2D", "document", "window", "Node", "Element"
 ]);
 const KEYWORDS = new Set([
   "if", "for", "while", "switch", "catch", "function", "return", "typeof", "await", "new", "delete",

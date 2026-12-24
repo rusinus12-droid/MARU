@@ -1,6 +1,6 @@
 //@name maru-provider-hub
-//@display-name 마루 프로바이더 허브 v0.5.2
-//@version 0.5.2
+//@display-name 마루 프로바이더 허브 v0.5.3
+//@version 0.5.3
 //@api 3.0 2.1
 //@update-url https://raw.githubusercontent.com/rusinus12-droid/MARU/refs/heads/main/maru-provider-hub.js
 //@allowed-ipc libra_world_manager dusk_atelier
@@ -14,7 +14,7 @@
 
   const PLUGIN_ID = "maru-provider-hub";
   const DISPLAY_NAME = "마루 프로바이더 허브";
-  const PLUGIN_VERSION = "0.5.2";
+  const PLUGIN_VERSION = "0.5.3";
   const STORAGE_KEY = "maru_provider_state_v2";
   const LEGACY_STORAGE_KEY = "maru_provider_state_v1";
 
@@ -69,7 +69,9 @@
     obfuscationIncludeKey: true, // 난독화 해독법을 요청에 함께 첨부
     cacheTtl: "5m", // "5m" | "1h" | "24h"
     geminiServerCache: false, // Gemini cachedContents 자동 손익 매니저
-    enablePdfInput: false, // PDF 첨부 전송 옵션 (Gemini 3.8 Flash · format=gemini 한정)
+    enablePdfInput: false, // PDF 첨부 전송 옵션 (Gemini·Anthropic·OpenAI 호환·Responses)
+    documentMediaResolution: "auto", // "auto" | "low" | "medium" | "high" — Gemini 2.x 문서 해상도(3.x·4.x는 미지원이라 무시)
+    textToPdfMode: "off", // "off" | "pdf" — 대화 컨텍스트를 PDF로 렌더해 첨부(유미의 텍스트 변환, 실험적)
     resumableStream: true,
     disableStreaming: false, // LIBRA·보조 플러그인 호환 모드 (스트리밍 끄고 완성 문자열 반환) // OpenAI Responses background + starting_after 자동 재접속
     keyRotation: "on-error", // "off" | "on-error" | "round-robin"
@@ -255,6 +257,21 @@
     geminiNoPrefill: /gemini-(?:3[.-][5-9]|4)/i
   };
 
+  // [v0.5.3] Gemini 샘플링 페널티 지원 판정의 단일 출처.
+  //  Gemini 3.5 Flash-Lite·3.6+·4.x는 사고 상시 계열이라 페널티가 꺼져 있다 →
+  //  presencePenalty/frequencyPenalty를 실어 보내면 400 "Penalty is not enabled for this model".
+  //  (참조: Yumi Provider Manager v1.21.0의 Gemini 본문 빌더가 쓰는 모델 게이트와 같은 집합)
+  function geminiModelSupportsPenalty(modelId) {
+    const raw = String(modelId || "").trim().replace(/^models\//i, "");
+    if (!raw) return true;
+    if (/(?:^|[^a-z0-9])gemini-3\.5-flash-lite(?=$|[^a-z0-9])/i.test(raw)) return false;
+    const m = /(?:^|[^a-z0-9])gemini-(\d+)(?:\.(\d+))?/i.exec(raw);
+    if (!m) return true;
+    const major = Number(m[1]);
+    const minor = Number(m[2] || 0);
+    return !(major >= 4 || (major === 3 && minor >= 6));
+  }
+
   const DEFAULT_STATE = {
     uiLanguage: "auto", // "auto" | "ko" | "en" | "ja"
     uiTheme: "light", // "light"(밝은 종이) | "dark"(다크) | "pastel"(파스텔)
@@ -268,9 +285,7 @@
     platformKeys: {}, // 플랫폼별 공용 자격 증명 — { [platformId]: { apiKey, extraApiKeys, vertexServiceAccountJson, ... } }
     mcpServers: [],
     libraBridge: {
-      enabled: true,
-      targetEntryId: "",
-      autoPickDedicated: true
+      enabled: true
     },
     externalIpc: {
       enabled: true,
@@ -917,7 +932,7 @@
     return est;
   }
 
-  function estimateNormPromptTokens(norm) {
+  function estimateNormPromptTokens(norm, opts = {}) {
     if (!norm) return 0;
     let total = norm.systemText ? estimateTokensUniversal(norm.systemText) + 4 : 0;
     for (const m of norm.messages || []) {
@@ -926,7 +941,9 @@
       if (Array.isArray(m?.images) && m.images.length > 0) total += m.images.length * 765;
       if (Array.isArray(m?.pdfs) && m.pdfs.length > 0) {
         for (const pdf of m.pdfs) {
-          total += typeof estimatePdfTokens === "function" ? estimatePdfTokens(pdf) : 1024;
+          total += typeof estimatePdfTokens === "function"
+            ? estimatePdfTokens(pdf, opts)
+            : 1024;
         }
       }
     }
@@ -3351,6 +3368,7 @@
     let matchedPrefixCount = 0;
     let breakInfo = null;
     let sinceLastMs = null;
+    let prefixKeptRatio = null;
 
     const isSameConversation =
       bestLineage &&
@@ -3400,6 +3418,13 @@
           afterLine: afterRaw
         };
       }
+      // 지켜야 했던 앞부분 분량 중 실제로 그대로 남은 분량의 비율 (깨짐 턴도 앞부분은 캐시로 읽힌다)
+      const expectedChars = sumBlockChars(prevBlocks, expectedReusable);
+      prefixKeptRatio = cacheStatus === "intact"
+        ? 1
+        : expectedChars > 0
+          ? Math.max(0, Math.min(1, sumBlockChars(curBlocks, matchedPrefixCount) / expectedChars))
+          : 0;
       bestLineage.blocks = curBlocks;
       bestLineage.updatedAt = Date.now();
     } else {
@@ -3435,7 +3460,12 @@
       matchedPrefixCount,
       totalBlockCount: curBlocks.length,
       breakInfo,
-      sinceLastMs
+      sinceLastMs,
+      prefixKeptRatio,
+      reusableShare: (() => {
+        const total = sumBlockChars(curBlocks, curBlocks.length);
+        return total > 0 ? Math.max(0, Math.min(1, sumBlockChars(curBlocks, expectedReusableBlockCount(curBlocks)) / total)) : null;
+      })()
     };
   }
 
@@ -3488,12 +3518,24 @@
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 16);
 
-      if (dynamicRules.length > 0 || shiftRules.length > 0) {
+      const markerRaw = Array.isArray(val.markerRules) ? val.markerRules : [];
+      const markerRules = markerRaw
+        .filter((r) => r && typeof r === "object" && typeof isVolatileMarkerToken === "function" && isVolatileMarkerToken(r.token))
+        .map((r) => ({
+          token: String(r.token).trim(),
+          hitCount: Math.max(1, Number(r.hitCount) || 1),
+          updatedAt: Number(r.updatedAt) || Date.now()
+        }))
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 8);
+
+      if (dynamicRules.length > 0 || shiftRules.length > 0 || markerRules.length > 0) {
         out.entries[String(key).trim()] = {
           modelId: String(val.modelId || "").trim().slice(0, 120),
           updatedAt: Number(val.updatedAt) || Date.now(),
           dynamicRules,
-          shiftRules
+          shiftRules,
+          markerRules
         };
       }
     }
@@ -3700,6 +3742,116 @@
     };
   }
 
+  // [v0.5.2] 블록 앞쪽 n개의 글자 수 합. 캐시 유지율을 '블록 개수'가 아니라 '실제 분량'으로 재려고 쓴다.
+  function sumBlockChars(blocks, n) {
+    const arr = Array.isArray(blocks) ? blocks : [];
+    const lim = Math.min(Math.max(0, Number(n) || 0), arr.length);
+    let s = 0;
+    for (let k = 0; k < lim; k++) s += String(arr[k]?.text ?? arr[k]?.content ?? "").length;
+    return s;
+  }
+
+  // [v0.5.2] 바뀌는 표식(예: '◈CG') 보정
+  //   프리셋·정규식·트리거가 지난 답변 끝에 붙인 짧은 기계 표식을 나중에 지우거나 붙이면,
+  //   그 답변부터 뒤가 모두 캐시에서 끊긴다. 이런 표식이 한 번 붙었다 떨어지는 것을 보면 기억해 두고,
+  //   다음부터는 지난 답변에서 그 표식을 늘 빼고 보내 표식이 있든 없든 같은 글이 되게 한다.
+  //   대사·문장을 지우는 일이 없도록 표식 조건을 좁게 잡는다:
+  //   16자 이하 · 공백/줄바꿈 없음 · 한글·한자·가나 없음 · 영문/숫자 포함 · 그림 기호(◈ ※ ▣ 같은 것) 포함 · 이모지 아님.
+  function isVolatileMarkerToken(token) {
+    const t = String(token || "").trim();
+    if (!t || t.length > 16) return false;
+    if (/\s/.test(t)) return false;
+    if (/[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(t)) return false;
+    if (!/[A-Za-z0-9]/.test(t)) return false;
+    if (/\p{Extended_Pictographic}/u.test(t)) return false;
+    return /[\p{So}\p{Sm}\u203B]/u.test(t);
+  }
+
+  // 두 글이 표식 하나가 붙었다/떨어진 차이뿐이면 그 표식을 돌려준다. 아니면 null.
+  function findVolatileMarkerDiff(prevText, curText) {
+    const a = String(prevText || "");
+    const b = String(curText || "");
+    if (a === b) return null;
+    let p = 0;
+    const min = Math.min(a.length, b.length);
+    while (p < min && a.charCodeAt(p) === b.charCodeAt(p)) p++;
+    let s = 0;
+    while (s < min - p && a.charCodeAt(a.length - 1 - s) === b.charCodeAt(b.length - 1 - s)) s++;
+    const restA = a.slice(p, a.length - s).trim();
+    const restB = b.slice(p, b.length - s).trim();
+    if (restA && restB) return null;
+    const rest = restA || restB;
+    if (!isVolatileMarkerToken(rest)) return null;
+    return { token: rest, removed: Boolean(restA) };
+  }
+
+  function escapeRegExpLiteral(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function stripVolatileMarkerText(text, tokens) {
+    let out = String(text ?? "");
+    let hit = false;
+    for (const tk of tokens) {
+      if (!tk || !out.includes(tk)) continue;
+      hit = true;
+      const e = escapeRegExpLiteral(tk);
+      out = out
+        .replace(new RegExp(`\\r?\\n[ \\t]*${e}[ \\t]*(?=\\r?\\n|$)`, "g"), "")
+        .replace(new RegExp(`^[ \\t]*${e}[ \\t]*\\r?\\n`, "g"), "")
+        .replace(new RegExp(`[ \\t]*${e}`, "g"), "");
+    }
+    return { text: hit ? out.replace(/\s+$/, "") : out, hit };
+  }
+
+  // 지난 어시스턴트 답변에서만 표식을 뺀다(맨 끝 프리필은 그대로). 표식 규칙이 있으면 끝 공백도 늘 정리해
+  //   스크립트가 표식과 함께 앞 줄바꿈을 지웠든 안 지웠든 같은 글이 되게 한다.
+  function stripVolatileMarkers(messages, tokens) {
+    const list = Array.isArray(messages) ? messages : [];
+    const tks = (Array.isArray(tokens) ? tokens : []).filter(isVolatileMarkerToken);
+    if (tks.length === 0) return { messages: list, stripped: 0 };
+    let stripped = 0;
+    let changed = false;
+    const out = list.map((m, i) => {
+      if (m?.role !== "assistant" || typeof m.content !== "string" || i === list.length - 1) return m;
+      const r = stripVolatileMarkerText(m.content, tks);
+      const next = r.hit ? r.text : m.content.replace(/\s+$/, "");
+      if (r.hit) stripped++;
+      if (next === m.content) return m;
+      changed = true;
+      return { ...m, content: next };
+    });
+    return { messages: changed ? out : list, stripped };
+  }
+
+  function getVolatileMarkerTokens(memoryStore, entryId) {
+    const bucket = memoryStore?.entries?.[String(entryId || "").trim()];
+    const rules = Array.isArray(bucket?.markerRules) ? bucket.markerRules : [];
+    return rules.map((r) => String(r?.token || "")).filter(isVolatileMarkerToken);
+  }
+
+  function recordVolatileMarker(memoryStore, entryId, modelId, token) {
+    if (!memoryStore || typeof memoryStore !== "object" || !isVolatileMarkerToken(token)) return false;
+    const key = String(entryId || "").trim();
+    if (!key) return false;
+    if (!memoryStore.entries || typeof memoryStore.entries !== "object") memoryStore.entries = {};
+    const now = Date.now();
+    const bucket = memoryStore.entries[key] || { modelId: "", updatedAt: now, dynamicRules: [], shiftRules: [], markerRules: [] };
+    if (!Array.isArray(bucket.markerRules)) bucket.markerRules = [];
+    if (modelId) bucket.modelId = String(modelId).trim().slice(0, 120);
+    const found = bucket.markerRules.find((r) => r.token === token);
+    if (found) {
+      found.hitCount = (Number(found.hitCount) || 1) + 1;
+      found.updatedAt = now;
+    } else {
+      bucket.markerRules.unshift({ token, hitCount: 1, updatedAt: now });
+      bucket.markerRules = bucket.markerRules.slice(0, 8);
+    }
+    bucket.updatedAt = now;
+    memoryStore.entries[key] = bucket;
+    return true;
+  }
+
   function resolveCachePlanWithAutoRepair(entryId, norm, mode, options = {}) {
     const safeNorm = norm && typeof norm === "object"
       ? norm
@@ -3720,39 +3872,126 @@
     }
 
     const sysText = String(safeNorm.systemText || "");
-    const msgList = Array.isArray(safeNorm.messages) ? safeNorm.messages : [];
-    const tail = moveVolatileSystemAfterLastUser(msgList);
-    const wireMessages = tail.moved > 0 ? tail.messages : msgList;
-    const wireNorm = tail.moved > 0 ? { ...safeNorm, messages: wireMessages } : safeNorm;
-    const peekBefore = mode !== "off" ? peekCacheBreakCandidate(entryId, sysText, msgList) : null;
-    const peek = tail.moved > 0
-      ? (mode !== "off" ? peekCacheBreakCandidate(entryId, sysText, wireMessages) : null)
-      : peekBefore;
+    const baseList = Array.isArray(safeNorm.messages) ? safeNorm.messages : [];
+    const memoryStore = options?.repairMemory && typeof options.repairMemory === "object" ? options.repairMemory : null;
+    // 명시적 브레이크포인트(cache_control)를 실제로 보내는 형식인지. 자동 접두 캐시(OpenAI·DeepSeek 등)에서는
+    //   브레이크포인트를 다시 잡아도 아무 효과가 없으므로 '재정렬'을 했다고 보고하지 않는다.
+    const explicitBreakpoints = options?.explicitBreakpoints !== false;
+    let markerTokens = memoryStore ? getVolatileMarkerTokens(memoryStore, entryId) : [];
+    let learnedMarker = null;
+    let memoryDirty = false;
+
+    const buildWire = () => {
+      const stripRes = stripVolatileMarkers(baseList, markerTokens);
+      const tailRes = moveVolatileSystemAfterLastUser(stripRes.messages);
+      return {
+        preTail: stripRes.messages,
+        messages: tailRes.moved > 0 ? tailRes.messages : stripRes.messages,
+        stripped: stripRes.stripped,
+        tail: tailRes
+      };
+    };
+    let wire = buildWire();
+    let peek = mode !== "off" ? peekCacheBreakCandidate(entryId, sysText, wire.messages) : null;
+
+    // 끊긴 곳이 지난 답변이고, 차이가 짧은 표식 하나뿐이면 그 표식을 배운다.
+    if (peek?.isBroken && memoryStore && Number.isInteger(peek.breakIdx)) {
+      const pb = peek.prevBlocks?.[peek.breakIdx];
+      const cb = peek.curBlocks?.[peek.breakIdx];
+      const diff = pb && cb && pb.role === "assistant" && cb.role === "assistant"
+        ? findVolatileMarkerDiff(pb.text, cb.text)
+        : null;
+      if (diff && !markerTokens.includes(diff.token)) {
+        if (recordVolatileMarker(memoryStore, entryId, options?.modelId, diff.token)) {
+          learnedMarker = diff.token;
+          memoryDirty = true;
+          markerTokens = [...markerTokens, diff.token];
+          wire = buildWire();
+          peek = mode !== "off" ? peekCacheBreakCandidate(entryId, sysText, wire.messages) : null;
+        }
+      }
+    }
+
+    const peekBefore = wire.tail.moved > 0 && mode !== "off"
+      ? peekCacheBreakCandidate(entryId, sysText, wire.preTail)
+      : peek;
+    const wireMessages = wire.messages;
+    const wireNorm = wireMessages !== baseList ? { ...safeNorm, messages: wireMessages } : safeNorm;
     const plan = computeCacheBreakpoints(entryId, sysText, wireMessages, mode);
-    const totalMoved = tail.moved > 0 ? tail.moved : (externalTailMove ? externalTailMove.moved : 0);
+    const totalMoved = wire.tail.moved > 0 ? wire.tail.moved : (externalTailMove ? externalTailMove.moved : 0);
+    const markerNote = learnedMarker
+      ? ` 지난 답변의 '${learnedMarker}' 표식이 붙었다 떨어지며 캐시가 끊겨, 다음 턴부터 이 표식을 빼고 보내도록 배웠어요.`
+      : wire.stripped > 0
+        ? ` 지난 답변 ${wire.stripped}개에서 바뀌는 표식(${markerTokens.join(", ")})을 빼고 보냈어요.`
+        : "";
 
     if (totalMoved > 0) {
       return {
         norm: wireNorm,
         cachePlan: {
           ...plan,
-          memoryDirty: false,
+          memoryDirty,
           repairInfo: {
             repaired: true,
             fromMemory: false,
-            persistedRule: false,
+            persistedRule: Boolean(learnedMarker),
             strategy: "volatile_system_after_user",
             strategyLabel: "시스템 꼬리만 마지막 말 뒤로",
             movedBlockCount: totalMoved,
+            markerStripCount: wire.stripped,
+            ...(learnedMarker ? { learnedMarker } : {}),
             beforeMatchedBlocks: beforeMatchedOverride !== null ? beforeMatchedOverride : (peekBefore?.matchedPrefixCount ?? plan.matchedPrefixCount),
             afterMatchedBlocks: plan.matchedPrefixCount,
-            detail: `마지막 유저 말 바로 앞의 시스템 글 ${totalMoved}개만 그 말 뒤로 옮겼어요. 대사와 본문은 그대로예요.`
+            detail: `마지막 유저 말 바로 앞의 시스템 글 ${totalMoved}개만 그 말 뒤로 옮겼어요. 대사와 본문은 그대로예요.${markerNote}`
           }
         }
       };
     }
 
-    if (peek?.isBroken && mode === "advisor" && wireMessages.length >= 2) {
+    if (learnedMarker) {
+      return {
+        norm: wireNorm,
+        cachePlan: {
+          ...plan,
+          memoryDirty,
+          repairInfo: {
+            repaired: false,
+            fromMemory: false,
+            persistedRule: true,
+            strategy: "volatile_marker_learn",
+            strategyLabel: "바뀌는 표식 학습",
+            learnedMarker,
+            markerStripCount: wire.stripped,
+            beforeMatchedBlocks: peek?.matchedPrefixCount ?? plan.matchedPrefixCount,
+            afterMatchedBlocks: plan.matchedPrefixCount,
+            detail: markerNote.trim()
+          }
+        }
+      };
+    }
+
+    if (wire.stripped > 0 && plan.cacheStatus === "intact") {
+      return {
+        norm: wireNorm,
+        cachePlan: {
+          ...plan,
+          memoryDirty,
+          repairInfo: {
+            repaired: true,
+            fromMemory: true,
+            persistedRule: true,
+            strategy: "volatile_marker_strip",
+            strategyLabel: "바뀌는 표식 빼기",
+            markerStripCount: wire.stripped,
+            beforeMatchedBlocks: plan.matchedPrefixCount,
+            afterMatchedBlocks: plan.matchedPrefixCount,
+            detail: markerNote.trim()
+          }
+        }
+      };
+    }
+
+    if (peek?.isBroken && mode === "advisor" && explicitBreakpoints && wireMessages.length >= 2) {
       const hasSystem = Boolean(sysText);
       const pts = new Set(plan.messageBreakpointIndices || []);
       const breakMsgIdx = peek.breakIdx - (hasSystem ? 1 : 0);
@@ -3765,7 +4004,7 @@
         norm: wireNorm,
         cachePlan: {
           ...plan,
-          memoryDirty: false,
+          memoryDirty,
           repairInfo: {
             repaired: false,
             fromMemory: false,
@@ -3782,7 +4021,7 @@
       };
     }
 
-    return { norm: wireNorm, cachePlan: { ...plan, repairInfo: null, memoryDirty: false } };
+    return { norm: wireNorm, cachePlan: { ...plan, repairInfo: null, memoryDirty } };
   }
 
   function recordDetectiveLog(logItem) {
@@ -3854,8 +4093,12 @@
           intactTokens: 0,
           brokenTokens: 0,
           comparableTokens: 0,
+          retainedTokens: 0,
           retentionRatePct: null,
           turnRetentionRatePct: null,
+          reusableWeightedTokens: 0,
+          reusableBaseTokens: 0,
+          reusableSharePct: null,
           inputTokens: 0,
           cachedReadTokens: 0,
           cacheWriteTokens: 0,
@@ -3913,9 +4156,15 @@
       const verdictCode = String(lg.measuredVerdict?.code || "");
       if (verdictCode === "ttl_expired") g.ttlExpiredCount += 1;
       else if (verdictCode === "unexpected_miss") g.measuredMissCount += 1;
+      if (Number.isFinite(Number(lg.reusableShare)) && lg.reusableShare !== null && turnInputTokens > 0) {
+        g.reusableWeightedTokens += turnInputTokens * Math.max(0, Math.min(1, Number(lg.reusableShare)));
+        g.reusableBaseTokens += turnInputTokens;
+      }
       if (isBroken) {
         g.brokenCount += 1;
         g.brokenTokens += turnInputTokens;
+        const kept = Number(lg.prefixKeptRatio);
+        if (lg.prefixKeptRatio !== null && Number.isFinite(kept)) g.retainedTokens += turnInputTokens * Math.max(0, Math.min(1, kept));
         const causeCode = String(lg.breakInfo?.causeCode || "unknown");
         const causeBadge = String(lg.breakInfo?.causeBadge || causeCode);
         const prevCause = g._causeMap.get(causeCode);
@@ -3928,6 +4177,7 @@
       } else {
         g.intactCount += 1;
         g.intactTokens += turnInputTokens;
+        g.retainedTokens += turnInputTokens;
       }
 
       const rc = lg.receipt || (typeof computeDiscountReceipt === "function"
@@ -3991,11 +4241,17 @@
       g.turnRetentionRatePct = g.comparableTurns > 0
         ? Number(((g.intactCount / g.comparableTurns) * 100).toFixed(1))
         : null;
+      // 토큰 가중 유지율: 깨진 턴도 그대로 남은 앞부분 비율만큼은 유지로 센다 (예전 기록엔 비율이 없어 0으로 센다)
       g.retentionRatePct = g.comparableTurns > 0
         ? (g.comparableTokens > 0
-          ? Number(((g.intactTokens / g.comparableTokens) * 100).toFixed(1))
+          ? Number(((Math.min(g.retainedTokens, g.comparableTokens) / g.comparableTokens) * 100).toFixed(1))
           : g.turnRetentionRatePct)
         : null;
+      g.reusableSharePct = g.reusableBaseTokens > 0
+        ? Number(((g.reusableWeightedTokens / g.reusableBaseTokens) * 100).toFixed(1))
+        : null;
+      delete g.reusableWeightedTokens;
+      delete g.reusableBaseTokens;
       g.hitRatePct = g.inputTokens > 0
         ? Number(((g.cachedReadTokens / g.inputTokens) * 100).toFixed(1))
         : 0;
@@ -4100,6 +4356,7 @@
           hitPct,
           matchedBlocks: typeof lg.matchedBlocks === "number" ? lg.matchedBlocks : null,
           totalBlocks: typeof lg.totalBlocks === "number" ? lg.totalBlocks : null,
+          ...(Number.isFinite(lg.prefixKeptRatio) ? { keptPct: Number((lg.prefixKeptRatio * 100).toFixed(1)) } : {}),
           where: {
             block: bi.brokenAtBlock || "",
             blockIndex: typeof bi.blockIndex === "number" ? bi.blockIndex : null,
@@ -4121,6 +4378,7 @@
                   repaired: Boolean(ri.repaired),
                   strategy: ri.strategy || "",
                   strategyLabel: ri.strategyLabel || "",
+                  ...(ri.learnedMarker ? { learnedMarker: ri.learnedMarker } : {}),
                   detail: sanitizeStr(ri.detail, 220)
                 }
               }
@@ -4172,7 +4430,8 @@
     const learnedRepairRules = rawMem
       ? {
           dynamicRuleCount: Array.isArray(rawMem.dynamicRules) ? rawMem.dynamicRules.length : 0,
-          shiftRuleCount: Array.isArray(rawMem.shiftRules) ? rawMem.shiftRules.length : 0
+          shiftRuleCount: Array.isArray(rawMem.shiftRules) ? rawMem.shiftRules.length : 0,
+          markerRules: Array.isArray(rawMem.markerRules) ? rawMem.markerRules.map((r) => ({ token: r.token, hitCount: r.hitCount })) : []
         }
       : null;
 
@@ -4198,6 +4457,7 @@
         apiErrorCount: group.apiErrorCount,
         cacheRetentionRatePct: group.retentionRatePct,
         turnRetentionRatePct: group.turnRetentionRatePct,
+        cacheableSharePct: group.reusableSharePct ?? null,
         cacheHitRatePct: group.hitRatePct,
         intactCount: group.intactCount,
         brokenCount: group.brokenCount,
@@ -4400,6 +4660,13 @@
     return fromEnd ? s.slice(-160) : s.slice(0, 160);
   }
 
+  // [v0.5.3] LIBRA가 보내는 RisuAI 요청 모드(소문자 정규화). 알 수 없는 값('v3' 등)은 빈 문자열.
+  const LIBRA_REQUEST_MODES = Object.freeze(["model", "submodel", "memory", "emotion", "otherax", "translate"]);
+  function normalizeLibraRequestMode(value) {
+    const s = String(value || "").trim().toLowerCase();
+    return LIBRA_REQUEST_MODES.includes(s) ? s : "";
+  }
+
   function extractLibraMsgText(msg) {
     const content = msg?.content ?? msg?.text ?? msg?.data ?? "";
     if (typeof content === "string") return content;
@@ -4472,33 +4739,32 @@
   }
 
   function detectLibraAuxRequest(arg, now = Date.now()) {
+    if (appState?.libraBridge?.enabled === false) return null;
     pruneExpiredLibraInFlight(now);
     if (libraInFlightMap.size === 0) return null;
     const list = Array.isArray(arg?.prompt_chat) ? arg.prompt_chat : [];
     if (list.length === 0) return null;
-    const tailTexts = list
-      .slice(-4)
-      .map((m) => normalizeLibraPromptKey(extractLibraMsgText(m), false))
-      .filter(Boolean);
-    const tailEndTexts = list
-      .slice(-4)
-      .map((m) => normalizeLibraPromptKey(extractLibraMsgText(m), true))
-      .filter(Boolean);
-    const allTexts = list
-      .map((m) => String(extractLibraMsgText(m) || "").replace(/\s+/g, " ").trim())
-      .filter(Boolean);
+    // [v0.5.3] RisuAI v3 addProvider는 공급자에게 넘기는 arg.mode를 'v3'로 덮어쓴다.
+    //   그래서 알려진 요청 모드일 때만 모드 일치를 따지고, 'v3'/빈 값은 무시한다.
+    const requestMode = normalizeLibraRequestMode(arg?.mode);
+    const lastMsg = list[list.length - 1];
+    const lastText = String(extractLibraMsgText(lastMsg) || "").replace(/\s+/g, " ").trim();
+    const lastEnd = normalizeLibraPromptKey(lastText, true);
     const sysMessages = list
       .filter((m) => m?.role === "system")
       .map((m) => String(extractLibraMsgText(m) || "").replace(/\s+/g, " ").trim())
       .filter(Boolean);
 
     for (const rec of libraInFlightMap.values()) {
-      if (arg?.mode === "model" && rec.mode && rec.mode !== "model") continue;
+      // 다른 모드의 in-flight 기록과 섞이지 않게 한다 (예: 번역 요청이 동시에 도는 기억 기록에 붙는 것 방지).
+      if (requestMode && rec.mode && normalizeLibraRequestMode(rec.mode) !== requestMode) continue;
+      // LIBRA 보조 요청은 [system, user] 두 통이므로 사용자 본문은 마지막 메시지여야 한다.
+      //   메인 RP 프롬프트 안에 과거 번역문이 남아 있는 경우와 구분하려고 마지막 메시지로 좁힌다.
       const userMatched = rec.userKey
-        ? (tailEndTexts.some((t) => t.endsWith(rec.userKey) || t.includes(rec.userKey)) || allTexts.some((t) => t.includes(rec.userKey)))
+        ? Boolean(lastEnd && (lastEnd.endsWith(rec.userKey) || lastText.includes(rec.userKey)))
         : false;
       const sysMatched = rec.sysKey
-        ? (tailTexts.some((t) => t.startsWith(rec.sysKey) || t.includes(rec.sysKey)) || allTexts.some((t) => t.includes(rec.sysKey)))
+        ? sysMessages.some((t) => t.startsWith(rec.sysKey) || t.includes(rec.sysKey))
         : false;
       let matched = false;
       if (rec.userKey && rec.sysKey) {
@@ -4520,21 +4786,6 @@
           temp: rec.temp
         };
       }
-    }
-    return null;
-  }
-
-  function resolveLibraRoutingTarget(currentEntry, libraMeta, state = appState) {
-    if (!libraMeta || state?.libraBridge?.enabled === false) return null;
-    const entries = Array.isArray(state?.entries) ? state.entries : [];
-    const explicitId = String(state?.libraBridge?.targetEntryId || "").trim();
-    if (explicitId) {
-      const explicit = entries.find((e) => e && e.id === explicitId && e.enabled !== false);
-      if (explicit) return explicit.id;
-    }
-    if (state?.libraBridge?.autoPickDedicated !== false) {
-      const dedicated = entries.find((e) => e && e.enabled !== false && isLibraModelEntry(e));
-      if (dedicated) return dedicated.id;
     }
     return null;
   }
@@ -5175,7 +5426,7 @@
           streaming: !pc.disableStreaming,
           vision: flags.includes(LLM_FLAGS.hasImageInput),
           pdf: typeof canSendPdfForEntry === "function" ? canSendPdfForEntry(entry) : false,
-          pdfModelEligible: typeof isGemini38FlashPdfEligible === "function" ? isGemini38FlashPdfEligible(entry) : false,
+          pdfModelEligible: typeof pdfTransportForEntry === "function" ? Boolean(pdfTransportForEntry(entry)) : false,
           tools: Boolean(pc.enableBuiltinTools || pc.enableMcpTools !== false),
           reasoning: !pc.disableReasoning
         },
@@ -5472,16 +5723,16 @@
             return true;
           }
           const pdfCheck = typeof validatePromptChatPdfs === "function"
-            ? validatePromptChatPdfs(promptChat)
+            ? validatePromptChatPdfs(promptChat, { transport: typeof pdfTransportForEntry === "function" ? pdfTransportForEntry(target) || "gemini" : "gemini" })
             : { ok: true, totalCount: 0, totalInlineBytes: 0, errors: [] };
           if (!pdfCheck.ok) {
             void postMessage(sender, { type: "llm:invoke:res", reqId, ok: false, code: "BAD_REQUEST", error: pdfCheck.errors[0] });
             return true;
           }
           if (pdfCheck.totalCount > 0 && (typeof canSendPdfForEntry !== "function" || !canSendPdfForEntry(target))) {
-            const eligible = typeof isGemini38FlashPdfEligible === "function" && isGemini38FlashPdfEligible(target);
+            const eligible = typeof pdfTransportForEntry === "function" && Boolean(pdfTransportForEntry(target));
             const pdfErr = !eligible
-              ? `PDF 첨부 전송은 Gemini 3.8 Flash(format=gemini) 모델에서만 지원됩니다. (현재 대상: ${target.modelId})`
+              ? `PDF 첨부 전송은 문서 입력을 지원하는 모델(Gemini·Claude·GPT 등)에서만 가능합니다. (현재 대상: ${target.modelId})`
               : `대상 모델(${target.displayName || target.modelId})의 'PDF 첨부 전송 허용' 옵션이 꺼져 있습니다.`;
             void postMessage(sender, { type: "llm:invoke:res", reqId, ok: false, code: "PDF_NOT_SUPPORTED", error: pdfErr });
             return true;
@@ -5813,7 +6064,7 @@
               kind: "model",
               enabled: e.enabled !== false,
               supportsPdf: typeof canSendPdfForEntry === "function" ? canSendPdfForEntry(e) : false,
-              pdfModelEligible: typeof isGemini38FlashPdfEligible === "function" ? isGemini38FlashPdfEligible(e) : false
+              pdfModelEligible: typeof pdfTransportForEntry === "function" ? Boolean(pdfTransportForEntry(e)) : false
             };
           });
           sendServiceEnvelope(effectivePlugin, id, instanceId, "models", { models });
@@ -5849,9 +6100,9 @@
             return true;
           }
           if (req.pdfCount > 0 && (typeof canSendPdfForEntry !== "function" || !canSendPdfForEntry(target))) {
-            const eligible = typeof isGemini38FlashPdfEligible === "function" && isGemini38FlashPdfEligible(target);
+            const eligible = typeof pdfTransportForEntry === "function" && Boolean(pdfTransportForEntry(target));
             const pdfErr = !eligible
-              ? `PDF 첨부 전송은 Gemini 3.8 Flash(format=gemini) 모델에서만 지원됩니다. (현재 대상: ${target.modelId})`
+              ? `PDF 첨부 전송은 문서 입력을 지원하는 모델(Gemini·Claude·GPT 등)에서만 가능합니다. (현재 대상: ${target.modelId})`
               : `대상 모델(${target.displayName || target.modelId})의 'PDF 첨부 전송 허용' 옵션이 꺼져 있습니다.`;
             sendServiceError(effectivePlugin, id, instanceId, "UNSUPPORTED_MEDIA", pdfErr);
             return true;
@@ -12895,16 +13146,6 @@
     return nextEntry;
   }
 
-  function autoLinkLibraTargetIfEmpty(entry) {
-    if (!entry?.id || !appState?.libraBridge) return;
-    const curId = String(appState.libraBridge.targetEntryId || "").trim();
-    const hasCur = curId && Array.isArray(appState.entries) && appState.entries.some((x) => x && x.id === curId && x.enabled !== false);
-    if (!hasCur) {
-      appState.libraBridge.targetEntryId = entry.id;
-      if (appState.libraBridge.enabled === undefined) appState.libraBridge.enabled = true;
-    }
-  }
-
   function dedupeEntriesById(entries) {
     if (!Array.isArray(entries)) return [];
     const seen = new Set();
@@ -12960,6 +13201,12 @@
     entry.platformConfig.bypassGlobalJailbreak = Boolean(entry.platformConfig.bypassGlobalJailbreak);
     entry.platformConfig.disableReasoning = Boolean(entry.platformConfig.disableReasoning);
     entry.platformConfig.enablePdfInput = Boolean(entry.platformConfig.enablePdfInput);
+    {
+      const resList = typeof PDF_MEDIA_RESOLUTIONS !== "undefined" ? PDF_MEDIA_RESOLUTIONS : ["auto", "low", "medium", "high"];
+      const requested = String(entry.platformConfig.documentMediaResolution || "auto").toLowerCase();
+      entry.platformConfig.documentMediaResolution = resList.includes(requested) ? requested : "auto";
+    }
+    entry.platformConfig.textToPdfMode = String(entry.platformConfig.textToPdfMode || "off").toLowerCase() === "pdf" ? "pdf" : "off";
     entry.platformConfig.customHeadersJson = String(entry.platformConfig.customHeadersJson || "");
     entry.platformConfig.customBodyJson = String(entry.platformConfig.customBodyJson || "");
     if (!["auto", "priority", "flex", "standard_only"].includes(entry.platformConfig.serviceTier)) {
@@ -13062,9 +13309,7 @@
     delete appState.routers; // 구 설정에 남아 있을 수 있는 자동 배역 분배기 필드 제거
     appState.globalPackaging = { ...DEFAULT_STATE.globalPackaging, ...(appState.globalPackaging || {}) };
     appState.libraBridge = {
-      enabled: appState.libraBridge?.enabled !== false,
-      targetEntryId: String(appState.libraBridge?.targetEntryId || ""),
-      autoPickDedicated: appState.libraBridge?.autoPickDedicated !== false
+      enabled: appState.libraBridge?.enabled !== false
     };
     appState.externalIpc = typeof MaruCompatModule !== "undefined"
       ? MaruCompatModule.normalizeExternalIpcConfig(appState.externalIpc)
@@ -13253,6 +13498,18 @@
       }
     }
     return out;
+  }
+
+  // 추론(reasoning) 채널을 본문으로 승격해도 되는지 판정.
+  //   모델이 사고 채널 안에 실제 결과물(본문)을 통째로 넣은 경우만 승격을 허용한다.
+  //   계획·판단·체크리스트만 담긴 사고문을 본문으로 붙이면 "추론만 출력되고 본문이 없는"
+  //   응답이 되므로, sceneheader 등 실제 본문의 시작 표식이 있는 경우로 한정한다.
+  const DELIVERABLE_BODY_MIN_CHARS = 600;
+  function looksLikeDeliverableBody(text) {
+    if (typeof text !== "string") return false;
+    const bare = scrubReasoningTags(text).trim();
+    if (bare.length < DELIVERABLE_BODY_MIN_CHARS) return false;
+    return /<sceneheader\b/i.test(bare) || /^(?:◈|<statusdata\b|<kakao\b|<img\b|<ot\b)/i.test(bare);
   }
 
   function encodeThinkMarker(payload) {
@@ -13601,30 +13858,330 @@
     return true;
   }
 
-  // ── PDF 첨부 전송 헬퍼 (Gemini 3.8 Flash · format=gemini 한정, 옵션형) ──
+  // ── PDF 첨부 전송 헬퍼 ──
+  //  전송로: Gemini(네이티브 inlineData) · Anthropic(document 블록) · OpenAI 호환(file 파트) · Responses(input_file).
+  //  Gemini는 Argon·Carbon·Hydrogen·Neon·3.x 전부 PDF(application/pdf)를 네이티브로 받는다.
+  //  (참조: Yumi Provider Manager v1.21.0 — modelId에 gemini가 있으면 PDF 허용, 타 제공사도 문서 파트로 전송)
+  //  이미지·음성·실시간 생성 계열만 제외한다 — 그쪽은 PDF 입력 모델이 아니다.
   const MAX_PDF_INLINE_BYTES = 20 * 1024 * 1024;
-  const GEMINI_38_FLASH_MODEL_RE = /(?:^|[/:])gemini-3\.8-flash(?:-(?:preview|latest|\d{3,8})(?:-[a-z0-9]+)?)?$/i;
+  const GEMINI_PDF_EXCLUDE_RE = /(?:image|tts|audio|live|nano-banana|embedding|aqa)/i;
+  // Gemini 3.x·4.x 문서 토큰 = 페이지 수 × 해상도 티어. 2.x는 258/페이지(1페이지 1290)로 계산한다.
+  const GEMINI_PDF_PAGE_TOKENS = Object.freeze({ low: 266, medium: 532, high: 1092 });
+  const PDF_MEDIA_RESOLUTIONS = Object.freeze(["auto", "low", "medium", "high"]);
 
-  function isGemini38FlashModel(entryOrModelId) {
+  function isGeminiPdfModelId(entryOrModelId) {
     const raw = typeof entryOrModelId === "string" ? entryOrModelId : String(entryOrModelId?.modelId || "");
     const clean = raw.trim().replace(/^models\//i, "");
-    return Boolean(clean && GEMINI_38_FLASH_MODEL_RE.test(clean));
+    if (!clean) return false;
+    if (!/(?:^|[^a-z0-9])gemini-/i.test(clean)) return false;
+    return !GEMINI_PDF_EXCLUDE_RE.test(clean);
   }
 
-  function isGemini38FlashPdfEligible(entry) {
+  function isGeminiPdfEligible(entry) {
     if (!entry || typeof entry !== "object") return false;
-    return String(entry.format || "").toLowerCase() === "gemini" && isGemini38FlashModel(entry);
+    return String(entry.format || "").toLowerCase() === "gemini" && isGeminiPdfModelId(entry);
+  }
+
+  function geminiModelMajorVersion(modelId) {
+    const clean = String(modelId || "").trim().replace(/^models\//i, "");
+    const m = /(?:^|[^a-z0-9])gemini-(\d+)/i.exec(clean);
+    return m ? Number(m[1]) : 0;
+  }
+
+  // [v0.5.3] PDF 전송로 판정 — 문서 파트를 지원하는 형식이면 비어 있지 않은 값을 돌려준다.
+  function pdfTransportForEntry(entry) {
+    if (!entry || typeof entry !== "object") return "";
+    const pc = entry.platformConfig || {};
+    const platform = entry.format === "ollama" ? "ollama" : pc.platform || "direct";
+    const effFormat =
+      platform === "responses" ? "responses"
+        : platform === "novelai" ? "openai"
+        : platform === "ollama" ? "ollama"
+        : platform === "gemini" || platform === "gemini-express" ? "gemini"
+        : entry.format;
+    if (effFormat === "gemini") return isGeminiPdfModelId(entry.modelId) ? "gemini" : "";
+    if (effFormat === "anthropic") return "anthropic";
+    if (effFormat === "responses") return "responses";
+    if (effFormat === "openai") return platform === "novelai" || platform === "ollama" ? "" : "openai";
+    return "";
   }
 
   function canSendPdfForEntry(entry) {
-    return Boolean(isGemini38FlashPdfEligible(entry) && entry.platformConfig?.enablePdfInput === true);
+    return Boolean(pdfTransportForEntry(entry) && entry.platformConfig?.enablePdfInput === true);
   }
 
-  function estimatePdfTokens(pdf) {
+  function pdfDataUrl(pdf) {
+    return `data:application/pdf;base64,${String(pdf?.data || "")}`;
+  }
+
+  function pdfFileName(pdf) {
+    return String(pdf?.name || "").trim() || "document.pdf";
+  }
+
+  // PDF 앞부분의 /Count N으로 페이지 수를 읽는다 — 토큰을 '바이트 근사'가 아니라 페이지로 센다.
+  function countPdfPages(b64) {
+    if (typeof atob !== "function" || typeof b64 !== "string" || !b64) return 0;
+    try {
+      const bin = atob(b64.length <= 12000 ? b64 : b64.slice(0, 12000));
+      const m = /\/Count\s+(\d+)/.exec(bin);
+      return m ? Math.max(1, Number(m[1]) || 1) : 0;
+    } catch { return 0; }
+  }
+
+  function estimatePdfTokens(pdf, opts = {}) {
     if (!pdf || typeof pdf !== "object") return 0;
     if (pdf.fileUri) return 1024;
-    const bytes = Math.max(0, Number(pdf.byteLength) || (typeof pdf.data === "string" ? Math.floor((pdf.data.length * 3) / 4) : 0));
-    return Math.min(500000, Math.max(258, Math.ceil(bytes / 250)));
+    const pageCounter = typeof countPdfPages === "function" ? countPdfPages : () => 0;
+    const known = Number(pdf.pageCount) || pageCounter(pdf.data) || 0;
+    const pages = Math.max(1, known || 1);
+    if (opts.legacyPageTokens) return pages === 1 ? 1290 : 258 * pages;
+    const tiers = typeof GEMINI_PDF_PAGE_TOKENS !== "undefined" ? GEMINI_PDF_PAGE_TOKENS : { low: 266, medium: 532, high: 1092 };
+    const raw = String(pdf.mediaResolution || opts.mediaResolution || "").toLowerCase();
+    const res = tiers[raw] ? raw : "medium";
+    return tiers[res] * pages;
+  }
+
+  // [v0.5.3] 텍스트 없이 미디어만 2개 이상인 턴은 개별 메시지로 쪼갠다 (한 턴의 다중 미디어 혼선 방지).
+  function isMediaOnlyGeminiPart(part) {
+    if (!part || typeof part !== "object") return false;
+    if (part.text !== undefined || part.functionCall || part.functionResponse || part.executableCode || part.codeExecutionResult) return false;
+    return Boolean(part.inlineData || part.fileData);
+  }
+
+  function splitMediaOnlyGeminiContents(contents) {
+    const out = [];
+    for (const msg of Array.isArray(contents) ? contents : []) {
+      const parts = Array.isArray(msg?.parts) ? msg.parts : [];
+      if (msg?.role === "user" && parts.length >= 2 && parts.every(isMediaOnlyGeminiPart)) {
+        for (const part of parts) out.push({ ...msg, parts: [part] });
+      } else {
+        out.push(msg);
+      }
+    }
+    return out;
+  }
+
+  // ── [v0.5.3] 텍스트 → PDF 변환 (유미의 '텍스트 변환' 대응) ──
+  //  대화 전체를 페이지 이미지 PDF로 렌더해 문서 한 장으로 보낸다. 캔버스가 없는 환경(테스트·Node)에서는
+  //  안전하게 실패하고, 이미지 PDF라 토큰은 페이지 단위로 계산된다.
+  const PDF_PAGE_SPECS = Object.freeze({
+    low: { width: 672, height: 912 },
+    medium: { width: 912, height: 1344 },
+    high: { width: 1344, height: 1872 }
+  });
+
+  const TEXT_TO_PDF_INSTRUCTION = {
+    ko: "첨부된 PDF는 지금까지의 대화를 순서대로 담은 것이다. <system>은 원래 시스템 지침, <user>는 사용자 발화, <char>는 직전 어시스턴트 응답이다. PDF를 요약하거나 언급하지 말고, 마지막 사용자 발화에 이어서 응답만 작성하라.",
+    en: "The attached PDF contains the conversation so far in order. <system> is the original system instruction, <user> is a user turn, and <char> is a previous assistant turn. Do not summarize or mention the PDF; respond only to the latest user turn.",
+    ja: "添付PDFはここまでの会話を順番に収めたものです。<system>は元のシステム指示、<user>はユーザー発話、<char>は直前のアシスタント応答です。PDFを要約・言及せず、最後のユーザー発話に続けて応答だけを書いてください。"
+  };
+
+  function resolveTextToPdfInstruction() {
+    const pref = String(typeof appState !== "undefined" && appState?.promptLanguage ? appState.promptLanguage : "ko").toLowerCase();
+    return TEXT_TO_PDF_INSTRUCTION[pref] || TEXT_TO_PDF_INSTRUCTION.ko;
+  }
+
+  function serializeContextForTextPdf(norm) {
+    const out = [];
+    const sys = String(norm?.systemText || "").trim();
+    if (sys) out.push(`<system>\n${sys}\n</system>`);
+    for (const m of Array.isArray(norm?.messages) ? norm.messages : []) {
+      const txt = String(m?.content || "").trim();
+      if (!txt) continue;
+      const tag = m.role === "assistant" ? "char" : "user";
+      out.push(`<${tag}>\n${txt}\n</${tag}>`);
+    }
+    return out.join("\n\n");
+  }
+
+  // 캔버스 measureText를 주입받아 줄바꿈만 계산한다(순수 함수 — 테스트 가능).
+  function wrapTextLines(text, maxWidth, measure) {
+    const lines = [];
+    const width = Math.max(1, Number(maxWidth) || 1);
+    for (const para of String(text ?? "").split(/\r?\n/)) {
+      if (!para) { lines.push(""); continue; }
+      let cur = "";
+      for (const token of para.split(/(\s+)/)) {
+        if (!token) continue;
+        const cand = cur + token;
+        if (cur && measure(cand) > width) {
+          lines.push(cur.replace(/\s+$/, ""));
+          cur = token.replace(/^\s+/, "");
+        } else {
+          cur = cand;
+        }
+      }
+      while (cur && measure(cur) > width) {
+        let cut = cur.length;
+        while (cut > 1 && measure(cur.slice(0, cut)) > width) cut--;
+        lines.push(cur.slice(0, cut));
+        cur = cur.slice(cut);
+      }
+      lines.push(cur);
+    }
+    return lines;
+  }
+
+  function createPdfCanvas(width, height) {
+    if (typeof OffscreenCanvas === "function") {
+      try { return new OffscreenCanvas(width, height); } catch { /* fall through */ }
+    }
+    if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      const c = document.createElement("canvas");
+      c.width = width;
+      c.height = height;
+      return c;
+    }
+    return null;
+  }
+
+  async function canvasToJpegBytes(canvas) {
+    if (!canvas) return null;
+    try {
+      if (typeof canvas.convertToBlob === "function") {
+        const blob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.88 });
+        return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+      }
+      const blob = await new Promise((resolve) => {
+        try { canvas.toBlob((b) => resolve(b), "image/jpeg", 0.88); } catch { resolve(null); }
+      });
+      return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+    } catch { return null; }
+  }
+
+  async function renderTextContextToPdfPages(text, opts = {}) {
+    const spec = PDF_PAGE_SPECS[String(opts.resolution || "medium").toLowerCase()] || PDF_PAGE_SPECS.medium;
+    const maxPages = Math.max(1, Math.min(80, Number(opts.maxPages) || 40));
+    const canvas = createPdfCanvas(spec.width, spec.height);
+    if (!canvas || typeof canvas.getContext !== "function") {
+      return { ok: false, error: "이 환경에서는 PDF 렌더링(캔버스)을 사용할 수 없습니다." };
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { ok: false, error: "캔버스 2D 컨텍스트를 만들지 못했습니다." };
+    const fontSize = Math.max(9, Math.round(spec.height / 76));
+    const lineHeight = Math.round(fontSize * 1.45);
+    const margin = Math.round(spec.width / 20);
+    const maxWidth = spec.width - margin * 2;
+    ctx.textBaseline = "top";
+    ctx.font = `${fontSize}px "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif`;
+    const lines = wrapTextLines(text, maxWidth, (s) => ctx.measureText(s).width);
+    const pages = [];
+    let y = margin;
+    const resetPage = () => {
+      y = margin;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, spec.width, spec.height);
+      ctx.fillStyle = "#111111";
+    };
+    resetPage();
+    for (const line of lines) {
+      if (y + lineHeight > spec.height - margin) {
+        const jpeg = await canvasToJpegBytes(canvas);
+        if (!jpeg) return { ok: false, error: "PDF 페이지 이미지를 만들지 못했습니다." };
+        pages.push({ jpeg, width: spec.width, height: spec.height });
+        if (pages.length >= maxPages) return { ok: false, error: `PDF 페이지 상한(${maxPages}장)을 넘었습니다.` };
+        resetPage();
+      }
+      if (line) ctx.fillText(line, margin, y);
+      y += lineHeight;
+    }
+    const last = await canvasToJpegBytes(canvas);
+    if (last) pages.push({ jpeg: last, width: spec.width, height: spec.height });
+    if (pages.length === 0) return { ok: false, error: "변환할 텍스트가 없습니다." };
+    return { ok: true, pages, pageCount: pages.length, width: spec.width, height: spec.height };
+  }
+
+  // 페이지 JPEG 배열 → PDF 바이트(순수 함수). 각 페이지는 /DCTDecode 이미지 XObject 한 장이다.
+  function buildImagePdfBytes(pages) {
+    const list = Array.isArray(pages) ? pages.filter((p) => p && p.jpeg && p.jpeg.length) : [];
+    if (list.length === 0) return new Uint8Array(0);
+    const chunks = [];
+    let offset = 0;
+    const offsets = [];
+    const pushBytes = (bytes) => { chunks.push(bytes); offset += bytes.length; };
+    const pushText = (str) => {
+      const a = new Uint8Array(str.length);
+      for (let i = 0; i < str.length; i++) a[i] = str.charCodeAt(i) & 0xff;
+      pushBytes(a);
+    };
+    const n = list.length;
+    const total = 2 + 3 * n;
+    const pageId = (i) => 3 + i * 3;
+    const contentId = (i) => 4 + i * 3;
+    const imageId = (i) => 5 + i * 3;
+
+    pushText("%PDF-1.4\n%\u00e2\u00e3\u00cf\u00d3\n");
+    offsets[1] = offset;
+    pushText("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    offsets[2] = offset;
+    pushText(`2 0 obj\n<< /Type /Pages /Kids [${list.map((_, i) => `${pageId(i)} 0 R`).join(" ")}] /Count ${n} >>\nendobj\n`);
+    for (let i = 0; i < n; i++) {
+      const p = list[i];
+      const w = Math.max(1, Math.round(Number(p.width) || 1));
+      const h = Math.max(1, Math.round(Number(p.height) || 1));
+      offsets[pageId(i)] = offset;
+      pushText(`${pageId(i)} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im0 ${imageId(i)} 0 R >> >> /Contents ${contentId(i)} 0 R >>\nendobj\n`);
+      const stream = `q\n${w} 0 0 ${h} 0 0 cm\n/Im0 Do\nQ\n`;
+      offsets[contentId(i)] = offset;
+      pushText(`${contentId(i)} 0 obj\n<< /Length ${stream.length} >>\nstream\n${stream}endstream\nendobj\n`);
+      offsets[imageId(i)] = offset;
+      pushText(`${imageId(i)} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpeg.length} >>\nstream\n`);
+      pushBytes(p.jpeg instanceof Uint8Array ? p.jpeg : new Uint8Array(p.jpeg));
+      pushText("\nendstream\nendobj\n");
+    }
+    const xrefStart = offset;
+    let xref = `xref\n0 ${total + 1}\n0000000000 65535 f \n`;
+    for (let id = 1; id <= total; id++) xref += `${String(offsets[id] || 0).padStart(10, "0")} 00000 n \n`;
+    xref += `trailer\n<< /Size ${total + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF\n`;
+    pushText(xref);
+    const out = new Uint8Array(offset);
+    let p = 0;
+    for (const c of chunks) { out.set(c, p); p += c.length; }
+    return out;
+  }
+
+  function bytesToBase64(bytes) {
+    if (!bytes || !bytes.length) return "";
+    if (typeof btoa === "function") {
+      let bin = "";
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step));
+      }
+      return btoa(bin);
+    }
+    if (typeof Buffer !== "undefined") return Buffer.from(bytes).toString("base64");
+    return "";
+  }
+
+  async function convertContextToPdfAttachment(norm, entry, opts = {}) {
+    const transport = typeof pdfTransportForEntry === "function" ? pdfTransportForEntry(entry) : "";
+    if (!transport) return { ok: false, error: "이 모델은 PDF 문서 입력을 지원하지 않습니다." };
+    const text = serializeContextForTextPdf(norm);
+    if (!text.trim()) return { ok: false, error: "변환할 대화 텍스트가 없습니다." };
+    const rendered = await renderTextContextToPdfPages(text, {
+      resolution: opts.resolution || "medium",
+      maxPages: opts.maxPages || 40
+    });
+    if (!rendered.ok) return rendered;
+    const base64 = bytesToBase64(buildImagePdfBytes(rendered.pages));
+    if (!base64) return { ok: false, error: "PDF 인코딩에 실패했습니다." };
+    const byteLength = computeBase64ByteLength(base64);
+    if (byteLength > MAX_PDF_INLINE_BYTES) {
+      return { ok: false, error: `생성된 PDF(${(byteLength / (1024 * 1024)).toFixed(1)}MB)가 인라인 상한(20MB)을 넘습니다.` };
+    }
+    return {
+      ok: true,
+      text,
+      pdf: {
+        mediaType: "application/pdf",
+        data: base64,
+        byteLength,
+        pageCount: rendered.pageCount,
+        mediaResolution: String(opts.resolution || "medium").toLowerCase(),
+        name: "maru-context.pdf"
+      }
+    };
   }
 
   function computeBase64ByteLength(b64) {
@@ -13639,8 +14196,9 @@
     return uri.startsWith(PROVIDER_DEFAULTS.gemini.hostPrefix) || uri.startsWith("gs://");
   }
 
-  function normalizePdfAttachment(raw) {
+  function normalizePdfAttachment(raw, opts = {}) {
     if (!raw || typeof raw !== "object") return { ok: false, error: "PDF 첨부 항목은 객체여야 합니다." };
+    const transport = String(opts.transport || "gemini");
     const name = typeof (raw.name || raw.filename || raw.fileName) === "string"
       ? String(raw.name || raw.filename || raw.fileName).trim().slice(0, 120)
       : "";
@@ -13664,10 +14222,14 @@
       return { ok: false, error: `지원하지 않는 첨부 형식입니다 (${effectiveMime || rawType || "unknown"} — application/pdf만 허용).` };
     }
     if (rawFileUri) {
+      // 파일 URI는 Gemini(Files API·gs://)만 그대로 받는다 — 다른 제공사는 base64 본문이 필요하다.
+      if (transport !== "gemini") {
+        return { ok: false, error: "이 모델은 base64 PDF 본문만 지원합니다(fileUri 불가)." };
+      }
       if (!isSafeGeminiPdfFileUri(rawFileUri)) {
         return { ok: false, error: "PDF fileUri는 https://generativelanguage.googleapis.com/ 또는 gs:// 경로만 허용됩니다." };
       }
-      return { ok: true, pdf: { mediaType: "application/pdf", fileUri: rawFileUri, byteLength: 0, name } };
+      return { ok: true, pdf: { mediaType: "application/pdf", fileUri: rawFileUri, byteLength: 0, pageCount: 0, name } };
     }
     if (!rawData) {
       return { ok: false, error: "PDF 첨부에 base64/dataUrl 또는 fileUri가 필요합니다." };
@@ -13681,7 +14243,7 @@
     if (byteLength > MAX_PDF_INLINE_BYTES) {
       return { ok: false, error: `PDF 크기(${(byteLength / (1024 * 1024)).toFixed(1)}MB)가 인라인 상한(20MB)을 초과했습니다.` };
     }
-    return { ok: true, pdf: { mediaType: "application/pdf", data: cleanB64, byteLength, name } };
+    return { ok: true, pdf: { mediaType: "application/pdf", data: cleanB64, byteLength, pageCount: typeof countPdfPages === "function" ? countPdfPages(cleanB64) : 0, name } };
   }
 
   function isPdfCandidateObject(obj) {
@@ -13697,12 +14259,12 @@
     return false;
   }
 
-  function extractPdfAttachmentsFromItem(item) {
+  function extractPdfAttachmentsFromItem(item, opts = {}) {
     const pdfs = [];
     const errors = [];
     if (!item || typeof item !== "object") return { pdfs, errors };
     const pushRaw = (raw) => {
-      const r = normalizePdfAttachment(raw);
+      const r = normalizePdfAttachment(raw, opts);
       if (r.ok) pdfs.push(r.pdf);
       else errors.push(r.error);
     };
@@ -13757,12 +14319,12 @@
     return list;
   }
 
-  function validatePromptChatPdfs(messages) {
+  function validatePromptChatPdfs(messages, opts = {}) {
     let totalCount = 0;
     let totalInlineBytes = 0;
     const errors = [];
     for (const m of Array.isArray(messages) ? messages : []) {
-      const { pdfs, errors: itemErrs } = extractPdfAttachmentsFromItem(m);
+      const { pdfs, errors: itemErrs } = extractPdfAttachmentsFromItem(m, opts);
       if (itemErrs.length) errors.push(...itemErrs);
       for (const p of pdfs) {
         totalCount++;
@@ -13870,7 +14432,9 @@
         typeof extractPdfAttachmentsFromItem === "function" &&
         role !== "assistant" &&
         role !== "tool"
-          ? extractPdfAttachmentsFromItem(item).pdfs
+          ? extractPdfAttachmentsFromItem(item, {
+              transport: typeof pdfTransportForEntry === "function" ? pdfTransportForEntry(entry) : "gemini"
+            }).pdfs
           : [];
 
       if (role === "system" && !passedLeadingSystem) {
@@ -14051,6 +14615,32 @@
     const pc = { ...BASE_PLATFORM_CONFIG, ...(entry.platformConfig || {}) };
     const wantStream = useStreaming !== false && !pc.disableStreaming;
     const disableReasoning = Boolean(eff.disableReasoning || pc.disableReasoning);
+    // [v0.5.3] 텍스트 → PDF 변환(옵션): 대화 전체를 PDF로 렌더해 문서 한 장으로 보낸다.
+    //  변환에 성공하면 이 요청의 norm을 단일 PDF 턴으로 바꾼다(원본 norm은 호출자 쪽 캐시 계산에만 쓰인다).
+    if (pc.textToPdfMode === "pdf" && typeof convertContextToPdfAttachment === "function" &&
+        typeof canSendPdfForEntry === "function" && canSendPdfForEntry(entry)) {
+      const docRes = String(pc.documentMediaResolution || "medium").toLowerCase();
+      const converted = await convertContextToPdfAttachment(norm, entry, {
+        resolution: ["low", "medium", "high"].includes(docRes) ? docRes : "medium",
+        maxPages: 40
+      });
+      if (!converted.ok) {
+        throw new Error(`텍스트 PDF 변환 실패: ${converted.error}`);
+      }
+      const keepPdfs = [];
+      for (const m of norm.messages || []) {
+        for (const pf of m?.pdfs || []) keepPdfs.push(pf);
+      }
+      norm = {
+        systemText: "",
+        promptLang: norm.promptLang,
+        messages: [{
+          role: "user",
+          content: typeof resolveTextToPdfInstruction === "function" ? resolveTextToPdfInstruction() : "",
+          pdfs: [converted.pdf, ...keepPdfs]
+        }]
+      };
+    }
     const platform = entry.format === "ollama" ? "ollama" : pc.platform || "direct";
     const effFormat =
       platform === "responses"
@@ -14092,6 +14682,12 @@
           for (const tk of m.thinkItems) {
             if (tk.p === "anthropic" && tk.s && tk.t) blocks.push({ type: "thinking", thinking: tk.t, signature: tk.s });
             else if (tk.p === "anthropic_redacted" && tk.d) blocks.push({ type: "redacted_thinking", data: tk.d });
+          }
+        }
+        if (m.pdfs?.length) {
+          // [v0.5.3] Anthropic 문서 블록 — PDF는 user 턴의 document 소스로 들어간다.
+          for (const pdf of m.pdfs) {
+            if (pdf?.data) blocks.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: pdf.data } });
           }
         }
         if (m.images?.length) {
@@ -14245,6 +14841,8 @@
         if (parts.length === 0) parts.push({ text: " " });
         contents.push({ role: m.role === "assistant" ? "model" : "user", parts });
       }
+      // [v0.5.3] 텍스트 없는 미디어-only 턴이 2개 이상 파트를 가지면 개별 메시지로 쪼갠다.
+      contents = typeof splitMediaOnlyGeminiContents === "function" ? splitMediaOnlyGeminiContents(contents) : contents;
 
       const generationConfig = {
         maxOutputTokens: eff.maxTokens,
@@ -14252,8 +14850,14 @@
         topP: Number(eff.topP ?? 0.95)
       };
       if (eff.topK > 0) generationConfig.topK = Math.trunc(eff.topK);
-      if (Math.abs(eff.presencePenalty) > 0.001) generationConfig.presencePenalty = Number(eff.presencePenalty);
-      if (Math.abs(eff.frequencyPenalty) > 0.001) generationConfig.frequencyPenalty = Number(eff.frequencyPenalty);
+      // [v0.5.3] 페널티 미지원 모델(Gemini 3.5 Flash-Lite·3.6+·4.x)에는 아예 싣지 않는다.
+      //  싣으면 400 "Penalty is not enabled for this model" — PDF 첨부처럼 사고 상시 모델을
+      //  강제하는 경로에서 특히 자주 터진다.
+      const gemPenaltyOn = typeof geminiModelSupportsPenalty === "function"
+        ? geminiModelSupportsPenalty(modelPath)
+        : true;
+      if (gemPenaltyOn && Math.abs(eff.presencePenalty) > 0.001) generationConfig.presencePenalty = Number(eff.presencePenalty);
+      if (gemPenaltyOn && Math.abs(eff.frequencyPenalty) > 0.001) generationConfig.frequencyPenalty = Number(eff.frequencyPenalty);
       if (eff.seed !== undefined) generationConfig.seed = eff.seed;
       if (eff.stops.length > 0) generationConfig.stopSequences = eff.stops;
       const isGem2Legacy = /^gemini-2(?:\.|-|$)/i.test(modelPath);
@@ -14288,6 +14892,16 @@
         generationConfig.thinkingConfig = { includeThoughts: wantThoughts, thinkingBudget: eff.thinkingBudget };
       } else if (eff.thinking !== "off") {
         generationConfig.thinkingConfig = { includeThoughts: wantThoughts, thinkingBudget: eff.thinking === "deep" ? 4096 : 1024 };
+      }
+      // [v0.5.3] 문서 해상도 — Gemini 3.x·4.x는 값을 받지 않으므로 2.x 계열에만 싣는다(유미와 동일 규칙).
+      {
+        const docRes = String(pc.documentMediaResolution || "auto").toLowerCase();
+        const hasDocs = (norm.messages || []).some((m) => m?.pdfs?.length || m?.images?.length);
+        const resList = typeof PDF_MEDIA_RESOLUTIONS !== "undefined" ? PDF_MEDIA_RESOLUTIONS : ["auto", "low", "medium", "high"];
+        const major = typeof geminiModelMajorVersion === "function" ? geminiModelMajorVersion(modelPath) : 0;
+        if (hasDocs && docRes !== "auto" && resList.includes(docRes) && major < 3) {
+          generationConfig.mediaResolution = `MEDIA_RESOLUTION_${docRes.toUpperCase()}`;
+        }
       }
 
       const gemTools = [];
@@ -14386,7 +15000,21 @@
             }
           }
         }
-        if (m.images?.length) {
+        if (m.pdfs?.length) {
+          // [v0.5.3] Responses 문서 파트 — input_file + data URL(file_data).
+          const cArr = [];
+          if (m.content) cArr.push({ type: "input_text", text: m.content });
+          for (const pdf of m.pdfs) {
+            if (!pdf?.data) continue;
+            cArr.push({
+              type: "input_file",
+              filename: typeof pdfFileName === "function" ? pdfFileName(pdf) : (pdf.name || "document.pdf"),
+              file_data: typeof pdfDataUrl === "function" ? pdfDataUrl(pdf) : `data:application/pdf;base64,${pdf.data}`
+            });
+          }
+          for (const img of m.images || []) cArr.push({ type: "input_image", image_url: img.dataUrl });
+          inputItems.push({ type: "message", role: m.role, content: cArr });
+        } else if (m.images?.length) {
           const cArr = [];
           if (m.content) cArr.push({ type: "input_text", text: m.content });
           for (const img of m.images) cArr.push({ type: "input_image", image_url: img.dataUrl });
@@ -14592,9 +15220,20 @@
             if (dsThink) toolCallMsg.reasoning_content = dsThink;
           }
           oaiMessages.push(toolCallMsg);
-        } else if (m.images?.length) {
+        } else if (m.pdfs?.length || m.images?.length) {
           const cArr = [{ type: "text", text: m.content || " " }];
-          for (const img of m.images) cArr.push({ type: "image_url", image_url: { url: img.dataUrl } });
+          // [v0.5.3] OpenAI 호환 문서 파트 — file_data는 data URL 형식을 요구한다.
+          for (const pdf of m.pdfs || []) {
+            if (!pdf?.data) continue;
+            cArr.push({
+              type: "file",
+              file: {
+                filename: typeof pdfFileName === "function" ? pdfFileName(pdf) : (pdf.name || "document.pdf"),
+                file_data: typeof pdfDataUrl === "function" ? pdfDataUrl(pdf) : `data:application/pdf;base64,${pdf.data}`
+              }
+            });
+          }
+          for (const img of m.images || []) cArr.push({ type: "image_url", image_url: { url: img.dataUrl } });
           if (attachOrCache) cArr[cArr.length - 1].cache_control = anthropicTtlObj;
           oaiMessages.push({ role: m.role, content: cArr });
         } else if (attachOrCache) {
@@ -14666,8 +15305,12 @@
       } else {
         bodyObj.temperature = Number(eff.temperature ?? 0.8);
         bodyObj.top_p = Number(eff.topP ?? 0.92);
-        if (Math.abs(eff.presencePenalty) > 0.001) bodyObj.presence_penalty = Number(eff.presencePenalty);
-        if (Math.abs(eff.frequencyPenalty) > 0.001) bodyObj.frequency_penalty = Number(eff.frequencyPenalty);
+        // [v0.5.3] 게이트웨이(OpenRouter 등)로 Gemini 모델을 부를 때도 같은 규칙을 지킨다.
+        const oaiPenaltyOn = typeof geminiModelSupportsPenalty === "function"
+          ? geminiModelSupportsPenalty(entry.modelId)
+          : true;
+        if (oaiPenaltyOn && Math.abs(eff.presencePenalty) > 0.001) bodyObj.presence_penalty = Number(eff.presencePenalty);
+        if (oaiPenaltyOn && Math.abs(eff.frequencyPenalty) > 0.001) bodyObj.frequency_penalty = Number(eff.frequencyPenalty);
         if (!disableReasoning && platform === "copilot" && eff.reasoningEffort && eff.reasoningEffort !== "none" && /claude|gemini/i.test(entry.modelId)) {
           bodyObj.reasoning_effort = eff.reasoningEffort;
         }
@@ -14847,6 +15490,25 @@
           delete bodyObj.think;
           shouldRetry400 = true;
         }
+        // [v0.5.3] 400 "Penalty is not enabled for this model" — 모델명 판정이 빗나가도
+        //  페널티 필드만 걷어내고 한 번 더 보낸다 (PDF처럼 특정 모델로 고정되는 경로 안전망).
+        if (/penalt/i.test(probeErr)) {
+          let strippedPenalty = false;
+          const gcfg = bodyObj.generationConfig;
+          if (gcfg && typeof gcfg === "object") {
+            if (gcfg.presencePenalty !== undefined) { delete gcfg.presencePenalty; strippedPenalty = true; }
+            if (gcfg.frequencyPenalty !== undefined) { delete gcfg.frequencyPenalty; strippedPenalty = true; }
+          }
+          for (const penaltyKey of ["presence_penalty", "frequency_penalty", "repetition_penalty", "repeat_penalty"]) {
+            if (bodyObj[penaltyKey] !== undefined) { delete bodyObj[penaltyKey]; strippedPenalty = true; }
+          }
+          if (bodyObj.options && typeof bodyObj.options === "object") {
+            for (const penaltyKey of ["presence_penalty", "frequency_penalty", "repeat_penalty", "repetition_penalty"]) {
+              if (bodyObj.options[penaltyKey] !== undefined) { delete bodyObj.options[penaltyKey]; strippedPenalty = true; }
+            }
+          }
+          if (strippedPenalty) shouldRetry400 = true;
+        }
         if (effFormat === "gemini" && bodyObj.generationConfig?.thinkingConfig && /thinking|budget|level/i.test(probeErr)) {
           const curWireLvl = String(bodyObj.generationConfig.thinkingConfig.thinkingLevel || "").toUpperCase();
           if (disableReasoning) {
@@ -15025,14 +15687,9 @@
         if (result && result.modifiedArg) arg = result.modifiedArg;
       }
 
-      // LIBRA 요청 자동 라우팅: 감지된 LIBRA 요청을 LTM 전용 프로필로 위임
-      if (isLibraAuxRequest && appState?.libraBridge?.enabled !== false && typeof resolveLibraRoutingTarget === "function") {
-        const libraTargetId = resolveLibraRoutingTarget(entry, libraMeta, appState);
-        if (libraTargetId && libraTargetId !== entry.id && !visited.has(libraTargetId)) {
-          const routedArg = { ...arg, __maruLibraMeta: libraMeta };
-          return await createProviderHandler(libraTargetId, visited, relayQueue)(routedArg, abortSignal);
-        }
-      }
+      // LIBRA 보조 요청은 모델을 바꾸지 않는다. 어느 모델로 보낼지는 RisuAI의
+      //   '보조 모델별 모델'(seperateModels) / aiModel 설정이 그대로 결정한다.
+      //   아래에서 이 요청에만 전역 탈옥·포장·도구를 끄고 비스트리밍으로 보낸다.
 
       // 외부 IPC 보조 요청 / 무IPC 강제 호환 규칙 대상 모델 라우팅
       if (compatDecision.routeTargetId && compatDecision.routeTargetId !== entry.id && !visited.has(compatDecision.routeTargetId)) {
@@ -15191,7 +15848,13 @@
             {
               enabled: entry.autoCache && pcForCall.cacheAutoRepair === true,
               rawTailMove,
-              beforeMatchedBlocks
+              beforeMatchedBlocks,
+              repairMemory: appState.cacheRepairMemory,
+              modelId: entryForCall.modelId || entry.modelId,
+              explicitBreakpoints:
+                entryForCall.format === "anthropic" ||
+                ((pcForCall.platform === "openrouter" || /openrouter\.ai/i.test(String(entryForCall.endpoint || ""))) &&
+                  /(?:anthropic|claude|gemini)/i.test(String(entryForCall.modelId || "")))
             }
           )
         : {
@@ -15295,7 +15958,12 @@
         return { ok: false, status: st, body, headers: execRes.res.headers, json: tryParseJson(body) };
       };
 
-      const estInputTokens = estimateNormPromptTokens(norm);
+      const estInputTokens = estimateNormPromptTokens(norm, {
+        mediaResolution: pcForCall.documentMediaResolution && pcForCall.documentMediaResolution !== "auto" ? pcForCall.documentMediaResolution : "",
+        legacyPageTokens: typeof geminiModelMajorVersion === "function"
+          && geminiModelMajorVersion(entryForCall.modelId) > 0
+          && geminiModelMajorVersion(entryForCall.modelId) < 3
+      });
       const liveNormPlat = normalizePlatformId(platform, entry.format, entry.endpoint);
       const initRequestedTier = typeof normalizeServiceTierForPlatform === "function"
         ? normalizeServiceTierForPlatform(pc.serviceTier, liveNormPlat, entry.format, entry.endpoint)
@@ -15559,6 +16227,8 @@
               let openedThought = false;
               let accText = "";
               let turnThoughtText = "";
+              // [v0.5.3] 본문 없이 추론만 돌아온 턴 표시(로그·진단용)
+              let reasoningOnlyTurn = false;
               let turnStopReason = "";
               let anthThink = "";
               let anthSig = "";
@@ -15857,7 +16527,10 @@
                   if (evt.usage) applyOpenAiUsage(evt.usage);
                   const delta = evt?.choices?.[0]?.delta || {};
                   if (delta.reasoning_content || delta.reasoning) emitThink(delta.reasoning_content || delta.reasoning);
+                  // [v0.5.3] GLM·Qwen 등은 reasoning_content 대신 reasoning으로 사고를 보낸다.
+                  //   한쪽만 누적하면 responseHasReasoning=false가 되고, 사고가 본문으로 새어 나간다.
                   if (typeof delta.reasoning_content === "string") oaiReasoning += delta.reasoning_content;
+                  else if (typeof delta.reasoning === "string") oaiReasoning += delta.reasoning;
                   // 스트리밍 청크 단위에서 <think>를 벗기면 단일 청크("<think>")가
                   // `recovered || delta.content`로 되살아나거나 뒤의 `</think>`가 고아가 된다.
                   // 스트림 중에는 원문 그대로 통과시키고, 턴 종료 시 바깥 본문이 비어 있을 때 한 번에 복구한다.
@@ -16030,7 +16703,13 @@
                       const recoverOn = appState.recoverUnclosedThinkBlock !== false;
                       if (recoverOn && !olHasTools && olThinking && !olContent.trim()) {
                         const promoted = (recoverUnclosedThinkBlock(olThinking) || olThinking).trim();
-                        emitText(promoted || olThinking);
+                        // [v0.5.3] ollama 네이티브 경로도 동일 규칙: 결과물일 때만 승격.
+                        if (looksLikeDeliverableBody(promoted)) {
+                          emitText(promoted);
+                        } else {
+                          reasoningOnlyTurn = true;
+                          emitThink(olThinking);
+                        }
                       } else {
                         if (olThinking) emitThink(olThinking);
                         if (olContent) emitText(recoverOn ? recoverUnclosedThinkBlock(olContent) : olContent);
@@ -16057,6 +16736,7 @@
                       if (obj.usage) applyOpenAiUsage(obj.usage);
                       const msg = obj?.choices?.[0]?.message || {};
                       if (typeof msg.reasoning_content === "string") oaiReasoning += msg.reasoning_content;
+                      else if (typeof msg.reasoning === "string") oaiReasoning += msg.reasoning;
                       const msgReasoning = msg.reasoning_content || msg.reasoning || "";
                       const msgContentRaw = typeof msg.content === "string"
                         ? msg.content
@@ -16065,7 +16745,15 @@
                       const recoverOn = appState.recoverUnclosedThinkBlock !== false;
                       if (recoverOn && !msgHasTools && msgReasoning && !msgContentRaw.trim()) {
                         const promoted = (recoverUnclosedThinkBlock(msgReasoning) || msgReasoning).trim();
-                        emitText(promoted || msgReasoning);
+                        // [v0.5.3] 사고 채널을 무조건 본문으로 승격하지 않는다.
+                        //   실제 결과물(sceneheader 등)이 들어 있을 때만 승격하고,
+                        //   그 외에는 thinking으로만 표시해 빈 본문을 정직하게 남긴다.
+                        if (looksLikeDeliverableBody(promoted)) {
+                          emitText(promoted);
+                        } else {
+                          reasoningOnlyTurn = true;
+                          emitThink(msgReasoning);
+                        }
                       } else {
                         if (msgReasoning) emitThink(msgReasoning);
                         if (typeof msg.content === "string" && msg.content) {
@@ -16230,8 +16918,11 @@
                     }
                   } else if (turnThoughtText.trim()) {
                     const recoveredFromThought = (recoverUnclosedThinkBlock(turnThoughtText) || turnThoughtText).trim();
-                    if (recoveredFromThought) {
+                    // [v0.5.3] 사고 채널은 결과물일 때만 승격한다(계획문 승격 금지).
+                    if (looksLikeDeliverableBody(recoveredFromThought)) {
                       emitText(recoveredFromThought);
+                    } else {
+                      reasoningOnlyTurn = true;
                     }
                   }
                 }
@@ -16314,6 +17005,12 @@
                   //   finish_reason=length면 토큰 소진, stop+짧음이면 지시 과부하/빈 완료 쪽이다.
                   shortResponse: _respChars > 0 && _respChars < 800 && resolvedTurnStop === "stop",
                   responseHasReasoning: turnThinkItems.length > 0,
+                  // [v0.5.3] 본문 0자 + 사고만 존재 = 모델이 사고만 하고 끝낸 턴.
+                  //   reasoningChars를 함께 남겨 프롬프트 과부하인지 모델 한도인지 구분한다.
+                  ...(reasoningOnlyTurn ? {
+                    reasoningOnly: true,
+                    reasoningChars: String(turnThoughtText || "").length
+                  } : {}),
                   ...(turnMeasured
                     ? { usage: { in: turnUsage.inputTokens, out: turnUsage.outputTokens } }
                     : {})
@@ -16472,6 +17169,8 @@
               breakInfo: cachePlan.breakInfo,
               repairInfo: cachePlan.repairInfo || null,
               sinceLastMs: Number.isFinite(cachePlan.sinceLastMs) ? cachePlan.sinceLastMs : null,
+              prefixKeptRatio: Number.isFinite(cachePlan.prefixKeptRatio) ? Number(cachePlan.prefixKeptRatio.toFixed(4)) : null,
+              reusableShare: Number.isFinite(cachePlan.reusableShare) ? Number(cachePlan.reusableShare.toFixed(4)) : null,
               receipt
             });
 
@@ -18624,10 +19323,10 @@
     gemini: [
       { id: "gemini-4-carbon", name: "Gemini 4 Carbon", owner: "Google", badge: "최상위 추론·세계관", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingLevel: "high", reasoningTag: "Thoughts" } },
       { id: "gemini-4-neon", name: "Gemini 4 Neon", owner: "Google", badge: "고속·장기 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.95, topP: 0.95, topK: 64, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingLevel: "medium", reasoningTag: "Thoughts" } },
-      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", owner: "Google", badge: "초장문 출력·주력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.05, frequencyPenalty: 0, maxTokens: 32768, thinkingLevel: "low", reasoningTag: "Thoughts" } },
-      { id: "gemini-4-argon", name: "Gemini 4 Argon", owner: "Google", badge: "가성비 프론티어 추론", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.1, frequencyPenalty: 0.05, maxTokens: 8192, thinkingLevel: "low", reasoningTag: "Thoughts" } },
-      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", owner: "Google", badge: "고속·PDF 첨부 옵션", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0.05, frequencyPenalty: 0, maxTokens: 16384, thinkingLevel: "low", reasoningTag: "Thoughts" } },
-      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", owner: "Google", badge: "초고속·최저가", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.88, topP: 0.93, topK: 40, presencePenalty: 0.15, frequencyPenalty: 0.05, maxTokens: 8192, thinkingLevel: "minimal", reasoningTag: "Thoughts" } }
+      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", owner: "Google", badge: "초장문 출력·주력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 32768, thinkingLevel: "low", reasoningTag: "Thoughts" } },
+      { id: "gemini-4-argon", name: "Gemini 4 Argon", owner: "Google", badge: "가성비 프론티어 추론", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 8192, thinkingLevel: "low", reasoningTag: "Thoughts" } },
+      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", owner: "Google", badge: "고속·경량", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 16384, thinkingLevel: "low", reasoningTag: "Thoughts" } },
+      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", owner: "Google", badge: "초고속·최저가", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.88, topP: 0.93, topK: 40, presencePenalty: 0, frequencyPenalty: 0, maxTokens: 8192, thinkingLevel: "minimal", reasoningTag: "Thoughts" } }
     ],
     openrouter: [
       { id: "anthropic/claude-opus-5.5", name: "Claude Opus 5.5 (OR)", owner: "OpenRouter", badge: "플래그십 서사", context: "1M", format: "openai", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "hasImageInput"), params: { temperature: 0.95, topP: 0.95, minP: 0.0, maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
@@ -18662,7 +19361,7 @@
     vertex: [
       { id: "gemini-4-carbon", name: "Vertex Gemini 4 Carbon", owner: "Google Vertex AI", badge: "엔터프라이즈 최강", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingLevel: "high", reasoningTag: "Thoughts" } },
       { id: "gemini-4-neon", name: "Vertex Gemini 4 Neon", owner: "Google Vertex AI", badge: "고속 에이전트", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingLevel: "medium", reasoningTag: "Thoughts" } },
-      { id: "gemini-3.8-flash", name: "Vertex Gemini 3.8 Flash", owner: "Google Vertex AI", badge: "고속·PDF 첨부 옵션", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 16384, thinkingLevel: "low", reasoningTag: "Thoughts" } },
+      { id: "gemini-3.8-flash", name: "Vertex Gemini 3.8 Flash", owner: "Google Vertex AI", badge: "고속·경량", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 16384, thinkingLevel: "low", reasoningTag: "Thoughts" } },
       { id: "claude-opus-5-5", name: "Vertex Claude Opus 5.5", owner: "Google Vertex AI", badge: "엔터프라이즈 플래그십", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "mustStartWithUser", "hasImageInput"), params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
       { id: "claude-sonnet-5-5", name: "Vertex Claude Sonnet 5.5", owner: "Google Vertex AI", badge: "엔터프라이즈 롤플", context: "1M", format: "anthropic", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "mustStartWithUser", "hasImageInput"), params: { maxTokens: 16384, thinkingBudget: 8192, reasoningTag: "Thoughts" } },
       { id: "deepseek-ai/deepseek-v3.2-maas", name: "Vertex DeepSeek V3.2 (MaaS)", owner: "Google Vertex AI", badge: "Model Garden · OpenAI 호환", context: "128K", format: "openai", flagCardId: "director-whisper", flags: flagSet("hasFullSystemPrompt", "hasStreaming", "hasImageInput"), params: { temperature: 0.85, topP: 0.95, minP: 0.05, maxTokens: 16384 } }
@@ -18677,7 +19376,7 @@
       { id: "gemini-4-carbon", name: "Gemini 4 Carbon Express", owner: "Vertex AI Express", badge: "최상위·API키 직결", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingLevel: "high", reasoningTag: "Thoughts" } },
       { id: "gemini-4-neon", name: "Gemini 4 Neon Express", owner: "Vertex AI Express", badge: "고속 프론티어", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.95, topP: 0.95, topK: 64, maxTokens: 16384, thinkingLevel: "medium", reasoningTag: "Thoughts" } },
       { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen Express", owner: "Vertex AI Express", badge: "초장문 출력", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 32768, thinkingLevel: "low", reasoningTag: "Thoughts" } },
-      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash Express", owner: "Vertex AI Express", badge: "고속·PDF 첨부 옵션", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 16384, thinkingLevel: "low", reasoningTag: "Thoughts" } },
+      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash Express", owner: "Vertex AI Express", badge: "고속·경량", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.9, topP: 0.95, topK: 40, maxTokens: 16384, thinkingLevel: "low", reasoningTag: "Thoughts" } },
       { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite Express", owner: "Vertex AI Express", badge: "초고속 응답", context: "1M", format: "gemini", flagCardId: "first-script-cache", flags: flagSet("hasFirstSystemPrompt", "hasCache", "hasStreaming", "requiresAlternateRole", "hasImageInput"), params: { temperature: 0.88, topP: 0.93, topK: 40, maxTokens: 8192, thinkingLevel: "minimal", reasoningTag: "Thoughts" } }
     ],
     novelai: [
@@ -19543,6 +20242,8 @@
         if (isBroken) {
           acc.breaks += 1;
           acc.brokenTok += turnInTok;
+          const kept = Number(lg.prefixKeptRatio);
+          if (lg.prefixKeptRatio !== null && Number.isFinite(kept)) acc.keptTok += turnInTok * Math.max(0, Math.min(1, kept));
         } else if (isCold) {
           acc.colds += 1;
         } else if (isSingleBlock) {
@@ -19550,17 +20251,18 @@
         } else {
           acc.intacts += 1;
           acc.intactTok += turnInTok;
+          acc.keptTok += turnInTok;
         }
         return acc;
       },
-      { count: 0, inTok: 0, cachedTok: 0, outTok: 0, baseUsd: 0, actualUsd: 0, savedUsd: 0, breaks: 0, intacts: 0, colds: 0, singles: 0, intactTok: 0, brokenTok: 0, repaired: 0 }
+      { count: 0, inTok: 0, cachedTok: 0, outTok: 0, baseUsd: 0, actualUsd: 0, savedUsd: 0, breaks: 0, intacts: 0, colds: 0, singles: 0, intactTok: 0, brokenTok: 0, keptTok: 0, repaired: 0 }
     );
     const avgHitPct = detSummary.inTok > 0 ? ((detSummary.cachedTok / detSummary.inTok) * 100).toFixed(1) : "0.0";
     const totalSavedPct = detSummary.baseUsd > 0 ? ((detSummary.savedUsd / detSummary.baseUsd) * 100).toFixed(1) : "0.0";
     const comparableTotal = detSummary.intacts + detSummary.breaks;
     const comparableTok = detSummary.intactTok + detSummary.brokenTok;
     const avgRetentionText = comparableTotal > 0
-      ? `${((comparableTok > 0 ? detSummary.intactTok / comparableTok : detSummary.intacts / comparableTotal) * 100).toFixed(1)}%`
+      ? `${((comparableTok > 0 ? Math.min(detSummary.keptTok, comparableTok) / comparableTok : detSummary.intacts / comparableTotal) * 100).toFixed(1)}%`
       : "—";
 
     const modelOverviewHtml = modelGroups.length === 0
@@ -19579,7 +20281,7 @@
                   : "bad";
             const retentionWidth = hasRetention ? Math.max(0, Math.min(100, g.retentionRatePct)) : 0;
             const retentionSub = hasRetention
-              ? `유지 ${g.intactCount} / 비교 ${g.comparableTurns}턴 (턴 ${g.turnRetentionRatePct !== null ? `${g.turnRetentionRatePct.toFixed(1)}%` : "—"})${g.repairedCount > 0 ? ` · 자동보정 ${g.repairedCount}` : ""}${g.brokenCount > 0 ? ` · 깨짐 ${g.brokenCount}` : ""}${g.coldCount > 0 ? ` · 첫적재 ${g.coldCount}` : ""}${g.singleBlockCount > 0 ? ` · 단일블록 ${g.singleBlockCount} 제외` : ""}`
+              ? `유지 ${g.intactCount} / 비교 ${g.comparableTurns}턴 (턴 ${g.turnRetentionRatePct !== null ? `${g.turnRetentionRatePct.toFixed(1)}%` : "—"})${g.reusableSharePct !== null && g.reusableSharePct !== undefined ? ` · 캐시 가능 분량 ${g.reusableSharePct.toFixed(0)}%` : ""}${g.repairedCount > 0 ? ` · 자동보정 ${g.repairedCount}` : ""}${g.brokenCount > 0 ? ` · 깨짐 ${g.brokenCount}` : ""}${g.coldCount > 0 ? ` · 첫적재 ${g.coldCount}` : ""}${g.singleBlockCount > 0 ? ` · 단일블록 ${g.singleBlockCount} 제외` : ""}`
               : g.coldCount > 0 || g.singleBlockCount > 0
                 ? `첫 적재 ${g.coldCount}건${g.singleBlockCount > 0 ? ` · 단일블록 ${g.singleBlockCount}건` : ""} · 다음 턴부터 측정`
                 : "영수증 기록 없음";
@@ -19597,7 +20299,14 @@
             const memBucket = getCacheRepairMemoryBucket(appState.cacheRepairMemory, "", g.modelId || g.modelKey);
             const memDynCnt = memBucket?.dynamicRules?.length || 0;
             const memShiftCnt = memBucket?.shiftRules?.length || 0;
-            const memTotalCnt = memDynCnt + memShiftCnt;
+            const memMarkerList = [
+              ...(Array.isArray(memBucket?.markerRules) ? memBucket.markerRules.map((r) => String(r?.token || "")).filter(isVolatileMarkerToken) : []),
+              ...(Array.isArray(appState.entries) ? appState.entries : [])
+                .filter((ent) => ent && (ent.modelId === g.modelId || ent.modelId === g.modelKey || g.profileNames.includes(ent.displayName)))
+                .flatMap((ent) => getVolatileMarkerTokens(appState.cacheRepairMemory, ent.id))
+            ];
+            const memMarkerCnt = [...new Set(memMarkerList)].length;
+            const memTotalCnt = memDynCnt + memShiftCnt + memMarkerCnt;
             const matchingEntries = (Array.isArray(appState.entries) ? appState.entries : []).filter(
               (ent) => ent && (ent.modelId === g.modelId || ent.modelId === g.modelKey || g.profileNames.includes(ent.displayName))
             );
@@ -19612,7 +20321,7 @@
               : "";
             const memSummaryHtml = memTotalCnt > 0
               ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--maru-ok-ink);background:var(--maru-ok-soft);border:1px solid var(--maru-ok-line);border-radius:8px;padding:6px 9px;">
-                  <span>🧠 영구 보정 기억 ${memTotalCnt}개 (동적 ${memDynCnt} · 밀림 ${memShiftCnt}) · 재접속/업데이트 후에도 유지</span>
+                  <span>🧠 영구 보정 기억 ${memTotalCnt}개 (동적 ${memDynCnt} · 밀림 ${memShiftCnt} · 표식 ${memMarkerCnt}${memMarkerCnt > 0 ? `: ${escapeHtml([...new Set(memMarkerList)].join(", "))}` : ""}) · 재접속/업데이트 후에도 유지</span>
                   <button type="button" class="maru-btn-soft maru-mini-btn" data-clear-model-repair-mem="${escapeHtml(g.modelId || g.modelKey)}">기억 초기화</button>
                 </div>`
               : "";
@@ -20595,7 +21304,7 @@
         activeDraft.format === "gemini" ||
         draftNormPlat === "gemini" ||
         draftNormPlat === "gemini-express";
-      const pdfEligible = isGemini38FlashPdfEligible(activeDraft);
+      const pdfEligible = Boolean(pdfTransportForEntry(activeDraft));
 
       const modalConnectHtml = `
             <div class="maru-box" role="tabpanel" aria-label="연결 및 모델 설정">
@@ -20730,8 +21439,27 @@
                 <div style="font-size:12px;font-weight:800;color:var(--maru-ink);margin-bottom:7px;">Gemini 전용 옵션</div>
                 <div style="display:flex;gap:12px;flex-wrap:wrap;">
                   <label class="maru-check-row"><input type="checkbox" id="maru-gemini-scache" ${pc.geminiServerCache ? "checked" : ""} /><span>Gemini 서버 책갈피(cachedContents) 자동 손익 관리</span></label>
-                  <label id="maru-enable-pdf-label" class="maru-check-row" style="cursor:${pdfEligible ? "pointer" : "not-allowed"};opacity:${pdfEligible ? "1" : "0.55"};" title="Gemini 3.8 Flash (Direct·Vertex·Express) 모델에서만 활성화됩니다."><input type="checkbox" id="maru-enable-pdf" ${pc.enablePdfInput === true ? "checked" : ""} ${pdfEligible ? "" : "disabled"} /><span>PDF 첨부 전송 허용 (Gemini 3.8 Flash 한정)</span></label>
                 </div>
+              </div>` : ""}
+
+              ${(isGeminiDraft || pdfEligible) ? `
+              <div class="maru-box" style="margin-top:10px;">
+                <div style="font-size:12px;font-weight:800;color:var(--maru-ink);margin-bottom:7px;">PDF · 문서 입력</div>
+                <label id="maru-enable-pdf-label" class="maru-check-row" style="cursor:${pdfEligible ? "pointer" : "not-allowed"};opacity:${pdfEligible ? "1" : "0.55"};" title="문서 입력을 지원하는 모델(Gemini·Claude·GPT 등)에서 활성화됩니다. Gemini 이미지·음성·실시간 생성 모델은 제외됩니다."><input type="checkbox" id="maru-enable-pdf" ${pc.enablePdfInput === true ? "checked" : ""} ${pdfEligible ? "" : "disabled"} /><span>PDF 첨부 전송 허용</span></label>
+                <div class="maru-grid-2" style="align-items:end;margin-top:8px;">
+                  <div>
+                    <label class="maru-field-label" for="maru-pdf-resolution">PDF·이미지 해상도 (Gemini 2.x 전용)</label>
+                    <select class="maru-select" id="maru-pdf-resolution" ${pdfEligible ? "" : "disabled"}>
+                      ${[["auto", "자동 (모델 기본값)"], ["low", "낮음 · 266 토큰/쪽"], ["medium", "중간 · 532 토큰/쪽"], ["high", "높음 · 1092 토큰/쪽"]]
+                        .map(([v, label]) => `<option value="${v}" ${String(pc.documentMediaResolution || "auto") === v ? "selected" : ""}>${label}</option>`).join("")}
+                    </select>
+                  </div>
+                  <label class="maru-check-row" style="min-height:36px;cursor:${pdfEligible ? "pointer" : "not-allowed"};opacity:${pdfEligible ? "1" : "0.55"};" title="대화 전체를 PDF로 렌더해 문서 한 장으로 보냅니다(유미의 텍스트 변환 대응). 매 턴 PDF가 새로 만들어져 접두 캐시는 사실상 동작하지 않습니다.">
+                    <input type="checkbox" id="maru-text-to-pdf" ${pc.textToPdfMode === "pdf" ? "checked" : ""} ${pdfEligible ? "" : "disabled"} />
+                    <span>대화 전체를 PDF로 변환해 보내기 (실험적)</span>
+                  </label>
+                </div>
+                <div class="maru-hint" style="margin-top:6px;">PDF는 글자·페이지 단위로 과금되는 모델이 있어 토큰 사용량이 크게 늘 수 있습니다(예: Gemini 4 Argon). 해상도는 Gemini 3.x·4.x에서 무시되고 2.x에만 적용됩니다.</div>
               </div>` : ""}
 
               <div class="maru-box" style="margin-top:10px;margin-bottom:0;background:${isSpecialModelEntry(activeDraft) ? "var(--maru-info-soft)" : "var(--maru-wash)"};border:1px solid ${isSpecialModelEntry(activeDraft) ? "var(--maru-info)" : "var(--maru-line)"};">
@@ -21070,7 +21798,7 @@
               <label><input type="checkbox" id="maru-hud-toggle" ${appState.liveHudEnabled ? "checked" : ""} /><span>요청 시 실시간 대시보드</span></label>
               <label><input type="checkbox" id="maru-hud-pin-toggle" ${appState.liveHudPinEnabled ? "checked" : ""} /><span>대시보드 항상 켜두기</span></label>
               <label><input type="checkbox" id="maru-proxy-fallback" ${appState.useRisuProxyFallback ? "checked" : ""} /><span>iOS · Safari 호환 경로</span></label>
-              <label><input type="checkbox" id="maru-recover-unclosed-think" ${appState.recoverUnclosedThinkBlock !== false ? "checked" : ""} /><span>추론(&lt;think&gt;) 갇힘 본문 복구</span></label>
+              <label><input type="checkbox" id="maru-recover-unclosed-think" ${appState.recoverUnclosedThinkBlock !== false ? "checked" : ""} /><span>추론(&lt;think&gt;) 갇힘 본문 복구 — sceneheader 등 실제 본문이 갇힌 경우만 승격</span></label>
             </div>
                   `
                   : activeTopTab === "integrations"
@@ -21085,20 +21813,13 @@
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                 <label class="maru-check-row" style="font-size:13px;font-weight:800;color:var(--maru-ink);">
                   <input type="checkbox" id="maru-libra-bridge-enabled" ${appState.libraBridge?.enabled !== false ? "checked" : ""} />
-                  <span>LIBRA 요청 자동 감지 &amp; 전용 라우팅 (공식 IPC 연동)</span>
+                  <span>LIBRA 보조 요청 자동 감지 (플레인 처리 · 공식 IPC 연동)</span>
                 </label>
                 <span class="maru-badge" style="background:${libraBridgeState.linked ? "var(--maru-ok-soft)" : "var(--maru-soft-2)"};color:${libraBridgeState.linked ? "var(--maru-ok-ink)" : "var(--maru-muted)"};">
                   ${libraBridgeState.linked ? `연동됨${libraBridgeState.coreVersion ? ` · v${escapeHtml(libraBridgeState.coreVersion)}` : ""}${libraBridgeState.detectedCount ? ` · 감지 ${libraBridgeState.detectedCount}건` : ""}` : "LIBRA 대기 중"}
                 </span>
               </div>
-              <div class="maru-hint">LIBRA가 보낸 보조 요청만 식별해 지정한 LTM 전용 프로필(<code>stream: false</code> · 저온도 · 도구/추론 해제)로 자동 전달합니다. 일반 RP 채팅에는 영향이 없습니다.</div>
-              <div style="margin-top:8px;">
-                <label class="maru-field-label" for="maru-libra-bridge-target">LTM 전용 라우팅 대상 모델</label>
-                <select class="maru-select" id="maru-libra-bridge-target">
-                  <option value="">자동 선택 (등록된 LTM 전용 모델 우선)</option>
-                  ${appState.entries.filter((x) => x && x.enabled !== false).map((x) => `<option value="${escapeHtml(x.id)}" ${appState.libraBridge?.targetEntryId === x.id ? "selected" : ""}>${escapeHtml(x.displayName)}${isLibraModelEntry(x) ? " ★" : ""}</option>`).join("")}
-                </select>
-              </div>
+              <div class="maru-hint">LIBRA의 번역·기억 같은 보조 요청을 식별해, 그 요청에만 전역 탈옥·프롬프트 포장·도구를 끄고 <code>stream: false</code>로 보냅니다. <b>어느 모델로 보낼지는 바꾸지 않으며</b>, RisuAI의 모델 선택(요청 모드별 모델 포함)을 그대로 따릅니다.</div>
             </div>
 
             ${MaruCompatModule.renderMainSectionsHtml()}
@@ -21510,6 +22231,10 @@
     if (val("#maru-relay-secondary") !== undefined) pc.relaySecondaryTargetId = val("#maru-relay-secondary");
     if (chk("#maru-gemini-scache") !== undefined) pc.geminiServerCache = chk("#maru-gemini-scache");
     if (chk("#maru-enable-pdf") !== undefined) pc.enablePdfInput = chk("#maru-enable-pdf");
+    if (val("#maru-pdf-resolution") !== undefined && PDF_MEDIA_RESOLUTIONS.includes(val("#maru-pdf-resolution"))) {
+      pc.documentMediaResolution = val("#maru-pdf-resolution");
+    }
+    if (chk("#maru-text-to-pdf") !== undefined) pc.textToPdfMode = chk("#maru-text-to-pdf") ? "pdf" : "off";
     if (chk("#maru-builtin-tools") !== undefined) pc.enableBuiltinTools = chk("#maru-builtin-tools");
     if (chk("#maru-mcp-tools") !== undefined) pc.enableMcpTools = chk("#maru-mcp-tools");
     if (chk("#maru-web-search") !== undefined) pc.enableWebSearch = chk("#maru-web-search");
@@ -21612,13 +22337,6 @@
       };
       await saveStateOnly();
       renderUi();
-    });
-    root.querySelector("#maru-libra-bridge-target")?.addEventListener("change", async (e) => {
-      appState.libraBridge = {
-        ...(appState.libraBridge || {}),
-        targetEntryId: String(e.currentTarget.value || "")
-      };
-      await saveStateOnly();
     });
     MaruCompatModule.bindMainEvents(root);
 
@@ -22457,10 +23175,14 @@
       const pdfChk = root.querySelector("#maru-enable-pdf");
       const pdfLbl = root.querySelector("#maru-enable-pdf-label");
       if (pdfChk && pdfLbl) {
-        const eligible = isGemini38FlashPdfEligible(activeDraft);
+        const eligible = Boolean(pdfTransportForEntry(activeDraft));
         pdfChk.disabled = !eligible;
         pdfLbl.style.cursor = eligible ? "pointer" : "not-allowed";
         pdfLbl.style.opacity = eligible ? "1" : "0.55";
+        const resSel = root.querySelector("#maru-pdf-resolution");
+        const convChk = root.querySelector("#maru-text-to-pdf");
+        if (resSel) resSel.disabled = !eligible;
+        if (convChk) convChk.disabled = !eligible;
       }
     });
     modalEl?.addEventListener("change", () => { if (activeDraft) syncDraftInputs(root); });
@@ -23047,7 +23769,6 @@
         });
         commitSharedPlatformCredentials(libraEntry);
         appState.entries.push(libraEntry);
-        autoLinkLibraTargetIfEmpty(libraEntry);
         activeDraft = null;
         await saveStateAndRegister();
         renderUi();
@@ -23149,7 +23870,6 @@
         const idx = appState.entries.findIndex((x) => x.id === cleanEntry.id);
         if (idx >= 0) appState.entries[idx] = cleanEntry;
         else appState.entries.push(cleanEntry);
-        if (isLibraModelEntry(cleanEntry)) autoLinkLibraTargetIfEmpty(cleanEntry);
 
         activeDraft = null;
         await saveStateAndRegister();
