@@ -69,6 +69,8 @@ const NAMES = [
   "lookupModelPricing", "computeDiscountReceipt", "formatUsd", "sessionLineagePool", "DYNAMIC_VALUE_RE", "CACHE_REPAIR_NOTE_HEADER", "stripCacheRepairNote", "fastHash",
   "SERVICE_TIER_META", "getServiceTierCapabilities", "getServiceTierOptionLabel", "normalizeServiceTierForPlatform", "normalizeReportedServiceTier", "getServiceTierPricingMultiplier", "applyServiceTierToRequest",
   "diagnoseBreakCause", "isLibraContextMessage", "expectedReusableBlockCount", "pickStableTailBreakpoint", "sumBlockChars", "computeCacheBreakpoints", "extendCachePlanForToolLoop", "fmtTok",
+  // [v0.5.4] 변동 상태 줄 꼬리 고정 — 시스템 '가운데'의 판정 줄이 매 턴 접두 캐시를 끊는 문제
+  "isVolatileStateLine", "makeStateLineSignature", "appendStateLinesToLastUser", "planVolatileStateTailRepair",
   "providerLabelOwners", "pickProviderLabel", "createRegisteredEntryHandler",
   "LLM_FLAGS", "flagSet", "PROVIDER_DEFAULTS", "MODEL_FAMILY_RE", "localMcpUrl", "UI_TIMING", "canUseAssistantPrefill", "getProviderCapabilities", "computeEffectiveFlags", "getRecommendedFlagsForEntry", "getRisuParametersForEntry",
   "registerAllProviders",
@@ -360,6 +362,9 @@ test("rate-limit 헤더 백오프", () => {
   assert.equal(A.collectGoogleRetryDelay(null), null, "null json");
   assert.equal(A.collectGoogleRetryDelay({}), null, "빈 json");
 
+  assert.equal(A.parseDelayMs({"Retry-After-Ms": "2300"}, null, 500, true), 2300);
+  assert.equal(A.parseDelayMs({"Retry-After": "3"}, null, 500, true), 3000);
+  assert.ok(Math.abs(A.parseDelayMsHeader(String(Date.now() + 9000)) - 9000) < 1000);
   // parseDelayMs: followHeaders=false면 minDelayMs만
   const fakeHeaders = { get: (n) => n === "retry-after" ? "120" : null };
   assert.equal(A.parseDelayMs(fakeHeaders, null, 1000, false), 1000, "followHeaders=false -> minDelayMs");
@@ -507,6 +512,8 @@ test("다중 모델 캐스케이드 정규화", () => {
   const norm = A.normalizeModelCascade([
     { modelId: "gpt-4", endpoint: "https://api.openai.com", label: "GPT-4" },
     { modelId: "gpt-4-turbo" },
+    { modelId: " gpt-4-turbo " },
+    { modelId: "   " },
     null,
     "string",
     { modelId: "" },
@@ -685,6 +692,38 @@ test("createProviderHandler: rate-limit 헤더 백오프 및 모델 캐스케이
   const resB = await ctx.__createProviderHandler("e-cascade")({ prompt_chat: [{ role: "user", content: "hello" }] });
   assert.equal(await readResultText(resB), "ok-from-cascade", "캐스케이드 성공 응답이 스트림으로 정상 반환되어야 함");
   assert.deepEqual(seenModels, ["primary-model", "cascade-model"]);
+
+  const attempts = [];
+  let receipt;
+  ctx.finishLiveDashboard = (data) => { receipt = data; };
+  ctx.pickRotatedKeys = () => ["expired", "valid"];
+  ctx.appState.entries[0].modelCascade.unshift({ modelId: "primary-model" });
+  execImpl = async ({ entry, activeKey }) => {
+    attempts.push([entry.modelId, activeKey]);
+    if (entry.modelId === "primary-model") {
+      return { res: { ok: false, status: activeKey === "expired" ? 401 : 503 } };
+    }
+    const chunks = [
+      'data: {"choices":[{"delta":{"content":"성공"}}]}\r\n',
+      'data: {"usage":{"prompt_tokens":12,"completion_tokens":3,"cost":0.04}}\n',
+      'data: [DONE]\n',
+      'data: {"choices":[{"delta":{"content":"종료 후 데이터"}}]}\n'
+    ];
+    const bytes = new TextEncoder().encode(chunks.join(""));
+    const body = new ReadableStream({
+      start(controller) {
+        for (const b of bytes) controller.enqueue(Uint8Array.of(b));
+        controller.close();
+      }
+    });
+    return { res: { ok: true, status: 200, body }, effFormat: "openai" };
+  };
+  const rotated = await ctx.__createProviderHandler("e-cascade")({ prompt_chat: [{ role: "user", content: "hi" }] });
+  assert.equal(await readResultText(rotated), "성공");
+  assert.deepEqual(attempts, [["primary-model", "expired"], ["primary-model", "valid"], ["cascade-model", "valid"]]);
+  assert.equal(receipt.inputTokens, 12);
+  assert.equal(receipt.outputTokens, 3);
+  assert.equal(receipt.reportedCostUsd, 0.04);
   assert.equal(hudUpdates.some((u) => u && u.modelId === "cascade-model"), true, "라이브 HUD에도 캐스케이드 모델 ID 반영");
 });
 
@@ -3972,6 +4011,13 @@ test("Gemini 서버 캐시: 사다리 경계 재사용 · 키별 범위 분리 �
   assert.equal(branch.createdNew, true);
   assert.equal(calls.filter((c) => c.method === "DELETE").length, 1);
   assert.equal((await prep(mk(5))).cacheName, "cachedContents/c2", "원래 방 캐시는 그대로 재사용");
+
+  const media = mk(2);
+  const part = { inlineData: { mimeType: "image/png", data: "A".repeat(5000) } };
+  media[0].parts.push(part);
+  const original = await prep(media);
+  part.inlineData.data = "A".repeat(2500) + "B" + "A".repeat(2499);
+  assert.notEqual((await prep(media)).cacheName, original.cacheName);
 
   // 5) 생성이 실패하면 잠시 기억해서 같은 앞부분으로 매 턴 다시 시도하지 않는다
   failCreate = true;
@@ -9296,6 +9342,16 @@ test("v0.5.2 바뀌는 표식(예: ◈CG) 판별·추출·제거와 영구 기�
   assert.equal(A.isVolatileMarkerToken("[CG]"), false);
   assert.equal(A.isVolatileMarkerToken("◈ABCDEFGHIJKLMNOPQ"), false);
 
+  assert.equal(A.isVolatileMarkerToken("x=1"), false);
+  const preserved = A.stripVolatileMarkers([
+    { role: "assistant", content: "◈CG2" },
+    { role: "assistant", content: "◈CG" },
+    { role: "user", content: "다음" }
+  ], ["◈CG"]);
+  assert.equal(preserved.stripped, 0);
+  assert.equal(preserved.messages[0].content, "◈CG2");
+  assert.equal(preserved.messages[1].content, "◈CG");
+
   // diff 추출
   const d1 = A.findVolatileMarkerDiff("대사 본문입니다.\n◈CG", "대사 본문입니다.");
   assert.deepEqual({ ...d1 }, { token: "◈CG", removed: true });
@@ -9392,6 +9448,81 @@ test("v0.5.2 캐시 자동 보정: 바뀌는 표식 자동 학습 후 다음 턴
   assert.equal(t4.cachePlan.repairInfo, null, "자동 접두 캐시 공급자에서는 브레이크포인트 재정렬을 보고하지 않음");
 });
 
+test("v0.5.4 변동 상태 줄: 시스템 가운데 판정 줄은 지난 턴 값으로 고정하고 이번 값만 꼬리로", () => {
+  const { A } = load(CACHE_V052_EXTRA);
+  const sysAt = (open, sympathy) => [
+    "너는 마루다.",
+    "- 규칙: 항상 존댓말을 쓴다.",
+    "- 금지: 메타 발언.",
+    `- 장르/페이즈: 통합 장면 / 도입 (목표=0, 주도=54, 위험=10, 열기=${open}, 교감=${sympathy}, 체력=100, 주목도=51)`,
+    "- 출력: 3인칭 현재형."
+  ].join("\n");
+
+  // 판별: 괄호 안 key=value 3개 이상 또는 탐정이 아는 판정 라벨만. 규칙·일반 불릿은 제외.
+  assert.equal(A.isVolatileStateLine("- 장르/페이즈: 통합 장면 / 도입 (목표=0, 주도=54, 위험=10, 열기=2, 교감=47, 체력=100, 주목도=51)"), true);
+  assert.equal(A.isVolatileStateLine("  - 확정 반응 스탠스: 냉담"), true);
+  assert.equal(A.isVolatileStateLine("- 규칙: 항상 존댓말을 쓴다."), false);
+  assert.equal(A.isVolatileStateLine("- 출력: 3인칭 현재형."), false);
+  assert.equal(A.isVolatileStateLine("- 상태: (힘=10, 민첩=12)"), false, "key=value 2개짜리 목록은 상태 줄이 아님");
+  assert.equal(A.isVolatileStateLine("1. 장르/페이즈: (열기=2, 교감=47, 체력=100)"), false, "번호 목록은 대상 아님");
+
+  const msg1 = [
+    { role: "user", content: "u1" },
+    { role: "assistant", content: "a1" },
+    { role: "user", content: "u2" }
+  ];
+  const t1 = A.resolveCachePlanWithAutoRepair("state-line", { systemText: sysAt(2, 47), messages: msg1 }, "advisor", { enabled: true });
+  assert.equal(t1.cachePlan.cacheStatus, "cold");
+  assert.equal(t1.norm.systemText, sysAt(2, 47), "첫 턴은 손대지 않음");
+  assert.equal(t1.cachePlan.repairInfo, null);
+
+  // 상태 값만 바뀐 턴 — 고정하지 않으면 시스템 59% 지점에서 접두가 끊긴다.
+  const t2 = A.resolveCachePlanWithAutoRepair("state-line", {
+    systemText: sysAt(4, 54),
+    messages: [...msg1, { role: "assistant", content: "a2" }, { role: "user", content: "u3" }]
+  }, "advisor", { enabled: true });
+
+  assert.equal(t2.cachePlan.repairInfo?.strategy, "volatile_state_line_tail");
+  assert.equal(t2.cachePlan.repairInfo?.repaired, true);
+  assert.equal(t2.cachePlan.repairInfo?.movedLineCount, 1);
+  assert.equal(t2.norm.systemText, sysAt(2, 47), "상태 줄만 지난 턴 값으로 고정, 규칙·본문은 그대로");
+  const last = t2.norm.messages[t2.norm.messages.length - 1];
+  assert.ok(last.content.startsWith("u3"), "유저 말 본문 보존");
+  assert.ok(last.content.includes("[최신 동적 정보 (캐시 자동 보정)]"), "꼬리 표식");
+  assert.ok(last.content.includes("열기=4") && last.content.includes("교감=54"), "이번 턴 값은 꼬리로 전달");
+  assert.equal(t2.cachePlan.cacheStatus, "intact", "전환 턴부터 접두가 유지됨");
+  assert.ok(t2.cachePlan.matchedPrefixCount >= 1);
+
+  // 시스템이 지난 턴에 보낸 것과 같으면 개입하지 않는다.
+  const t3 = A.resolveCachePlanWithAutoRepair("state-line", {
+    systemText: sysAt(2, 47),
+    messages: [...t2.norm.messages, { role: "assistant", content: "a3" }, { role: "user", content: "u4" }]
+  }, "advisor", { enabled: true });
+  assert.notEqual(t3.cachePlan.repairInfo?.strategy, "volatile_state_line_tail", "바뀐 값이 없으면 개입하지 않음");
+  assert.ok(!t3.norm.messages[t3.norm.messages.length - 1].content.includes("최신 동적 정보"), "꼬리 중복 없음");
+
+  // 일반 불릿·2개짜리 목록은 상태 줄로 오인하지 않는다.
+  const staticSys = (note) => ["S", "- 상태: (힘=10, 민첩=12)", "- 각주: " + note].join("\n");
+  A.resolveCachePlanWithAutoRepair("state-static", { systemText: staticSys("a"), messages: msg1 }, "advisor", { enabled: true });
+  const s2 = A.resolveCachePlanWithAutoRepair("state-static", {
+    systemText: staticSys("b"),
+    messages: [...msg1, { role: "assistant", content: "a2" }, { role: "user", content: "u3" }]
+  }, "advisor", { enabled: true });
+  assert.notEqual(s2.cachePlan.repairInfo?.strategy, "volatile_state_line_tail");
+  assert.ok(s2.norm.systemText.includes("각주: b"), "일반 불릿은 고정하지 않음");
+
+  // 자동 보정이 꺼져 있으면 본문은 그대로 두고 제안만 만든다.
+  A.resolveCachePlanWithAutoRepair("state-line-off", { systemText: sysAt(2, 47), messages: msg1 }, "advisor", { enabled: false });
+  const off = A.resolveCachePlanWithAutoRepair("state-line-off", {
+    systemText: sysAt(4, 54),
+    messages: [...msg1, { role: "assistant", content: "a2" }, { role: "user", content: "u3" }]
+  }, "advisor", { enabled: false });
+  assert.equal(off.norm.systemText, sysAt(4, 54), "보정 꺼짐 — 본문 불변");
+  assert.equal(off.cachePlan.repairInfo, null);
+  assert.equal(off.cachePlan.repairSuggestion?.strategy, "volatile_state_line_tail");
+  assert.equal(off.cachePlan.repairSuggestion?.repairable, true);
+});
+
 test("v0.5.2 분량 기준 유지율(prefixKeptRatio)과 캐시 가능 분량(reusableShare) 집계 및 진단 내보내기", () => {
   const { A } = load(CACHE_V052_EXTRA);
   const sys = "S".repeat(800);
@@ -9432,4 +9563,98 @@ test("v0.5.2 분량 기준 유지율(prefixKeptRatio)과 캐시 가능 분량(re
   assert.equal(exp.summary.cacheableSharePct, 85.0);
   assert.equal(exp.cacheBreaks[0].keptPct, 90.0);
   assert.deepEqual(Array.from(exp.learnedRepairRules.markerRules, (r) => ({ ...r })), [{ token: "◈CG", hitCount: 1 }]);
+});
+
+test("릴레이 미리보기는 대체 모델과 단독 2차 대상의 실제 순서를 표시한다", () => {
+  const ctx = { appState: { entries: [{ id: "b", displayName: "B" }] } };
+  vm.runInNewContext(grab("buildRelayFlowSummary"), ctx);
+  const draft = { id: "a", modelId: "A", modelCascade: [{ modelId: "C" }],
+    platformConfig: { relayRetryCount: 0, relaySecondaryTargetId: "b" } };
+  assert.match(ctx.buildRelayFlowSummary(draft), /A.*0회.*C.*B/);
+  draft.platformConfig.relayEnabled = false;
+  assert.doesNotMatch(ctx.buildRelayFlowSummary(draft), /B/);
+});
+
+test("캐시 데우기: 프로필별 예약, Claude 출력 0, Gemini TTL과 별도 비용, 만료·중단", async () => {
+  let now = 1000000;
+  const calls = [], timers = new Map();
+  const make = (id, seconds) => ({ id, modelId: id, platformConfig: {
+    platform: id, cacheWarmEnabled: true, cacheWarmSeconds: seconds, cacheWarmMinutes: 8,
+    cacheTtl: "5m", geminiServerCache: true, cacheWarmStorageRate: 2
+  } });
+  const a = make("anthropic", 270), g = make("gemini", 120);
+  const cache = { resourceUrl: "https://generativelanguage.googleapis.com/v1beta/cachedContents/c",
+    expiresAt: now + 300000, tokenCount: 1000000 };
+  const ctx = {
+    Date: { now: () => now, parse: Date.parse }, AbortController, disposed: false,
+    PROVIDER_DEFAULTS: { anthropic: { messagesUrl: "claude" } },
+    appState: { entries: [a, g] }, geminiExplicitCachePool: new Map([["key", cache]]),
+    setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; }, clearTimeout: fn => timers.delete(fn),
+    warmStorage: () => ({ setItem() {} }), STORAGE_KEY: "test",
+    computeDiscountReceipt: args => ({ actualUsd: args.inputTokens / 1000 }),
+    RisuBridge: { smartFetch: async (url, opts) => {
+      calls.push([url, opts.method, JSON.parse(opts.body)]);
+      return { ok: true, json: async () => opts.method === "POST"
+        ? { usage: { input_tokens: 2, cache_read_input_tokens: 98 } }
+        : { expireTime: new Date(now + 300000).toISOString() } };
+    } }
+  };
+  vm.runInNewContext(["warmJobs", "warmSave", "warmTotals", "beginCacheWarm", "stopCacheWarm",
+    "warmOptions", "scheduleCacheWarm", "armCacheWarm", "runCacheWarm"].map(grab).join("\n") +
+    "\nglobalThis.totals = warmTotals; globalThis.jobs = warmJobs;", ctx);
+  const aj = ctx.beginCacheWarm(a.id), gj = ctx.beginCacheWarm(g.id);
+  const exec = { requestSentAt: now, url: ctx.PROVIDER_DEFAULTS.anthropic.messagesUrl, effFormat: "anthropic", warmSource: { body: {
+    messages: [{ role: "user", content: [{ text: "prefix", cache_control: { type: "ephemeral" } }] },
+      { role: "user", content: "private tail" }] } } };
+  ctx.scheduleCacheWarm(aj, a, exec, { cacheWriteTokens: 100 });
+  ctx.scheduleCacheWarm(gj, g, { requestSentAt: now, warmSource: { prefixKey: "key" } });
+  assert.equal(timers.get(aj.timer), 270000);
+  assert.equal(timers.get(gj.timer), 120000);
+  now += 120000;
+  await gj.timer();
+  assert.deepEqual(calls[0], [cache.resourceUrl, "PATCH", { ttl: "300s" }]);
+  assert.equal(cache.expiresAt, now + 300000);
+  assert.equal(Object.values(ctx.totals)[0].estimated, 2 / 30);
+  const stale = gj.timer;
+  ctx.beginCacheWarm(g.id);
+  await stale();
+  assert.equal(calls.length, 1);
+  now += 150000;
+  await aj.timer();
+  assert.equal(calls[1][2].max_tokens, 0);
+  assert.equal(calls[1][2].messages.length, 1);
+  assert.equal(Object.values(ctx.totals)[1].estimated, 0.1);
+  assert.equal(ctx.jobs.has(a.id), false);
+  const late = ctx.beginCacheWarm(a.id);
+  ctx.scheduleCacheWarm(late, a, { ...exec, requestSentAt: now }, { cachedReadTokens: 1 });
+  now += 301000;
+  await late.timer();
+  assert.equal(calls.length, 2);
+});
+
+test("Game Weaver 프리픽스 보정과 변경 경계 내보내기", () => {
+  const { A } = load([...CACHE_V052_EXTRA, "PLUGIN_VERSION"]);
+  const rules = "[화자 분리 — 절대 규칙]\n화자 규칙\nchoices의 text에서 상대 인물을 가리킬 때는 이름 대신 별칭";
+  const make = stance => [
+    "너는 풀스크린 ADV 인터랙티브 게임 연출 작가다. 이번 턴의 대상 NPC는 A이다.",
+    "[LOCKED JEV VERDICT — 절대 번복·순화·임의 변경 금지]",
+    "- 확정 반응 스탠스: " + stance, "- MUST DO: 행동", rules, "종료"
+  ].join("\n");
+  const run = (enabled, stance) => A.resolveCachePlanWithAutoRepair("rules-" + enabled, {
+    systemText: make(stance), messages: [{ role: "user", content: "입력" + stance }]
+  }, "advisor", { enabled, explicitBreakpoints: false });
+  assert.equal(run(false, "warm").norm.systemText, make("warm"));
+  const before = run(false, "alert").cachePlan;
+  run(true, "warm");
+  const { norm, cachePlan: plan } = run(true, "alert");
+  assert.equal(norm.systemText.split("\n").sort().join("\n"), make("alert").split("\n").sort().join("\n"));
+  assert.equal(plan.prefix.commonChars, norm.systemText.indexOf("alert"));
+  assert.equal(plan.prefix.commonChars - before.prefix.commonChars, rules.length + 1);
+  assert.equal(plan.breakInfo.lineNumber, 6);
+  assert.equal(plan.cacheStatus, "broken");
+  assert.ok(plan.prefixKeptRatio > 0 && plan.prefixKeptRatio < 1);
+  const diag = A.buildModelDiagnosticExport("gw", [{ ...plan, modelId: "gw", receipt: {} }], []);
+  assert.equal(diag.cacheBreaks[0].prefix.commonChars, plan.breakInfo.charOffset);
+  assert.equal(diag.recentTurns[0].prefix.blocks[0].role, "system");
+  assert.ok(!JSON.stringify(diag).includes("입력alert"));
 });

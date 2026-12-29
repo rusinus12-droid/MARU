@@ -69,6 +69,10 @@
     obfuscationIncludeKey: true, // 난독화 해독법을 요청에 함께 첨부
     cacheTtl: "5m", // "5m" | "1h" | "24h"
     geminiServerCache: false, // Gemini cachedContents 자동 손익 매니저
+    cacheWarmEnabled: false,
+    cacheWarmSeconds: 270,
+    cacheWarmMinutes: 30,
+    cacheWarmStorageRate: "",
     enablePdfInput: false, // PDF 첨부 전송 옵션 (Gemini·Anthropic·OpenAI 호환·Responses)
     documentMediaResolution: "auto", // "auto" | "low" | "medium" | "high" — Gemini 2.x 문서 해상도(3.x·4.x는 미지원이라 무시)
     textToPdfMode: "off", // "off" | "pdf" — 대화 컨텍스트를 PDF로 렌더해 첨부(유미의 텍스트 변환, 실험적)
@@ -79,7 +83,7 @@
     extraApiKeys: "", // 재시도 시 키 회전에 사용할 추가 API 키 목록 (줄바꿈/쉼표 구분)
     fallbackEntryId: "", // (하위 호환) 1차 릴레이 모델 ID
     relayEnabled: true, // 요청·재요청 모두 실패 시 다른 모델로 릴레이 요청 활성화
-    relayRetryCount: 1, // 릴레이 전환 전 동일 모델 재요청 횟수 (1~3)
+    relayRetryCount: 1, // 릴레이 전환 전 동일 모델 재요청 횟수 (0~3)
     relayRetryDelayMs: 1200, // 재요청 대기 간격(ms)
     followRateLimitHeaders: true, // 429/5xx 재시도 시 서버 헤더(Retry-After, x-ratelimit-reset-*, anthropic-ratelimit-*) 따라 대기
     relayPrimaryTargetId: "", // 1차 릴레이 모델 ID
@@ -2165,6 +2169,7 @@
       if (typeof unloadApi?.onUnload !== "function") return;
       unloadApi.onUnload(async () => {
         disposed = true;
+        for (const id of warmJobs.keys()) stopCacheWarm(id);
         try {
           if (typeof postLibraBridgeMessage === "function" && libraBridgeState?.linked) {
             postLibraBridgeMessage({ type: "maru-bye" });
@@ -3376,6 +3381,7 @@
         bestShared >= Math.max(1, Math.min(bestLineage.blocks.length, curBlocks.length) - 2) ||
         (bestHeadMatch && curBlocks.length <= 3 && bestLineage.blocks.length <= 3));
 
+    const previous = isSameConversation ? bestLineage.blocks : [];
     if (isSameConversation && bestLineage) {
       const prevBlocks = bestLineage.blocks;
       matchedPrefixCount = bestMatched;
@@ -3403,17 +3409,25 @@
         while (charOffset < minChars && oldText.charCodeAt(charOffset) === newText.charCodeAt(charOffset)) {
           charOffset++;
         }
-        const beforeRaw = (oldLines[diffLine - 1] ?? tUi("emptyLine")).slice(0, 160);
-        const afterRaw = (newLines[diffLine - 1] ?? tUi("emptyLine")).slice(0, 160);
+        const column = charOffset ? charOffset - oldText.lastIndexOf("\n", charOffset - 1) : 1;
+        const excerpt = (line) => {
+          const start = column > 140 ? column - 61 : 0;
+          const value = typeof sanitizeTextForLog === "function" ? sanitizeTextForLog(line) : line;
+          return (start ? "…" : "") + value.slice(start, start + 160);
+        };
+        const beforeRaw = excerpt(oldLines[diffLine - 1] ?? tUi("emptyLine"));
+        const afterRaw = excerpt(newLines[diffLine - 1] ?? tUi("emptyLine"));
         const diag = diagnoseBreakCause(prevBlocks, curBlocks, bIdx, beforeRaw, afterRaw);
+        const stateField = /^- (확정 반응 스탠스|장르\/페이즈):/.exec(afterRaw)?.[1];
         breakInfo = {
+          column,
           brokenAtBlock: curBlocks[bIdx]?.label || `#${bIdx + 1}`,
           blockIndex: bIdx,
           lineNumber: diffLine,
           charOffset,
-          causeCode: diag.code,
-          causeBadge: diag.badge,
-          causeAdvice: diag.advice,
+          causeCode: stateField || diag.code,
+          causeBadge: stateField ? stateField + " 변경" : diag.badge,
+          causeAdvice: stateField ? "매 턴 바뀌는 판정은 유지하고 고정 규칙을 판정 앞에 배치하세요." : diag.advice,
           beforeLine: beforeRaw,
           afterLine: afterRaw
         };
@@ -3423,7 +3437,9 @@
       prefixKeptRatio = cacheStatus === "intact"
         ? 1
         : expectedChars > 0
-          ? Math.max(0, Math.min(1, sumBlockChars(curBlocks, matchedPrefixCount) / expectedChars))
+          ? Math.min(1, (sumBlockChars(curBlocks, matchedPrefixCount) +
+              (prevBlocks[bestMatched]?.role === curBlocks[bestMatched]?.role &&
+               prevBlocks[bestMatched]?.text !== curBlocks[bestMatched]?.text ? breakInfo.charOffset : 0)) / expectedChars)
           : 0;
       bestLineage.blocks = curBlocks;
       bestLineage.updatedAt = Date.now();
@@ -3453,7 +3469,24 @@
     }
 
     const sortedPts = [...msgBreakpoints].sort((a, b) => a - b).slice(-3);
+    const boundary = matchedPrefixCount;
+    const old = previous[boundary], next = curBlocks[boundary];
+    let partial = 0;
+    if (old && next && old.role === next.role && old.text !== next.text) {
+      while (partial < old.text.length && old.text[partial] === next.text[partial]) partial++;
+    }
+    const describe = (b) => b ? { role: b.role, chars: b.text.length, hash: b.hash } : null;
+    const prefix = {
+      commonChars: isSameConversation ? sumBlockChars(curBlocks, boundary) + partial : null,
+      partialChars: partial,
+      totalChars: sumBlockChars(curBlocks, curBlocks.length),
+      previousBoundary: describe(old),
+      currentBoundary: describe(next),
+      blocks: curBlocks.flatMap((b, i) => i < 12 || Math.abs(i - boundary) <= 2 || i === curBlocks.length - 1
+        ? [{ index: i, ...describe(b) }] : [])
+    };
     return {
+      prefix,
       cacheSystem: mode !== "off" && Boolean(systemText),
       messageBreakpointIndices: new Set(mode === "advisor" ? sortedPts : []),
       cacheStatus,
@@ -3700,6 +3733,88 @@
     };
   }
 
+  // [v0.5.4] 시스템 프롬프트 '가운데'에서 매 턴 값이 바뀌는 판정·상태 줄.
+  //   예: "- 장르/페이즈: 통합 장면 / 도입 (목표=0, 주도=54, 위험=10, 열기=2, 교감=47, ...)"
+  //   접두 캐시는 첫 차이에서 끝나므로 이 줄이 앞쪽에 있으면 그 뒤 전부가 매 턴 새로 과금된다.
+  //   규칙·문장·대사는 건드리지 않도록 모양을 좁게 잡는다: 불릿(- ) + 짧은 라벨 + ':' +
+  //   괄호 안 key=value 3개 이상, 또는 캐시 탐정이 이미 판정 필드로 아는 두 라벨.
+  function isVolatileStateLine(line) {
+    const s = String(line || "").trim();
+    if (!s.startsWith("- ")) return false;
+    if (/^-\s*(?:장르\s*\/\s*페이즈|확정\s*반응\s*스탠스)\s*:/.test(s)) return true;
+    const colon = s.indexOf(":");
+    if (colon < 3 || colon > 42) return false;
+    const paren = /\(([^()\n]{1,300})\)/.exec(s.slice(colon));
+    if (!paren) return false;
+    const pairs = paren[1].split(/[,;]/).filter((p) => /^\s*[^\s=,;]{1,24}\s*=\s*[^\s=,;]{1,24}\s*$/.test(p));
+    return pairs.length >= 3;
+  }
+
+  // 같은 상태 줄인지 알아보는 서명. 바뀌는 값이 아니라 '라벨'만 쓴다.
+  function makeStateLineSignature(line) {
+    const s = String(line || "").trim();
+    const colon = s.indexOf(":");
+    return (colon > 0 ? s.slice(0, colon) : s).replace(/\s+/g, " ").slice(0, 80);
+  }
+
+  // 지난 턴에 보낸 상태 줄을 그대로 고정하고, 이번 턴 값은 꼬리로 넘긴다.
+  //   고정본을 쓰면 이번 요청의 시스템 접두가 지난 요청과 '완전히 같아져' 전환 턴도 깨지지 않는다.
+  function planVolatileStateTailRepair(systemText, messages, prevSystemText) {
+    const src = String(systemText || "");
+    const prev = String(prevSystemText || "");
+    if (!src || !prev || src === prev) return { systemText: src, messages, moved: 0 };
+    const anchors = new Map();
+    for (const line of prev.split("\n")) {
+      if (!isVolatileStateLine(line)) continue;
+      const sig = makeStateLineSignature(line);
+      if (sig && !anchors.has(sig)) anchors.set(sig, line);
+    }
+    if (anchors.size === 0) return { systemText: src, messages, moved: 0 };
+    const used = new Set();
+    const liveLines = [];
+    const nextLines = src.split("\n").map((line) => {
+      if (!isVolatileStateLine(line)) return line;
+      const sig = makeStateLineSignature(line);
+      const anchor = anchors.get(sig);
+      if (!anchor || anchor === line || used.has(sig)) return line;
+      used.add(sig);
+      const live = line.trim();
+      if (live) liveLines.push(live);
+      return anchor;
+    });
+    if (liveLines.length === 0) return { systemText: src, messages, moved: 0 };
+    const nextSystem = nextLines.join("\n");
+    if (nextSystem === src) return { systemText: src, messages, moved: 0 };
+    return {
+      systemText: nextSystem,
+      messages: appendStateLinesToLastUser(messages, liveLines),
+      moved: liveLines.length
+    };
+  }
+
+  // 이번 턴의 상태 줄을 마지막 유저 말 끝에 붙인다 — 대화 이력 뒤라 접두 캐시에 영향이 없다.
+  //   computeCacheBreakpoints가 해시 전에 이 꼬리를 떼어내므로 계보 비교도 흔들지 않는다.
+  function appendStateLinesToLastUser(messages, lines) {
+    const list = Array.isArray(messages) ? messages : [];
+    const unique = [];
+    for (const ln of Array.isArray(lines) ? lines : []) {
+      const s = String(ln || "").trim();
+      if (s && !unique.includes(s)) unique.push(s);
+    }
+    if (list.length === 0 || unique.length === 0) return list;
+    let target = -1;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]?.role === "user") { target = i; break; }
+    }
+    if (target < 0 || typeof list[target]?.content !== "string") return list;
+    const base = typeof stripCacheRepairNote === "function"
+      ? stripCacheRepairNote(list[target].content)
+      : list[target].content;
+    return list.map((m, i) => i === target
+      ? { ...m, content: `${base}${CACHE_REPAIR_NOTE_HEADER}${unique.join("\n")}` }
+      : m);
+  }
+
   // [v0.5.2] LIBRA Live Context(와 그 안의 [이번 턴 실행 지시])를 마지막 유저 발화 '앞'으로 옮긴다.
   //   꼬리에 두면 요청이 system으로 끝나 모델의 recency가 실행 지시에 걸리고, 유저 지시가 밀려난다.
   //   앞으로 옮겨도 캐시 접두(system + 이력)는 그대로라 프롬프트 캐시 손해가 없다.
@@ -3730,7 +3845,25 @@
     const tail = rawTailMove && Number(rawTailMove.moved) > 0
       ? rawTailMove
       : moveVolatileSystemAfterLastUser(messages);
-    if (tail.moved <= 0) return null;
+    if (tail.moved <= 0) {
+      // [v0.5.4] 시스템 한 덩어리 안의 상태 줄은 메시지 단위 이동으로는 못 살린다 — 줄 단위 고정을 제안한다.
+      //   Game Weaver 프리셋은 위쪽 전용 재배치(weaver_rules_first)가 이미 처리하므로 건드리지 않는다.
+      const looksGameWeaver = /^너는 풀스크린 ADV 인터랙티브 게임 연출 작가다\./.test(String(norm?.systemText || ""));
+      const prevSys = peek.prevBlocks?.[0]?.role === "system" ? peek.prevBlocks[0].text : "";
+      const stateFix = !looksGameWeaver && typeof planVolatileStateTailRepair === "function"
+        ? planVolatileStateTailRepair(norm?.systemText || "", messages, prevSys)
+        : { moved: 0 };
+      if (stateFix.moved <= 0) return null;
+      return {
+        repairable: true,
+        strategy: "volatile_state_line_tail",
+        strategyLabel: "변동 상태 줄 꼬리 고정",
+        causeCode: peek.causeCode,
+        causeBadge: peek.causeBadge || "상태 줄",
+        brokenAtBlock: peek.brokenAtBlock || "",
+        detail: `시스템 안에서 매 턴 바뀌는 상태 줄 ${stateFix.moved}개를 지난 턴 값으로 고정하면 앞부분 캐시를 지킬 수 있어요. 규칙·대사는 건드리지 않아요.`
+      };
+    }
     return {
       repairable: true,
       strategy: "volatile_system_after_user",
@@ -3764,7 +3897,7 @@
     if (/[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(t)) return false;
     if (!/[A-Za-z0-9]/.test(t)) return false;
     if (/\p{Extended_Pictographic}/u.test(t)) return false;
-    return /[\p{So}\p{Sm}\u203B]/u.test(t);
+    return /[\p{So}\u203B]/u.test(t);
   }
 
   // 두 글이 표식 하나가 붙었다/떨어진 차이뿐이면 그 표식을 돌려준다. 아니면 null.
@@ -3794,12 +3927,13 @@
     let hit = false;
     for (const tk of tokens) {
       if (!tk || !out.includes(tk)) continue;
-      hit = true;
+      const before = out;
       const e = escapeRegExpLiteral(tk);
       out = out
         .replace(new RegExp(`\\r?\\n[ \\t]*${e}[ \\t]*(?=\\r?\\n|$)`, "g"), "")
         .replace(new RegExp(`^[ \\t]*${e}[ \\t]*\\r?\\n`, "g"), "")
-        .replace(new RegExp(`[ \\t]*${e}`, "g"), "");
+        .replace(new RegExp(`[ \\t]*${e}(?![A-Za-z0-9_])`, "g"), "");
+      hit ||= out !== before;
     }
     return { text: hit ? out.replace(/\s+$/, "") : out, hit };
   }
@@ -3816,6 +3950,7 @@
       if (m?.role !== "assistant" || typeof m.content !== "string" || i === list.length - 1) return m;
       const r = stripVolatileMarkerText(m.content, tks);
       const next = r.hit ? r.text : m.content.replace(/\s+$/, "");
+      if (!next.trim()) return m;
       if (r.hit) stripped++;
       if (next === m.content) return m;
       changed = true;
@@ -3857,8 +3992,29 @@
       ? norm
       : { systemText: "", messages: [] };
     const enabled = Boolean(options?.enabled) && mode !== "off";
+    // Game Weaver의 고정 화자 규칙만 같은 시스템 메시지 안에서 이동한다.
+    const source = String(safeNorm.systemText || "");
+    if (enabled && source.startsWith("너는 풀스크린 ADV 인터랙티브 게임 연출 작가다.") && !source.includes("\r")) {
+      const lock = source.indexOf("\n[LOCKED JEV VERDICT ");
+      const start = source.indexOf("\n[화자 분리 — 절대 규칙]\n");
+      const last = source.indexOf("\nchoices의 text에서 상대 인물을 가리킬 때는", start);
+      const end = source.indexOf("\n", last + 1);
+      if (lock > 0 && start > lock && last > start && end > last && end - start < 4096 &&
+          source.indexOf("\n[화자 분리", start + 1) < 0 &&
+          source.slice(lock, start).includes("\n- 확정 반응 스탠스:")) {
+        const rules = source.slice(start, end);
+        const systemText = source.slice(0, lock) + rules + source.slice(lock, start) + source.slice(end);
+        const result = resolveCachePlanWithAutoRepair(entryId, { ...safeNorm, systemText }, mode, { ...options, weaverApplied: true });
+        result.cachePlan.prefix.movedRuleChars = rules.length;
+        result.cachePlan.repairInfo ??= {
+          repaired: true, strategy: "weaver_rules_first", strategyLabel: "화자 규칙 우선 배치",
+          detail: "시스템 안에서 화자·출력 규칙을 이번 턴 판정 앞으로 옮겼어요."
+        };
+        return result;
+      }
+    }
     const externalTailMove = options?.rawTailMove && Number(options.rawTailMove.moved) > 0 ? options.rawTailMove : null;
-    const beforeMatchedOverride = Number.isFinite(Number(options?.beforeMatchedBlocks))
+    const beforeMatchedOverride = options?.beforeMatchedBlocks != null && Number.isFinite(Number(options.beforeMatchedBlocks))
       ? Number(options.beforeMatchedBlocks)
       : null;
 
@@ -3908,6 +4064,43 @@
           markerTokens = [...markerTokens, diff.token];
           wire = buildWire();
           peek = mode !== "off" ? peekCacheBreakCandidate(entryId, sysText, wire.messages) : null;
+        }
+      }
+    }
+
+    // [v0.5.4] 매 턴 값이 바뀌는 상태 줄이 시스템 '가운데'에 있으면 그 줄부터 접두 캐시가 매번 끊긴다.
+    //   지난 턴에 보낸 그 줄을 그대로 고정하면 이번 요청의 접두가 지난 요청과 완전히 같아지고,
+    //   이번 턴 값은 마지막 유저 말 끝에 붙어 모델에게 그대로 전달된다.
+    //   (v0.4.0의 '동적 값 고정·후방 이동'을 규칙·대사가 아닌 상태 줄로 한정해 복원)
+    if (!options?.stateTailApplied && !options?.weaverApplied) {
+      const prevSys = peek?.prevBlocks?.[0]?.role === "system" ? peek.prevBlocks[0].text : "";
+      const stateFix = typeof planVolatileStateTailRepair === "function"
+        ? planVolatileStateTailRepair(sysText, wire.messages, prevSys)
+        : { moved: 0 };
+      if (stateFix.moved > 0) {
+        const verify = peekCacheBreakCandidate(entryId, stateFix.systemText, stateFix.messages);
+        if (!verify.isBroken || (Number(verify.matchedPrefixCount) || 0) > (Number(peek?.matchedPrefixCount) || 0)) {
+          const result = resolveCachePlanWithAutoRepair(
+            entryId,
+            { ...safeNorm, systemText: stateFix.systemText, messages: stateFix.messages },
+            mode,
+            { ...options, stateTailApplied: true }
+          );
+          const stateRepair = {
+            repaired: true,
+            fromMemory: false,
+            persistedRule: false,
+            strategy: "volatile_state_line_tail",
+            strategyLabel: "변동 상태 줄 꼬리 고정",
+            movedLineCount: stateFix.moved,
+            beforeMatchedBlocks: Number(peek?.matchedPrefixCount) || 0,
+            afterMatchedBlocks: Number(verify.matchedPrefixCount) || 0,
+            detail: `시스템 안에서 매 턴 바뀌던 상태 줄 ${stateFix.moved}개를 지난 턴 값으로 고정하고, 이번 턴 값만 마지막 말 꼬리에 붙였어요. 규칙·대사는 그대로예요.`
+          };
+          result.cachePlan.repairInfo = result.cachePlan.repairInfo
+            ? { ...result.cachePlan.repairInfo, stateLineCount: stateFix.moved }
+            : stateRepair;
+          return result;
         }
       }
     }
@@ -4357,7 +4550,9 @@
           matchedBlocks: typeof lg.matchedBlocks === "number" ? lg.matchedBlocks : null,
           totalBlocks: typeof lg.totalBlocks === "number" ? lg.totalBlocks : null,
           ...(Number.isFinite(lg.prefixKeptRatio) ? { keptPct: Number((lg.prefixKeptRatio * 100).toFixed(1)) } : {}),
+          prefix: lg.prefix || null,
           where: {
+            column: bi.column ?? null,
             block: bi.brokenAtBlock || "",
             blockIndex: typeof bi.blockIndex === "number" ? bi.blockIndex : null,
             lineNumber: typeof bi.lineNumber === "number" ? bi.lineNumber : null,
@@ -4393,6 +4588,7 @@
       const isBroken = lg.cacheStatus === "broken" || Boolean(lg.breakInfo);
       const isSingle = !isBroken && lg.cacheStatus !== "cold" && typeof lg.totalBlocks === "number" && lg.totalBlocks <= 1 && (Number(lg.matchedBlocks) || 0) === 0;
       const row = {
+        prefix: lg.prefix || null,
         time: lg.time || "",
         profileName: lg.profileName || "",
         status: isBroken ? "broken" : isSingle ? "single_block" : (lg.cacheStatus || "intact"),
@@ -4534,7 +4730,11 @@
   function parseDelayMs(headers, json, minDelayMs, followHeaders) {
     if (!followHeaders) return minDelayMs;
     const get = (name) => {
-      try { return headers && headers.get ? headers.get(name) : (headers ? headers[name] : undefined); } catch { return undefined; }
+      try {
+        if (typeof headers?.get === "function") return headers.get(name);
+        const key = Object.keys(headers || {}).find((k) => k.toLowerCase() === name);
+        return key ? headers[key] : undefined;
+      } catch { return undefined; }
     };
     const retryAfter = parseRetryAfter(get("retry-after"));
     const googleRetry = collectGoogleRetryDelay(json);
@@ -4545,7 +4745,8 @@
       get("anthropic-ratelimit-tokens-reset")
     ];
     const ratelimit = Math.max(0, ...ratelimitHeaders.map(parseDelayMsHeader).filter((v) => v != null));
-    const candidates = [retryAfter, googleRetry, ratelimit].filter((v) => v != null && Number.isFinite(v) && v > 0);
+    const retryMs = Number(get("retry-after-ms") ?? get("x-ms-retry-after-ms"));
+    const candidates = [Number.isFinite(retryMs) ? clampDelayMs(retryMs) : null, retryAfter, googleRetry, ratelimit].filter((v) => v != null && Number.isFinite(v) && v > 0);
     const chosen = candidates.length ? Math.max(...candidates) : null;
     return Math.max(minDelayMs, chosen ?? minDelayMs);
   }
@@ -4596,7 +4797,7 @@
     const trimmed = String(value).trim();
     if (!trimmed) return null;
     const num = Number(trimmed);
-    if (Number.isFinite(num)) return num > 1e9 ? clampDelayMs(num * 1000 - Date.now()) : clampDelayMs(num * 1000);
+    if (Number.isFinite(num)) return num > 1e12 ? clampDelayMs(num - Date.now()) : num > 1e9 ? clampDelayMs(num * 1000 - Date.now()) : clampDelayMs(num * 1000);
     return parseDuration(trimmed) ?? parseHttpDate(trimmed);
   }
 
@@ -7709,13 +7910,20 @@
   // entry.modelCascade = [{ modelId, endpoint?, label? }, ...]. 실패 시 순차 전환.
   function normalizeModelCascade(raw) {
     if (!Array.isArray(raw)) return [];
+    const seen = new Set();
     return raw
-      .filter((m) => m && typeof m === "object" && typeof m.modelId === "string" && m.modelId.length)
+      .filter((m) => typeof m?.modelId === "string" && m.modelId.trim())
       .map((m) => ({
-        modelId: m.modelId,
-        endpoint: typeof m.endpoint === "string" ? m.endpoint : "",
+        modelId: m.modelId.trim(),
+        endpoint: typeof m.endpoint === "string" ? m.endpoint.trim() : "",
         label: typeof m.label === "string" ? m.label : ""
-      }));
+      }))
+      .filter((m) => {
+        const key = JSON.stringify([m.modelId, m.endpoint]);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
   }
 
   function safePayloadJsonForLog(obj) {
@@ -11931,25 +12139,23 @@
     const toolsSig = gemTools.length > 0 ? JSON.stringify(gemTools) : "";
     const reg = vertexOpts ? normalizeVertexRegion(vertexOpts.region) : "";
     const hostBase = baseRoot.replace(/\/v1beta\/models$/, "");
-    const scopeKey = vertexOpts
-      ? `vertex:${vertexOpts.projectId}:${reg}:${modelPath}`
-      : `direct:${fastHash(`${hostBase}\n${apiKey}`)}:${modelPath}`;
-    const sysToolsSig = `${systemText || ""}\n${toolsSig}`;
-    const hashPrefix = (turns) => fastHash(`${sysToolsSig}\n${JSON.stringify(turns, (k, v) => {
-      if (k === "data" && typeof v === "string" && v.length > 4096) {
-        return `<b64:${v.length}:${v.slice(0, 32)}:${v.slice(-32)}>`;
-      }
-      return v;
-    })}`);
-    const prefixHash = hashPrefix(prefixTurns);
-    const prefixKey = `${scopeKey}:${boundary}:${prefixHash}`;
-    const lineageKey = `${scopeKey}:${fastHash(sysToolsSig)}`;
+    // 첨부 전체와 인증 범위를 비교한다. 해시를 만들 수 없으면 일반 요청으로 진행한다.
+    const hashPrefix = (turns) => sha256Hex(JSON.stringify(turns));
+    let lineageKey, prefixHash;
+    try {
+      const scope = vertexOpts ? ["vertex", vertexOpts.baseUrl, vertexOpts.projectId, reg] : ["direct", hostBase, apiKey];
+      lineageKey = await sha256Hex(JSON.stringify([scope, modelPath, systemText || "", toolsSig, entry.platformConfig.cacheTtl === "1h"]));
+      prefixHash = await hashPrefix(prefixTurns);
+    } catch {
+      return null;
+    }
+    const prefixKey = [lineageKey, boundary, prefixHash].join(":");
     const remainingContents = contents.slice(boundary);
 
     const existing = geminiExplicitCachePool.get(prefixKey);
     if (existing?.failed) return null;
     if (existing && now < existing.expiresAt - 30000) {
-      return { cacheName: existing.name, remainingContents, createdNew: false, boundary };
+      return { cacheName: existing.name, remainingContents, createdNew: false, boundary, prefixKey };
     }
 
     const reqHeaders = vertexOpts
@@ -11983,6 +12189,8 @@
       const serverExpiry = Date.parse(created.expireTime || "");
       geminiExplicitCachePool.set(prefixKey, {
         name: created.name,
+        resourceUrl: geminiCacheResourceUrl(created.name, baseRoot, vertexOpts),
+        tokenCount: Number(created.usageMetadata?.totalTokenCount || 0),
         expiresAt: Number.isFinite(serverExpiry) ? serverExpiry : Date.now() + ttlMs,
         boundary,
         prefixHash
@@ -11991,7 +12199,8 @@
       // 같은 대화가 앞으로 나아가 생긴 새 캐시라면 바로 앞 캐시는 더 쓰이지 않으니 지운다 (기다리지 않음)
       const prevKey = geminiCacheLineageLatest.get(lineageKey);
       const prev = prevKey && prevKey !== prefixKey ? geminiExplicitCachePool.get(prevKey) : null;
-      if (prev?.name && prev.boundary < boundary && hashPrefix(contents.slice(0, prev.boundary)) === prev.prefixHash) {
+      if (prev?.name && prev.boundary < boundary && await hashPrefix(contents.slice(0, prev.boundary)) === prev.prefixHash
+          && geminiExplicitCachePool.get(prevKey) === prev) {
         geminiExplicitCachePool.delete(prevKey);
         const delUrl = geminiCacheResourceUrl(prev.name, baseRoot, vertexOpts);
         if (delUrl) {
@@ -12001,7 +12210,7 @@
         }
       }
       geminiCacheLineageLatest.set(lineageKey, prefixKey);
-      return { cacheName: created.name, remainingContents, createdNew: true, boundary };
+      return { cacheName: created.name, remainingContents, createdNew: true, boundary, prefixKey };
     } catch {
       return null;
     }
@@ -13287,6 +13496,10 @@
   }
 
   async function loadState() {
+    try {
+      const totals = JSON.parse(await warmStorage().getItem(STORAGE_KEY + ".warm") || "{}");
+      if (totals && typeof totals === "object") warmTotals = totals;
+    } catch {}
     const saved = await RisuBridge.getStorage();
     if (saved && Array.isArray(saved.entries) && saved.entries.length > 0) {
       appState = { ...appState, ...saved };
@@ -13418,6 +13631,7 @@
   }
 
   async function saveStateAndRegister() {
+    if (typeof warmJobs !== "undefined") for (const id of warmJobs.keys()) stopCacheWarm(id);
     await saveStateOnly();
     await registerAllProviders();
     if (typeof MaruCompatModule !== "undefined" && typeof MaruCompatModule.onModelsUpdated === "function") {
@@ -14599,6 +14813,137 @@
   // ─────────────────────────────────────────────────────────────
   // 8. 통합 실행 엔진 (다중 키 로테이션 + 특수 플랫폼 + 캐시 어드바이저 + 도구 루프 + 백그라운드 복구 + 대타 폴백)
   // ─────────────────────────────────────────────────────────────
+  const warmJobs = new Map();
+  let warmTotals = {};
+  let warmSave = Promise.resolve();
+
+  function warmStorage() {
+    return findApiWith(["pluginStorage"])?.pluginStorage || primaryApi?.pluginStorage || localStorage;
+  }
+
+  function stopCacheWarm(id) {
+    const job = warmJobs.get(id);
+    if (!job) return;
+    warmJobs.delete(id);
+    clearTimeout(job.timer);
+    job.controller?.abort();
+  }
+
+  function beginCacheWarm(id) {
+    stopCacheWarm(id);
+    const job = { id };
+    warmJobs.set(id, job);
+    return job;
+  }
+
+  function warmOptions(pc) {
+    const bound = (n, fallback, max) => Math.min(max, Math.max(1, Math.trunc(Number(n) || fallback)));
+    return { seconds: Math.max(60, bound(pc.cacheWarmSeconds, 270, 285)),
+      minutes: bound(pc.cacheWarmMinutes, 30, 180) };
+  }
+
+  function scheduleCacheWarm(job, entry, exec, usage) {
+    if (warmJobs.get(job.id) !== job) return;
+    const pc = entry.platformConfig;
+    const source = exec.warmSource;
+    if (!source || pc.cacheTtl !== "5m") return stopCacheWarm(job.id);
+    const { seconds, minutes } = warmOptions(pc);
+    job.until = exec.requestSentAt + minutes * 60000;
+    job.interval = seconds * 1000;
+    job.headers = { ...exec.headers };
+    job.modelId = entry.modelId;
+    job.platform = pc.platform;
+    job.name = entry.displayName || entry.modelId;
+    job.rate = pc.cacheWarmStorageRate;
+    job.schedule = entry.pricingSchedule;
+    if (source.prefixKey) {
+      const cache = geminiExplicitCachePool.get(source.prefixKey);
+      if (!cache || !/^https:\/\/(?:generativelanguage\.googleapis\.com|(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com)\//i.test(cache.resourceUrl)) return stopCacheWarm(job.id);
+      job.key = source.prefixKey;
+      job.cache = cache;
+      job.url = cache.resourceUrl;
+      job.expires = cache.expiresAt;
+      job.body = JSON.stringify({ ttl: "300s" });
+    } else {
+      if (exec.effFormat !== "anthropic" || exec.url !== PROVIDER_DEFAULTS.anthropic.messagesUrl ||
+          !(usage?.cachedReadTokens > 0 || usage?.cacheWriteTokens > 0)) return stopCacheWarm(job.id);
+      const body = source.body;
+      const messages = body.messages.slice();
+      while (messages.length && !messages[messages.length - 1].content?.some?.(b => b.cache_control)) messages.pop();
+      if (!messages.length && !body.system?.some?.(b => b.cache_control)) return stopCacheWarm(job.id);
+      if (!messages.length || messages[messages.length - 1].role !== "user") messages.push({ role: "user", content: "." });
+      job.body = JSON.stringify({ ...body, messages, max_tokens: 0, stream: false });
+      job.url = exec.url;
+      job.expires = exec.requestSentAt + 300000;
+    }
+    armCacheWarm(job);
+  }
+
+  function armCacheWarm(job) {
+    if (warmJobs.get(job.id) !== job) return;
+    const now = Date.now();
+    job.next = Math.max(now, job.expires - 300000 + job.interval);
+    if (job.next >= job.until || now >= job.expires - 5000) return stopCacheWarm(job.id);
+    job.timer = setTimeout(() => runCacheWarm(job), job.next - now);
+  }
+
+  async function runCacheWarm(job) {
+    if (warmJobs.get(job.id) !== job) return;
+    const started = Date.now();
+    const pc = appState.entries.find(e => e.id === job.id)?.platformConfig;
+    if (disposed || !pc?.cacheWarmEnabled || pc.cacheTtl !== "5m" || started >= job.until ||
+        started >= job.expires - 5000 || (job.cache && (geminiExplicitCachePool.get(job.key) !== job.cache ||
+        job.cache.expiresAt !== job.expires || !pc.geminiServerCache))) return stopCacheWarm(job.id);
+    job.controller = new AbortController();
+    const timeout = setTimeout(() => job.controller.abort(), 20000);
+    let success = false, usd = null, reported = false, read = 0, write = 0;
+    try {
+      const res = await RisuBridge.smartFetch(job.url, {
+        method: job.cache ? "PATCH" : "POST", headers: job.headers,
+        body: job.body, signal: job.controller.signal
+      }, false);
+      if (!res.ok) throw new Error("refresh failed");
+      const data = await res.json();
+      if (job.cache) {
+        const expiry = Date.parse(data.expireTime);
+        if (!(expiry > job.expires && expiry > started + 285000)) throw new Error("invalid expiry");
+        const tokens = Number(data.usageMetadata?.totalTokenCount || job.cache.tokenCount);
+        const rate = Number(job.rate);
+        if (tokens > 0 && rate > 0 && Number.isFinite(rate)) usd = tokens / 1e6 * rate * (expiry - job.expires) / 3600000;
+        job.expires = job.cache.expiresAt = expiry;
+        success = true;
+      } else {
+        const u = data.usage;
+        read = Number(u.cache_read_input_tokens || 0);
+        write = Number(u.cache_creation_input_tokens || 0);
+        success = read + write > 0;
+        job.expires = started + 300000;
+        reported = Number.isFinite(u.cost) && u.cost >= 0;
+        if (reported) usd = u.cost;
+        else if (u.input_tokens != null) usd = computeDiscountReceipt({
+          modelId: job.modelId, format: "anthropic", platform: job.platform, cacheTtl: "5m",
+          pc, pricingSchedule: job.schedule, inputTokens: Number(u.input_tokens) + read + write,
+          cachedReadTokens: read, cacheWriteTokens: write, outputTokens: Number(u.output_tokens || 0)
+        }).actualUsd;
+      }
+    } catch { success = false; }
+    finally { clearTimeout(timeout); }
+    const key = JSON.stringify([job.id, job.platform, job.modelId]);
+    const row = warmTotals[key] ||= { name: job.name, model: job.modelId, platform: job.platform,
+      count: 0, failed: 0, unknown: 0, reported: 0, estimated: 0, read: 0, write: 0 };
+    row.count++;
+    row.read += read;
+    row.write += write;
+    if (!success) row.failed++;
+    if (Number.isFinite(usd)) row[reported ? "reported" : "estimated"] += usd;
+    else row.unknown++;
+    warmSave = warmSave.then(() => warmStorage().setItem(STORAGE_KEY + ".warm", JSON.stringify(warmTotals)))
+      .catch(() => console.warn("[MARU] 캐시 데우기 통계 저장 실패"));
+    if (warmJobs.get(job.id) !== job) return;
+    if (success) armCacheWarm(job);
+    else stopCacheWarm(job.id);
+  }
+
   async function executeSingleTurnRequest({
     entry,
     activeKey,
@@ -14953,6 +15298,7 @@
       if (serverCacheHit) {
         bodyObj.cachedContent = serverCacheHit.cacheName;
         geminiCacheUse = {
+          prefixKey: serverCacheHit.prefixKey,
           cacheName: serverCacheHit.cacheName,
           fullContents: contents,
           systemInstruction: norm.systemText ? { parts: [{ text: norm.systemText }] } : null,
@@ -15656,7 +16002,9 @@
       })()
     });
 
-    return { res, url, headers, effFormat, isBedrockBinaryStream, isNonStream: !wantStream && !isBedrockBinaryStream, allowBackgroundResume: Boolean(bodyObj.background), requestSentAt: reqStartedAt };
+    const warmSource = pc.cacheWarmEnabled === true && res.ok
+      ? { body: bodyObj, prefixKey: geminiCacheUse?.prefixKey } : null;
+    return { res, url, headers, effFormat, warmSource, isBedrockBinaryStream, isNonStream: !wantStream && !isBedrockBinaryStream, allowBackgroundResume: Boolean(bodyObj.background), requestSentAt: reqStartedAt };
   }
 
   function createProviderHandler(entryId, visitedIds = null, relayQueue = null) {
@@ -15679,6 +16027,9 @@
         ? MaruCompatModule.resolveRequestCompat({ entry, arg, pc, visited, isLibraAuxRequest })
         : { extAuxMeta: null, compatRule: null, routeTargetId: null, routeArg: null, pcPatch: null, forcePlainCompat: false };
       const isExternalAuxRequest = Boolean(compatDecision.extAuxMeta);
+      const warmTicket = pc.cacheWarmEnabled === true && providerRequestMode === "model" &&
+        !isExternalAuxRequest && !isLibraAuxRequest && typeof beginCacheWarm === "function"
+        ? beginCacheWarm(entry.id) : null;
 
       // hooks 엔진: 요청 전(pre) 훅 실행
       if (entry.hooks && Array.isArray(entry.hooks.pre) && entry.hooks.pre.length > 0) {
@@ -15922,6 +16273,8 @@
       const rotationEnabled = (pc.keyRotation || "on-error") !== "off" && candidateKeys.length > 1;
       let chosenExec = null;
       let activeEntry = entryForCall;
+      let activeNorm = norm;
+      const rejectedKeys = new Set();
       let lastStatus = 0;
       let lastErrBody = "";
       let lastResponseHeaders = null;
@@ -15954,6 +16307,7 @@
         });
         if (execRes.res.ok) return { ok: true, execRes };
         const st = execRes.res.status;
+        if (st === 401) rejectedKeys.add(keyToUse);
         const body = await RisuBridge.safeReadResponseText(execRes.res);
         return { ok: false, status: st, body, headers: execRes.res.headers, json: tryParseJson(body) };
       };
@@ -15998,6 +16352,7 @@
           lastResponseJson = first.json || null;
         }
       } catch (err) {
+        lastStatus = 0;
         lastErrBody = err?.message || String(err);
         lastResponseHeaders = null;
         lastResponseJson = null;
@@ -16024,6 +16379,7 @@
             lastResponseJson = rotRes.json || null;
             if (!isKeyRotatableStatus(lastStatus) && !isRetryableHttpStatus(lastStatus)) break;
           } catch (err) {
+            lastStatus = 0;
             lastErrBody = err?.message || String(err);
             lastResponseHeaders = null;
             lastResponseJson = null;
@@ -16035,14 +16391,27 @@
       // rate-limit 헤더가 있으면 서버가 지정한 시간만큼 대기 (followRateLimitHeaders)
       for (let attempt = 1; !chosenExec && attempt <= maxRetries && isRetryableHttpStatus(lastStatus); attempt++) {
         if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
-        const retryKey = rotationEnabled ? candidateKeys[attempt % candidateKeys.length] : candidateKeys[0];
-        const adaptiveDelay = followRateLimitHeaders && lastResponseHeaders
+        const retryKeys = candidateKeys.filter((key) => !rejectedKeys.has(key));
+        if (!retryKeys.length) break;
+        const retryKey = retryKeys[(attempt - 1) % retryKeys.length];
+        const adaptiveDelay = followRateLimitHeaders && (lastResponseHeaders || lastResponseJson)
           ? parseDelayMs(lastResponseHeaders, lastResponseJson, retryDelayMs, true)
           : retryDelayMs;
         await updateLiveHud(
-          `🔁 [${entry.displayName}] 재요청 ${attempt}/${maxRetries}회 시도 중${rotationEnabled ? ` (${platform === "vertex" ? "서비스 계정" : "키"} #${(attempt % candidateKeys.length) + 1} 회전)` : ""}... (${adaptiveDelay}ms 대기)`
+          `🔁 [${entry.displayName}] 재요청 ${attempt}/${maxRetries}회 시도 중${rotationEnabled ? ` (${platform === "vertex" ? "서비스 계정" : "키"} #${candidateKeys.indexOf(retryKey) + 1} 회전)` : ""}... (${adaptiveDelay}ms 대기)`
         );
-        await new Promise((resolve) => setTimeout(resolve, adaptiveDelay));
+        await new Promise((resolve) => {
+          const signal = localAbort.signal;
+          if (signal.aborted) return resolve();
+          let timer;
+          function finish() {
+            if (signal.aborted) clearTimeout(timer);
+            signal.removeEventListener?.("abort", finish);
+            resolve();
+          }
+          signal.addEventListener?.("abort", finish, { once: true });
+          timer = setTimeout(finish, adaptiveDelay);
+        });
         if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
         try {
           const retryRes = await tryWithKey(retryKey);
@@ -16055,18 +16424,22 @@
           lastResponseHeaders = retryRes.headers;
           lastResponseJson = retryRes.json;
         } catch (err) {
+          lastStatus = 0;
           lastErrBody = err?.message || String(err);
           lastResponseHeaders = null;
           lastResponseJson = null;
         }
       }
 
+      if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
+      const cascadeKey = candidateKeys.find((key) => !rejectedKeys.has(key));
       // 2단계-A: 다중 모델 캐스케이드 — entry.modelCascade가 있으면 동일 entry 내 모델 ID를 순차 전환
-      if (!chosenExec && Array.isArray(entry.modelCascade) && entry.modelCascade.length > 0) {
+      if (!chosenExec && cascadeKey !== undefined && Array.isArray(entry.modelCascade) && entry.modelCascade.length > 0) {
         for (let cIdx = 0; cIdx < entry.modelCascade.length; cIdx++) {
           if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
           const cascade = entry.modelCascade[cIdx];
-          if (!cascade || !cascade.modelId) continue;
+          if (!cascade?.modelId || (cascade.modelId === entryForCall.modelId &&
+              (!cascade.endpoint || cascade.endpoint === entryForCall.endpoint))) continue;
           await updateLiveHud(
             `⛓️ [${entry.displayName}] 모델 캐스케이드 ${cIdx + 1}/${entry.modelCascade.length}: ${cascade.label || cascade.modelId}로 전환 시도...`
           );
@@ -16079,7 +16452,9 @@
             const cascadeNorm = { ...cascadeBaseNorm, modelOverride: cascade.modelId };
             const cascadeRes = await executeSingleTurnRequest({
               entry: cascadeEntry,
-              activeKey: candidateKeys[0],
+              activeKey: cascadeKey,
+              toolChoice: ipcToolChoice,
+              logitBiasMap: firstTurnLogitBias,
               norm: cascadeNorm,
               eff: cascadeEff,
               cachePlan,
@@ -16088,7 +16463,8 @@
               useStreaming: !isPlainCompat
             });
             if (cascadeRes.res.ok) {
-              chosenExec = { ...cascadeRes, activeKey: candidateKeys[0] };
+              chosenExec = { ...cascadeRes, activeKey: cascadeKey };
+              activeNorm = cascadeNorm;
               activeEntry = cascadeEntry;
               updateLiveDashboardState({ modelId: activeEntry.modelId });
               break;
@@ -16099,6 +16475,7 @@
             lastResponseHeaders = cascadeRes.res.headers;
             lastResponseJson = tryParseJson(cascadeBody);
           } catch (err) {
+            lastStatus = 0;
             lastErrBody = err?.message || String(err);
           }
         }
@@ -16106,6 +16483,7 @@
 
       // 2단계-B: 현재 모델의 요청과 재요청이 모두 실패한 경우 → 다른 개별 저장 모델로 즉시 릴레이 요청!
       if (!chosenExec) {
+        if (localAbort.signal.aborted) return { success: false, content: "요청이 취소되었어요." };
         const ownTargets = pc.relayEnabled !== false
           ? [pc.relayPrimaryTargetId || pc.fallbackEntryId, pc.relaySecondaryTargetId].filter(Boolean)
           : [];
@@ -16193,8 +16571,9 @@
 
       const stream = new ReadableStream({
         async start(controller) {
-          let currentNorm = norm;
+          let currentNorm = activeNorm;
           let currentExec = chosenExec;
+          let turnWarmUsage;
           let loopCachePlan = cachePlan; // 루프에서 메시지가 덧붙을 때마다 마지막 메시지까지 캐시하도록 갱신
           const ipcTurns = [];
           const ipcTurnMetas = [];
@@ -16248,7 +16627,7 @@
               const liveTotalCached = () => usageSnapshot.cachedReadTokens + turnUsage.cachedReadTokens;
               const liveTotalWrite = () => usageSnapshot.cacheWriteTokens + turnUsage.cacheWriteTokens;
               const liveReportedCost = () =>
-                usageSnapshot.reportedCostUsd !== undefined || turnUsage.reportedCostUsd !== undefined
+                !usageSnapshot.missingCost && turnUsage.reportedCostUsd !== undefined
                   ? (usageSnapshot.reportedCostUsd || 0) + (turnUsage.reportedCostUsd || 0)
                   : undefined;
               const liveActualServiceTier = () => turnUsage.actualServiceTier || usageSnapshot.actualServiceTier || "";
@@ -16419,7 +16798,7 @@
                 if (u.completion_tokens != null || u.output_tokens != null) {
                   turnUsage.outputTokens = Number(u.completion_tokens ?? u.output_tokens ?? turnUsage.outputTokens);
                 }
-                if (typeof u.cost === "number" && Number.isFinite(u.cost)) {
+                if (Number.isFinite(u.cost) && u.cost >= 0) {
                   turnUsage.reportedCostUsd = u.cost;
                 }
               };
@@ -16449,14 +16828,16 @@
                     terminalReached = true;
                     turnUsage.inputTokens = Number(obj.prompt_eval_count || turnUsage.inputTokens);
                     turnUsage.outputTokens = Number(obj.eval_count || turnUsage.outputTokens);
+                    return true;
                   }
                   return false;
                 }
                 if (!line.startsWith("data:")) return false;
                 const dataStr = line.slice(5).trim();
-                if (!dataStr || dataStr === "[DONE]") {
+                if (!dataStr) return false;
+                if (dataStr === "[DONE]") {
                   terminalReached = true;
-                  return false;
+                  return true;
                 }
                 let evt;
                 try { evt = JSON.parse(dataStr); } catch { return false; }
@@ -16513,12 +16894,7 @@
                     }
                   } else if (evt.type === "response.completed" || evt.type === "response.incomplete") {
                     terminalReached = true;
-                    const ru = evt.response?.usage;
-                    if (ru) {
-                      turnUsage.inputTokens = Number(ru.input_tokens || turnUsage.inputTokens);
-                      turnUsage.cachedReadTokens = Number(ru.input_tokens_details?.cached_tokens || turnUsage.cachedReadTokens);
-                      turnUsage.outputTokens = Number(ru.output_tokens || turnUsage.outputTokens);
-                    }
+                    applyOpenAiUsage(evt.response?.usage);
                   }
                 } else {
                   if (evt.error) throw new Error(evt.error?.message || JSON.stringify(evt.error));
@@ -16662,12 +17038,7 @@
                       }
                       if (obj.model) turnUsage.actualModel = String(obj.model);
                       if (obj.service_tier) setTurnServiceTier(obj.service_tier);
-                      const ru = obj.usage;
-                      if (ru) {
-                        turnUsage.inputTokens = Number(ru.input_tokens || turnUsage.inputTokens);
-                        turnUsage.cachedReadTokens = Number(ru.input_tokens_details?.cached_tokens || turnUsage.cachedReadTokens);
-                        turnUsage.outputTokens = Number(ru.output_tokens || turnUsage.outputTokens);
-                      }
+                      applyOpenAiUsage(obj.usage);
                       let sawItemText = false;
                       for (const item of (Array.isArray(obj.output) ? obj.output : [])) {
                         if (item?.type === "function_call") {
@@ -16869,7 +17240,11 @@
                       buf = done ? "" : (lines.pop() ?? "");
 
                       for (const rawLine of lines) {
-                        if (processStreamLine(rawLine)) break;
+                        if (processStreamLine(rawLine)) {
+                          done = true;
+                          try { Promise.resolve(activeReader?.cancel?.()).catch(() => {}); } catch {}
+                          break;
+                        }
                       }
                       if (done) {
                         if (!terminalReached && activeReader) {
@@ -16932,12 +17307,16 @@
 
               // 멀티턴 도구 호출 시 이전 턴 토큰 덮어쓰기 방지 (누적 합산)
               usageSnapshot.inputTokens += turnUsage.inputTokens;
+              turnWarmUsage = turnUsage;
               usageSnapshot.cachedReadTokens += turnUsage.cachedReadTokens;
               usageSnapshot.cacheWriteTokens += turnUsage.cacheWriteTokens;
               usageSnapshot.outputTokens += turnUsage.outputTokens;
               if (turnUsage.actualModel) usageSnapshot.actualModel = turnUsage.actualModel;
               if (turnUsage.actualServiceTier) usageSnapshot.actualServiceTier = turnUsage.actualServiceTier;
-              if (turnUsage.reportedCostUsd !== undefined) {
+              if (turnUsage.reportedCostUsd === undefined) {
+                usageSnapshot.missingCost = true;
+                usageSnapshot.reportedCostUsd = undefined;
+              } else if (!usageSnapshot.missingCost) {
                 usageSnapshot.reportedCostUsd = (usageSnapshot.reportedCostUsd || 0) + turnUsage.reportedCostUsd;
               }
 
@@ -17167,6 +17546,7 @@
               matchedBlocks: cachePlan.matchedPrefixCount,
               totalBlocks: cachePlan.totalBlockCount,
               breakInfo: cachePlan.breakInfo,
+              prefix: cachePlan.prefix,
               repairInfo: cachePlan.repairInfo || null,
               sinceLastMs: Number.isFinite(cachePlan.sinceLastMs) ? cachePlan.sinceLastMs : null,
               prefixKeptRatio: Number.isFinite(cachePlan.prefixKeptRatio) ? Number(cachePlan.prefixKeptRatio.toFixed(4)) : null,
@@ -17273,6 +17653,11 @@
               } catch {}
             }
 
+            if (usageSnapshot.missingCost) updateLiveDashboardState({ reportedCostUsd: undefined });
+            if (warmTicket && !localAbort.signal.aborted) {
+              try { scheduleCacheWarm(warmTicket, activeEntry, currentExec, turnWarmUsage); }
+              catch { stopCacheWarm(activeEntry.id); }
+            }
             finishLiveDashboard({
               inputTokens: finalInputTokens,
               outputTokens: finalOutputTokens,
@@ -20201,6 +20586,17 @@
     return "";
   }
 
+  function renderWarmStats() {
+    const rows = Object.values(warmTotals);
+    const sum = field => rows.reduce((n, r) => n + Number(r[field] || 0), 0);
+    const amounts = r => `보고 $${Number(r.reported).toFixed(6)} · 추정 $${Number(r.estimated).toFixed(6)} · 미산정 ${Number(r.unknown)}건`;
+    return `<div class="maru-box"><b>캐시 데우기 누적 비용 · 대화 비용과 별도</b>
+      <div>총 ${sum("count")}회 · 실패 ${sum("failed")}회 · ${amounts({ reported: sum("reported"), estimated: sum("estimated"), unknown: sum("unknown") })}</div>
+      ${[...warmJobs.values()].filter(j => j.next).map(j => `<div>${escapeHtml(j.name)} · 다음 갱신 ${new Date(j.next).toLocaleTimeString("ko-KR")}</div>`).join("")}
+      ${rows.map(r => `<div class="maru-hint">${escapeHtml(r.name)} · ${escapeHtml(r.platform)} / ${escapeHtml(r.model)} · ${Number(r.count)}회 (실패 ${Number(r.failed)}) · 읽기 ${Number(r.read)} / 쓰기 ${Number(r.write)} 토큰 · ${amounts(r)}</div>`).join("")}
+      <div class="maru-hint">저장료는 갱신으로 추가된 시간만 추정합니다. 미산정 건은 금액에서 제외합니다.</div></div>`;
+  }
+
   function renderDetectiveView() {
     const modelGroups = aggregateModelCacheStats(cacheDetectiveLogs, apiRequestLogs);
     const activeModelFilter =
@@ -20513,6 +20909,16 @@
                     ${savingHtml}
                   </div>
                   ${statusHtml}
+                  ${lg.prefix ? `<details style="margin-top:8px">
+                    <summary style="cursor:pointer">프리픽스 확인 · ${lg.prefix.commonChars === null ? "첫 비교 대기" : "공통 " + fmtTok(lg.prefix.commonChars) + "자"} / 전체 ${fmtTok(lg.prefix.totalChars)}자</summary>
+                    <div>전송 전 텍스트 기준 추정 · 실제 캐시 읽기 ${fmtTok(lg.cachedReadTokens)} tok</div>
+                    ${lg.prefix.movedRuleChars ? "화자 규칙 " + fmtTok(lg.prefix.movedRuleChars) + "자 선배치" : ""}
+                    <pre style="white-space:pre-wrap">${escapeHtml(lg.prefix.blocks.map(b =>
+                      "#" + (b.index + 1) + " " + b.role + " · " + b.chars + "자 · " + b.hash +
+                      (b.index < lg.matchedBlocks ? " ✓" : b.index === lg.matchedBlocks && lg.prefix.previousBoundary ? " ← 공통 " + lg.prefix.partialChars + "자 · 이전 " + lg.prefix.previousBoundary.hash : "")
+                    ).join("\n"))}</pre>
+                    ${lg.totalBlocks > lg.prefix.blocks.length ? "처음 12개와 경계 주변, 마지막 블록만 표시" : ""}
+                  </details>` : ""}
                 </article>
               `;
             })
@@ -20592,6 +20998,7 @@
     const allRepairEnabled = allEntriesList.length > 0 && allRepairOnCount === allEntriesList.length;
 
     return `
+      ${typeof warmTotals === "undefined" ? "" : renderWarmStats()}
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
         <div class="maru-sec-head" style="margin:0;">모델별 캐시 유지율 &amp; 진단 로그 (${modelGroups.length}개 모델)</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -20601,7 +21008,7 @@
           ${modelGroups.length > 0 ? `<button type="button" class="maru-btn-soft maru-mini-btn" id="maru-export-all-model-diag">전체 모델 진단 로그 저장</button>` : ""}
         </div>
       </div>
-      <p class="maru-sec-desc">각 모델별 요청을 한데 모아 토큰 가중 캐시 유지율·토큰 적중률·깨짐 원인을 확인하고, 컴팩트 진단 로그(요약·깨짐 위치/원인·최근 턴 요약·오류 발췌)를 JSON으로 복사·내보냅니다.</p>
+      <p class="maru-sec-desc">영수증의 프리픽스 확인에서 공통 구간을 펼쳐 보세요. 진단 JSON에는 블록별 역할·길이·해시와 변경 전후 일부 문장이 포함됩니다. 공유 전 민감한 내용을 확인하세요.</p>
       ${modelOverviewHtml}
 
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:24px;margin-bottom:6px;">
@@ -20775,12 +21182,14 @@
     const t2Id = pc.relaySecondaryTargetId || "";
     const t1 = appState.entries.find((x) => x.id === t1Id && x.id !== draft.id);
     const t2 = appState.entries.find((x) => x.id === t2Id && x.id !== draft.id && x.id !== t1Id);
-    if (pc.relayEnabled === false || !t1) {
-      return `현재 모델(${draft.displayName || draft.modelId}) 요청 → 재요청 ${retries}회 후 종료 (릴레이 대상 미지정)`;
+    const steps = [`${draft.displayName || draft.modelId} (재요청 최대 ${retries}회)`];
+    for (const m of draft.modelCascade || []) {
+      if (m.modelId !== draft.modelId || (m.endpoint && m.endpoint !== draft.endpoint)) steps.push(m.label || m.modelId);
     }
-    let text = `[1] ${draft.displayName || draft.modelId} (요청 + 재요청 ${retries}회) ──모두 실패 시──▶ [2] ${t1.displayName}`;
-    if (t2) text += ` ──모두 실패 시──▶ [3] ${t2.displayName}`;
-    return text;
+    if (pc.relayEnabled !== false) {
+      for (const target of [t1, t2]) if (target) steps.push(target.displayName || target.modelId);
+    }
+    return steps.map((name, i) => `[${i + 1}] ${name}`).join(" → ") + " → 종료";
   }
 
   // 라우터 섹션 HTML (조건 기반 모델 위임). activeDraft.routers 편집.
@@ -21638,6 +22047,15 @@
                 <label class="maru-check-row"><input type="checkbox" id="maru-cache-auto-repair" ${pc.cacheAutoRepair === true ? "checked" : ""} /><span>캐시 깨짐 자동 보정</span></label>
               </div>
 
+              <div class="maru-box">
+                <label class="maru-check-row"><input type="checkbox" id="maru-warm" ${pc.cacheWarmEnabled ? "checked" : ""} />5분 캐시 자동 데우기</label>
+                <div class="maru-grid-2">
+                  <label>갱신 주기 (60~285초)<input class="maru-input" type="number" min="60" max="285" id="maru-warm-sec" value="${warmOptions(pc).seconds}" /></label>
+                  <label>마지막 요청 후 갱신 한도 (1~180분)<input class="maru-input" type="number" min="1" max="180" id="maru-warm-min" value="${warmOptions(pc).minutes}" /></label>
+                </div>
+                <div class="maru-hint">Claude 공식 API는 캐시된 앞부분을 다시 전송합니다. 출력은 0토큰이며 읽기·쓰기 요금이 발생합니다. Gemini·Vertex는 서버 책갈피 사용 시 저장 시간을 연장합니다. 다른 경로와 장기 TTL은 제외됩니다. 실패하면 중단하며 마지막 갱신 후 최대 5분 더 유지될 수 있습니다.</div>
+                <label>Gemini·Vertex 저장 단가 (USD / 100만 토큰·시간, 비우면 미산정)<input class="maru-input" type="number" step="any" min="0" id="maru-warm-rate" value="${escapeHtml(String(pc.cacheWarmStorageRate ?? ""))}" /></label>
+              </div>
               ${MaruCompatModule.renderDraftProtocolBoxHtml(pc)}
 
               <div class="maru-box" style="margin-top:12px;margin-bottom:0;background:var(--maru-accent-wash);border:1px solid var(--maru-accent-line);">
@@ -21648,11 +22066,15 @@
                     <span>릴레이 요청 사용</span>
                   </label>
                 </div>
+                <label class="maru-field-label" for="maru-model-cascade">같은 제공사에서 먼저 시도할 대체 모델 ID</label>
+                <textarea class="maru-input" id="maru-model-cascade" rows="3" placeholder="한 줄에 모델 ID 하나씩">${escapeHtml((activeDraft.modelCascade || []).map((m) => m.modelId).join("\n"))}</textarea>
+                <div class="maru-hint">위에서부터 순서대로 현재 키를 사용합니다. 비우면 건너뜁니다. 릴레이 스위치는 다른 저장 프로필로 전환할 때만 적용됩니다.</div>
                 <div class="maru-hint">현재 모델의 첫 요청과 재요청이 모두 실패하면, 지정한 1차(비상 대타)·2차 모델로 끊김 없이 이어서 요청합니다.</div>
                 <div class="maru-grid-2" style="margin-top:8px;">
                   <div>
                     <label class="maru-field-label" for="maru-relay-retries">재요청(Retry) 횟수</label>
                     <select class="maru-select" id="maru-relay-retries">
+                      <option value="0" ${Number(pc.relayRetryCount ?? 1) === 0 ? "selected" : ""}>0회 · 키 회전 후 바로 전환</option>
                       <option value="1" ${Number(pc.relayRetryCount ?? 1) === 1 ? "selected" : ""}>1회 재요청 후 릴레이 (권장)</option>
                       <option value="2" ${Number(pc.relayRetryCount ?? 1) === 2 ? "selected" : ""}>2회 재요청 후 릴레이</option>
                       <option value="3" ${Number(pc.relayRetryCount ?? 1) === 3 ? "selected" : ""}>3회 재요청 후 릴레이</option>
@@ -22221,6 +22643,22 @@
     if (val("#maru-obfuscation-scheme") !== undefined) pc.obfuscationScheme = val("#maru-obfuscation-scheme");
     if (chk("#maru-obfuscation-key") !== undefined) pc.obfuscationIncludeKey = chk("#maru-obfuscation-key");
     if (val("#maru-cache-ttl") !== undefined) pc.cacheTtl = val("#maru-cache-ttl");
+    if (chk("#maru-warm") !== undefined) {
+      pc.cacheWarmEnabled = chk("#maru-warm");
+      const opts = warmOptions({ cacheWarmSeconds: val("#maru-warm-sec"), cacheWarmMinutes: val("#maru-warm-min") });
+      pc.cacheWarmSeconds = opts.seconds;
+      pc.cacheWarmMinutes = opts.minutes;
+      pc.cacheWarmStorageRate = val("#maru-warm-rate") || "";
+    }
+    const cascadeText = val("#maru-model-cascade");
+    if (cascadeText !== undefined) {
+      const previous = [...(activeDraft.modelCascade || [])];
+      activeDraft.modelCascade = normalizeModelCascade(cascadeText.split(/\r?\n/).map((line) => {
+        const modelId = line.trim();
+        const index = previous.findIndex((m) => m.modelId === modelId);
+        return index < 0 ? { modelId } : previous.splice(index, 1)[0];
+      }));
+    }
     if (chk("#maru-relay-enabled") !== undefined) pc.relayEnabled = chk("#maru-relay-enabled");
     if (val("#maru-relay-retries") !== undefined) pc.relayRetryCount = Number(val("#maru-relay-retries"));
     if (val("#maru-relay-delay") !== undefined) pc.relayRetryDelayMs = Number(val("#maru-relay-delay"));
@@ -23264,19 +23702,31 @@
     root.querySelector("#maru-fetch-models-btn")?.addEventListener("click", async () => {
       syncDraftInputs(root);
       const plat = normalizePlatformId(activeDraft.platformConfig.platform, activeDraft.format, activeDraft.endpoint);
+      const request = Symbol();
+      remoteModelCatalogState.request = request;
+      remoteModelCatalogState.models = [];
       remoteModelCatalogState.platform = plat;
       remoteModelCatalogState.loading = true;
       remoteModelCatalogState.error = "";
       renderUi();
       try {
-        const list = await fetchRemoteModelsByApiKey(plat, activeDraft.apiKey || activeDraft.platformConfig.extraApiKeys, activeDraft.endpoint);
-        remoteModelCatalogState.models = list;
+        const key = parseKeyList(activeDraft.apiKey)[0] || getAllEntryKeys(activeDraft)[0] || "";
+        const list = await fetchRemoteModelsByApiKey(plat, key, activeDraft.endpoint);
+        if (remoteModelCatalogState.request !== request) return;
+        const seen = new Set();
+        remoteModelCatalogState.models = list.filter((m) => {
+          if (!m?.id || seen.has(m.id)) return false;
+          seen.add(m.id);
+          return true;
+        });
         if (list.length === 0) remoteModelCatalogState.error = "조회된 모델이 없습니다. API 키 권한을 확인해 주세요.";
       } catch (err) {
-        remoteModelCatalogState.error = err?.message || String(err);
+        if (remoteModelCatalogState.request === request) remoteModelCatalogState.error = err?.message || String(err);
       } finally {
-        remoteModelCatalogState.loading = false;
-        renderUi();
+        if (remoteModelCatalogState.request === request) {
+          remoteModelCatalogState.loading = false;
+          renderUi();
+        }
       }
     });
 
@@ -23689,7 +24139,7 @@
       const fl = root.querySelector("#maru-relay-flow");
       if (fl && activeDraft) fl.textContent = buildRelayFlowSummary(activeDraft);
     };
-    ["#maru-relay-enabled", "#maru-relay-retries", "#maru-relay-delay", "#maru-relay-primary", "#maru-relay-secondary"].forEach((sel) => {
+    ["#maru-model-cascade", "#maru-relay-enabled", "#maru-relay-retries", "#maru-relay-delay", "#maru-relay-primary", "#maru-relay-secondary"].forEach((sel) => {
       root.querySelector(sel)?.addEventListener("change", refreshRelayFlow);
     });
 
